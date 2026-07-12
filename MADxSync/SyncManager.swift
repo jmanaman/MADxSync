@@ -229,16 +229,29 @@ class SyncManager: ObservableObject {
         // Step 3: Save to disk before clearing FLO
         // IMPORTANT: Save happens before clear. If clear fails, we still have the data
         // locally and won't re-download on next sync (Supabase upsert dedupes anyway).
-        savePendingToDisk()
+        // BUGFIX (Jun 2026): the save is now VERIFIED (write + read-back decode)
+        // and the FLO clear is gated on it. Previously a failed save was only
+        // printed and FLO was cleared anyway — at that moment the data existed
+        // nowhere but RAM. FLO has no internet, so a pager-style "clear only
+        // after Supabase confirms" is impossible in one session (the phone
+        // can't reach both FLO WiFi and the cloud at once); verified local
+        // custody is therefore the correct clear gate for this architecture.
+        let savedOK = savePendingToDisk()
         
         // Step 4: Clear downloaded files from FLO via FLOService (WiFi-pinned)
         if downloadedCount > 0 {
-            let cleared = await FLOService.shared.clearDownloadedFiles()
-            if cleared {
-                log("✅ Downloaded \(downloadedCount) file(s)")
+            if !savedOK {
+                // Local custody NOT confirmed — leave FLO's copies untouched.
+                // Next sync re-downloads; Supabase upsert dedupes any overlap.
+                log("⚠️ Local save failed — FLO files NOT cleared (will re-download next sync)")
             } else {
-                // Non-fatal — files will be re-downloaded next sync but Supabase dedupes
-                log("✅ Downloaded \(downloadedCount) file(s) — ⚠️ clear failed (will re-download next sync, deduped)")
+                let cleared = await FLOService.shared.clearDownloadedFiles()
+                if cleared {
+                    log("✅ Downloaded \(downloadedCount) file(s)")
+                } else {
+                    // Non-fatal — files will be re-downloaded next sync but Supabase dedupes
+                    log("✅ Downloaded \(downloadedCount) file(s) — ⚠️ clear failed (will re-download next sync, deduped)")
+                }
             }
         }
         
@@ -352,10 +365,19 @@ class SyncManager: ObservableObject {
             throw SyncError.invalidURL
         }
         
+        // BUGFIX (Jun 2026): never upload tenant-less rows. If auth state is
+        // stale and districtId is nil, abort — the file stays in pendingData
+        // and retries on the next cycle once auth recovers. The previous
+        // `?? ""` fallback could insert rows belonging to no district.
+        guard let districtId = AuthService.shared.districtId, !districtId.isEmpty else {
+            throw SyncError.missingDistrict
+        }
+        
         let rowsWithTruck = rows.map { row -> [String: Any] in
             var newRow = row
             newRow["truck_id"] = truckId
-            newRow["district_id"] = AuthService.shared.districtId ?? ""
+            // newRow["district_id"] = AuthService.shared.districtId ?? ""  // OLD — tenant-less fallback
+            newRow["district_id"] = districtId
             return newRow
         }
         
@@ -373,21 +395,34 @@ class SyncManager: ObservableObject {
         request.httpBody = jsonData
         
         let (responseData, response) = try await URLSession.shared.data(for: request)
+        #if DEBUG
+        // Diagnostic dump — DEBUG builds only. Release builds stay quiet and
+        // never print row data to the console. (Jun 2026)
         print("DEBUG: Uploaded to \(table)")
         print("DEBUG: Status code: \((response as? HTTPURLResponse)?.statusCode ?? -1)")
         print("DEBUG: Response body: \(String(data: responseData, encoding: .utf8) ?? "none")")
         print("DEBUG: Request body size: \(jsonData.count) bytes")
+        #endif
         
         guard let httpResponse = response as? HTTPURLResponse else {
             print("No HTTP response")
             throw SyncError.uploadFailed
         }
         
-        print("Upload status: \(httpResponse.statusCode)")
-        print("Upload response: \(String(data: responseData, encoding: .utf8) ?? "no data")")
-        
-        // 200-299 = success, 409 = duplicate (data already exists, that's fine)
-        guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 409 else {
+        // BUGFIX (Jun 2026): a 409 is NOT success here. This request uses
+        // on_conflict + Prefer: resolution=ignore-duplicates, which means true
+        // duplicates come back as 2xx (silently skipped). A 409 on this batch
+        // therefore means the WHOLE batch was rejected and nothing was saved.
+        // The old code counted it as synced and dropped the pending file —
+        // with the FLO copy already cleared, those gallons were silently lost.
+        // Same failure class the DOT pager fixed in April 2026 (3 of 1,418
+        // records lost). Any non-2xx now throws, so the file stays in
+        // pendingData and retries.
+        // guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 409 else {  // OLD — 409 swallowed
+        guard (200...299).contains(httpResponse.statusCode) else {
+            #if DEBUG
+            print("Upload failed: HTTP \(httpResponse.statusCode) — \(String(data: responseData, encoding: .utf8) ?? "no body")")
+            #endif
             throw SyncError.uploadFailed
         }
         
@@ -395,14 +430,30 @@ class SyncManager: ObservableObject {
     }
     
     // MARK: - Local Storage (file-based)
-    private func savePendingToDisk() {
+    // BUGFIX (Jun 2026): now returns success, and verifies the write by
+    // reading the file back and decoding it. The caller in sync() gates the
+    // FLO clear on this — previously a swallowed write failure (disk full,
+    // sandbox hiccup) was followed by an unconditional FLO clear, leaving the
+    // day's data in RAM only. Read-back verification also catches a corrupt
+    // write, which a bare write() success would miss.
+    @discardableResult
+    private func savePendingToDisk() -> Bool {
+        defer { pendingFiles = pendingData.count }
         do {
             let data = try JSONEncoder().encode(pendingData)
             try data.write(to: pendingFileURL, options: .atomic)
+            // Read-back verify: the bytes on disk must decode to the same count.
+            let verifyData = try Data(contentsOf: pendingFileURL)
+            let verified = try JSONDecoder().decode([PendingSync].self, from: verifyData)
+            guard verified.count == pendingData.count else {
+                print("[SyncManager] ⚠️ Pending save verify mismatch (\(verified.count)/\(pendingData.count))")
+                return false
+            }
+            return true
         } catch {
             print("[SyncManager] ⚠️ Failed to save pending data: \(error)")
+            return false
         }
-        pendingFiles = pendingData.count
     }
 
     private func loadPendingFromDisk() {
@@ -517,4 +568,5 @@ enum SyncError: Error {
     case parseError
     case uploadFailed
     case clearFailed
+    case missingDistrict   // auth state had no district_id — never upload tenant-less rows (Jun 2026)
 }

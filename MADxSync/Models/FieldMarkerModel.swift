@@ -506,7 +506,15 @@ struct FieldMarker: Identifiable, Codable {
             action += " notes=\(safeNotes)"
         }
         
-        return "\(timestampISO),,\"\(action)\",0,0,0,0,,\(lat),\(lon)"
+        // BUGFIX (Jun 2026): previous string emitted 10 fields — it was
+        // missing the empty subheader column, so it did NOT match FLO's
+        // 11-column viewer_log format (timestamp,header,subheader,action,
+        // gallons,ounces,psi,mix,relays,lat,lon) despite the doc comment.
+        // Nothing calls this today, but any future export wired to it would
+        // have produced rows that parsers silently skip (parseCSV requires
+        // >= 11 parts) or misalign. Relays column matches FLO's "000" mask.
+        // return "\(timestampISO),,\"\(action)\",0,0,0,0,,\(lat),\(lon)"  // OLD — 10 fields
+        return "\(timestampISO),,,\"\(action)\",0,0,0,0,000,\(lat),\(lon)"
     }
 }
 
@@ -792,6 +800,13 @@ class MarkerStore: ObservableObject {
             throw MarkerSyncError.invalidURL
         }
         
+        // BUGFIX (Jun 2026): never upload tenant-less rows. If districtId is
+        // momentarily nil (stale auth), throw — the marker stays queued on
+        // disk and the backoff/retry cycle re-attempts after auth recovers.
+        guard let did = AuthService.shared.districtId, !did.isEmpty else {
+            throw MarkerSyncError.missingDistrict
+        }
+        
         let truckIdValue = EquipmentService.shared.operatorIdentifier ?? TruckService.shared.selectedTruckId
         let payload = marker.toSupabasePayload(deviceId: deviceId, truckId: truckIdValue)
         
@@ -815,6 +830,11 @@ class MarkerStore: ObservableObject {
         }
         
         // 201 = created, 409 = duplicate (already exists, that's fine)
+        // NOTE (Jun 2026): accepting 409 is CORRECT here and only here — this
+        // is a single-row plain INSERT (no on_conflict), so a 409 can only
+        // mean this exact row already exists. Do NOT copy this pattern into
+        // any batched on_conflict/ignore-duplicates upload (see SyncManager),
+        // where a 409 means the whole batch was rejected.
         guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 409 else {
             throw MarkerSyncError.uploadFailed(statusCode: httpResponse.statusCode)
         }
@@ -824,6 +844,11 @@ class MarkerStore: ObservableObject {
     private func uploadNote(_ marker: FieldMarker) async throws {
         guard let url = URL(string: "\(supabaseURL)/rest/v1/source_notes") else {
             throw MarkerSyncError.invalidURL
+        }
+        
+        // BUGFIX (Jun 2026): same tenant guard as uploadAppMarker.
+        guard let did = AuthService.shared.districtId, !did.isEmpty else {
+            throw MarkerSyncError.missingDistrict
         }
         
         let noteIdValue = EquipmentService.shared.operatorIdentifier ?? TruckService.shared.selectedTruckId
@@ -1051,4 +1076,5 @@ enum MarkerSyncError: Error {
     case invalidURL
     case noResponse
     case uploadFailed(statusCode: Int)
+    case missingDistrict   // auth state had no district_id — marker stays queued (Jun 2026)
 }

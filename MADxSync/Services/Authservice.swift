@@ -46,8 +46,13 @@ struct AuthenticatedUser: Codable {
     
     static func clear() {
         UserDefaults.standard.removeObject(forKey: "authenticated_user")
-        UserDefaults.standard.removeObject(forKey: "supabase_access_token")
-        UserDefaults.standard.removeObject(forKey: "supabase_refresh_token")
+        // HARDENED (Jun 2026): tokens now live in the Keychain via TokenStore.
+        // remove() clears BOTH the Keychain item and any legacy UserDefaults
+        // copy, so sign-out scrubs every location a token could exist.
+        // UserDefaults.standard.removeObject(forKey: "supabase_access_token")   // OLD
+        // UserDefaults.standard.removeObject(forKey: "supabase_refresh_token")  // OLD
+        TokenStore.remove("supabase_access_token")
+        TokenStore.remove("supabase_refresh_token")
     }
 }
 
@@ -83,7 +88,11 @@ class AuthService: ObservableObject {
     private let supabaseKey = SupabaseConfig.publishableKey
     
     var districtId: String? { currentUser?.districtId }
-    var accessToken: String? { UserDefaults.standard.string(forKey: "supabase_access_token") }
+    // HARDENED (Jun 2026): Keychain-backed (TokenStore reads Keychain first,
+    // falls back to legacy UserDefaults and migrates lazily — no tech gets
+    // signed out by this change).
+    // var accessToken: String? { UserDefaults.standard.string(forKey: "supabase_access_token") }  // OLD
+    var accessToken: String? { TokenStore.get("supabase_access_token") }
     
     private var refreshTimer: Timer?
     
@@ -122,9 +131,11 @@ class AuthService: ObservableObject {
             let authResponse = try await authenticateWithSupabase(email: email, password: password)
             print("[AuthService] Step 1 SUCCESS")
             
-            // Store tokens
-            UserDefaults.standard.set(authResponse.access_token, forKey: "supabase_access_token")
-            UserDefaults.standard.set(authResponse.refresh_token, forKey: "supabase_refresh_token")
+            // Store tokens — Keychain via TokenStore (Jun 2026)
+            // UserDefaults.standard.set(authResponse.access_token, forKey: "supabase_access_token")   // OLD
+            // UserDefaults.standard.set(authResponse.refresh_token, forKey: "supabase_refresh_token")  // OLD
+            TokenStore.set(authResponse.access_token, forKey: "supabase_access_token")
+            TokenStore.set(authResponse.refresh_token, forKey: "supabase_refresh_token")
             
             // Step 2: Get district from district_users table (REQUIRED)
             print("[AuthService] Step 2: Fetching district assignment...")
@@ -231,7 +242,8 @@ class AuthService: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
         
-        guard let refreshToken = UserDefaults.standard.string(forKey: "supabase_refresh_token") else {
+        // guard let refreshToken = UserDefaults.standard.string(forKey: "supabase_refresh_token") else {  // OLD
+        guard let refreshToken = TokenStore.get("supabase_refresh_token") else {
             print("[AuthService] No refresh token available — user must sign in again")
             return
         }
@@ -297,9 +309,11 @@ class AuthService: ObservableObject {
             
             let authResponse = try JSONDecoder().decode(SupabaseAuthResponse.self, from: data)
             
-            // Store new tokens
-            UserDefaults.standard.set(authResponse.access_token, forKey: "supabase_access_token")
-            UserDefaults.standard.set(authResponse.refresh_token, forKey: "supabase_refresh_token")
+            // Store new tokens — Keychain via TokenStore (Jun 2026)
+            // UserDefaults.standard.set(authResponse.access_token, forKey: "supabase_access_token")   // OLD
+            // UserDefaults.standard.set(authResponse.refresh_token, forKey: "supabase_refresh_token")  // OLD
+            TokenStore.set(authResponse.access_token, forKey: "supabase_access_token")
+            TokenStore.set(authResponse.refresh_token, forKey: "supabase_refresh_token")
             
             // Reset failure tracking on success
             consecutiveRefreshFailures = 0

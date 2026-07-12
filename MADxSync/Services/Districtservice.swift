@@ -72,7 +72,13 @@ class DistrictService: ObservableObject {
     // MARK: - Configuration
     
     private let districtIdKey = "current_district_id"
-    private let defaultDistrictId = "2f05ab6e-dacb-4af5-b5d2-0156aa8b58ce"
+    // REMOVED (Jul 2026 review): `defaultDistrictId` hardcoded TMAD's UUID as
+    // a silent fallback tenant. In a multi-tenant product that is a landmine:
+    // any code path that read `districtId` before auth resolved would quietly
+    // operate against TMAD's district — reads leaking TMAD lookups to a
+    // stranger's install, and (if any future write path used this getter)
+    // cross-tenant writes. Multi-tenant rule: NO tenant is ever a default.
+    // private let defaultDistrictId = "2f05ab6e-dacb-4af5-b5d2-0156aa8b58ce"   // OLD — hardcoded tenant
     
     // Supabase config
     private let supabaseURL = SupabaseConfig.url
@@ -89,9 +95,15 @@ class DistrictService: ObservableObject {
         if let authDistrictId = AuthService.shared.districtId {
             return authDistrictId
         }
-        // Fallback for testing only - should not happen in production
-        print("[DistrictService] WARNING: No authenticated user, using fallback district_id")
-        return UserDefaults.standard.string(forKey: districtIdKey) ?? defaultDistrictId
+        // FIXED (Jul 2026 review): no authenticated tenant → EMPTY STRING,
+        // never a hardcoded default. The last-known district from a prior
+        // session on THIS device is an acceptable read-only fallback (it was
+        // this user's own tenant); a compiled-in UUID is not. Every caller
+        // that builds a query URL already produces a harmless empty-filter
+        // request or guards on isEmpty; loadDistrict() below now also guards
+        // explicitly.
+        print("[DistrictService] WARNING: No authenticated user — using last-known district or none")
+        return UserDefaults.standard.string(forKey: districtIdKey) ?? ""
     }
     
     /// District name for display — never returns "Loading..." if cache exists
@@ -116,7 +128,17 @@ class DistrictService: ObservableObject {
     /// Uses cache if offline, fetches from network if available.
     func loadDistrict() async {
         guard !isLoading else { return }
-        
+
+        // ADDED (Jul 2026 review): never query with an empty tenant. Without
+        // this guard an unauthenticated launch would fire
+        // `districts?id=eq.` — a malformed filter that either errors or, far
+        // worse under a permissive policy, returns rows unfiltered.
+        guard !districtId.isEmpty else {
+            print("[DistrictService] loadDistrict skipped — no district (not authenticated)")
+            errorMessage = "Sign in to load district data"
+            return
+        }
+
         isLoading = true
         errorMessage = nil
         
