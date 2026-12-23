@@ -145,6 +145,9 @@ class SourceDotsOverlay: NSObject, MKOverlay {
 
     let dots: [Dot]
     let kind: String              // every dot in one of these is of one kind (ps or sd)
+    /// How many screen points one of the map's own units covers RIGHT NOW (SourceMap.Coordinator.fitDots sets it).
+    /// The dots are sized from this, so a dot is the same size on the glass at every zoom.
+    var scale: Double = 0
     let boundingMapRect: MKMapRect
 
     var coordinate: CLLocationCoordinate2D {
@@ -168,17 +171,19 @@ class SourceDotsRenderer: MKOverlayRenderer {
 
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         guard let overlay = overlay as? SourceDotsOverlay else { return }
-        // (Whether this kind of point is on the map at all at this zoom is NOT decided here. The map hands this
-        // drawing a zoom rounded to its own steps, which can be a whole step closer in than the map really is:
-        // drains were drawn that a tap could not yet pick. SourceMap.Coordinator.fitDots decides, from the real zoom.)
-        let room = 12.0 / Double(zoomScale)
+        // (Whether this kind of point is on the map at all at this zoom is NOT decided here, and the dots are NOT
+        // sized from the zoom this drawing is handed. The map hands it a zoom rounded to its own steps, which can be
+        // well off how close in the map really is: drains were drawn that a tap could not yet pick, and close in the
+        // dots shrank to specks. SourceMap.Coordinator.fitDots decides both, from the real zoom.)
+        let scale = CGFloat(overlay.scale > 0 ? overlay.scale : Double(zoomScale))
+        let room = 12.0 / Double(scale)
         let seen = mapRect.insetBy(dx: -room, dy: -room)
-        context.setLineWidth(2.0 / zoomScale)
+        context.setLineWidth(2.0 / scale)
         for dot in overlay.dots {
             guard seen.contains(dot.at) else { continue }
             // The Hub's look: the first kind of point a little bigger with a dark edge, the second with a grey edge.
             let first = dot.kind == "ps"
-            let radius = (first ? 7.0 : 6.0) / zoomScale
+            let radius = (first ? 7.0 : 6.0) / scale
             let centre = point(for: dot.at)
             let box = CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)
             context.setFillColor(color(dot.color, alpha: 0.8))
@@ -352,8 +357,14 @@ struct SourceMap: UIViewRepresentable {
         /// and with the "Zoom in to see" words: all three go by the same zoom.
         func fitDots(on map: MKMapView) {
             guard let zoom = realZoom(of: map) else { return }
+            let scale = Double(map.bounds.width) / map.visibleMapRect.size.width
             for piece in dotOverlays {
                 let show = zoom >= (picture?.showFrom[piece.kind] ?? 0)
+                // The dots are drawn again when the map has moved in or out by a tenth or more (not on every
+                // small movement of a pinch: a district can have thousands of them).
+                let moved = piece.scale <= 0 || abs(scale - piece.scale) / piece.scale >= 0.1
+                if moved { piece.scale = scale }
+                if show && dotsShown.contains(piece.kind) && moved { map.renderer(for: piece)?.setNeedsDisplay() }
                 if show == dotsShown.contains(piece.kind) { continue }
                 if show { map.addOverlay(piece); dotsShown.insert(piece.kind) } else { map.removeOverlay(piece); dotsShown.remove(piece.kind) }
             }
