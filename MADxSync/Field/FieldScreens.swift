@@ -8,8 +8,9 @@
 //  js/fieldPage.js), so a tech who has used the field page on his phone reads
 //  the same thing here.
 //
-//  App 3 is to LOOK at. There are no taps to mark a source, no chat, no flags and
-//  no review on these screens yet.
+//  The map is to LOOK at. There are no taps to mark a source, no chat, no flags and
+//  no review on these screens yet. Under the map is the strip for the unit in
+//  reach and its log (App 4, Unit/UnitStrip.swift).
 //
 //  Added Dec 23 2026 with App 3.
 //
@@ -50,6 +51,7 @@ struct PracticeMark: View {
 /// The first screen of the app: the sign-in, or the map.
 struct FieldGate: View {
     @StateObject private var store = FieldStore()
+    @StateObject private var units = UnitStore()
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -59,7 +61,7 @@ struct FieldGate: View {
                 if store.stage == .signIn {
                     FieldSignIn(store: store)
                 } else {
-                    FieldMapScreen(store: store)
+                    FieldMapScreen(store: store, units: units)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -149,6 +151,7 @@ struct GoButton: ViewModifier {
 
 struct FieldMapScreen: View {
     @ObservedObject var store: FieldStore
+    @ObservedObject var units: UnitStore
     @State private var toMe = 0
     @State private var zoom = 0.0
     @State private var signOutArmed = false
@@ -161,7 +164,6 @@ struct FieldMapScreen: View {
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
                 })
-                .ignoresSafeArea(edges: .bottom)
                 VStack(spacing: 8) {
                     if !store.trouble.isEmpty {
                         Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -190,7 +192,11 @@ struct FieldMapScreen: View {
                 }
                 .padding(.bottom, 10)
             }
+            // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
+            UnitStrip(units: units, mine: store.myUnits ?? [])
         }
+        .onAppear { units.start() }
+        .onDisappear { units.stop() }
     }
 
     private var top: some View {

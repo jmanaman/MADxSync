@@ -1,0 +1,180 @@
+//
+//  UnitStore.swift
+//  MADxSync
+//
+//  THE UNIT IN REACH, ITS LOG, AND THE LOGS WAITING TO GO.
+//
+//  What a tech does by hand today (join the unit's Wi-Fi, Download logs in
+//  Safari, open the upload page, pick the file), done by the app:
+//     - it notices a MADx unit on the Wi-Fi this iPad is joined to
+//     - "Take the log" copies the unit's whole log onto this iPad, checks it
+//       arrived whole, and keeps it (Outbox.swift)
+//     - whenever there is signal, the logs waiting are handed to the Hub's
+//       upload door, oldest first, and the Hub's own receipt is shown
+//
+//  A person taps to take a log; the app does not take one by itself. Taking a
+//  full log keeps the unit's own page busy for about half a minute.
+//
+//  THE REVIEW IS NOT HERE YET. A log the app sends is reviewed on the upload
+//  page, as today. Nothing turns a source green without a person's Yes.
+//
+//  Added Dec 23 2026 with App 4.
+//
+
+import Foundation
+import Combine
+
+final class UnitStore: ObservableObject {
+
+    static let seekEvery: TimeInterval = 5          // look for a unit this often while the map is on the screen
+    static let sendEvery: TimeInterval = 30         // try the waiting logs this often
+    static let saidFor: TimeInterval = 60           // a receipt stays on the strip this long
+
+    @Published private(set) var unit: UnitIdentity?
+    @Published private(set) var lastTaken: Double?          // when this unit's log was last taken, as the unit says
+    @Published private(set) var taking = false
+    @Published private(set) var takingSince: Date?
+    @Published private(set) var waiting: [WaitingLog] = []
+    @Published private(set) var sending = false
+    @Published private(set) var said = ""                    // the last thing to tell the tech
+    @Published private(set) var saidColor = ""               // green, amber or red
+
+    private let link: UnitLink
+    private let outbox: Outbox
+    private let hub: HubUpload
+    private var seeker: Timer?
+    private var seeking = false
+    private var lastSend: Date?
+    private var saidAt: Date?
+
+    init(link: UnitLink = UnitLink(), outbox: Outbox = Outbox(shelf: HubChoice.shelf), hub: HubUpload = HubUpload()) {
+        self.link = link
+        self.outbox = outbox
+        self.hub = hub
+        waiting = outbox.list()
+    }
+
+    // MARK: - While the map is on the screen
+
+    func start() {
+        waiting = outbox.list()
+        seeker?.invalidate()
+        seeker = Timer.scheduledTimer(withTimeInterval: UnitStore.seekEvery, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.tick()
+            }
+        }
+        Task { await tick() }
+    }
+
+    func stop() {
+        seeker?.invalidate()
+        seeker = nil
+    }
+
+    private func tick() async {
+        if let at = saidAt, Date().timeIntervalSince(at) >= UnitStore.saidFor, !taking { said = ""; saidColor = ""; saidAt = nil }
+        await seek()
+        if !waiting.isEmpty, !taking, !sending {
+            if let last = lastSend, Date().timeIntervalSince(last) < UnitStore.sendEvery { return }
+            await sendWaiting()
+        }
+    }
+
+    /// Is a unit in reach? (Not asked while a log is being taken: the unit answers one thing at a time.)
+    private func seek() async {
+        guard !taking, !seeking else { return }
+        seeking = true
+        defer { seeking = false }
+        let found = await link.identity()
+        if taking { return }
+        if found != unit { unit = found; lastTaken = nil }
+        if found != nil { lastTaken = await link.lastTaken() ?? lastTaken }
+    }
+
+    // MARK: - Taking a unit's log
+
+    func takeLog() async {
+        guard let from = unit, !taking else { return }
+        taking = true; takingSince = Date()
+        say("", "")
+        let got = await link.takeLog()
+        taking = false; takingSince = nil
+        switch got {
+        case .valveOpen:
+            say("Close the valve first. Then take the log.", "red")
+        case .noAnswer:
+            say("The unit stopped answering. Nothing was kept. Stay near the unit and tap Take the log again.", "red")
+        case .file(let file):
+            let verdict = LogFile.check(file)
+            guard verdict.whole, let head = verdict.head else {
+                say("The log did not arrive whole. Nothing was kept. Tap Take the log again.", "red")
+                return
+            }
+            guard outbox.add(file: file, head: head, rows: verdict.rows, now: Date()) != nil else {
+                say("This iPad would not keep the log. Free some space and tap Take the log again.", "red")
+                return
+            }
+            waiting = outbox.list()
+            lastTaken = Date().timeIntervalSince1970
+            say("Log taken from " + (head.name.isEmpty ? from.name : head.name) + ". It sends by itself when there is signal.", "amber")
+            lastSend = nil
+            await sendWaiting()
+        }
+    }
+
+    // MARK: - Sending
+
+    /// Hand every waiting log to the Hub, oldest first. Stops at the first one the Hub cannot be reached for.
+    func sendWaiting() async {
+        guard !sending, !taking else { return }
+        sending = true; lastSend = Date()
+        defer { sending = false }
+        for var log in outbox.list() {
+            guard let file = outbox.file(log.id) else { outbox.remove(log.id); continue }
+            let result = await hub.send(file)
+            switch result {
+            case .delivered(let color, let words):
+                outbox.remove(log.id)
+                waiting = outbox.list()
+                say(words, color)
+            case .refused(let words):
+                outbox.remove(log.id)
+                waiting = outbox.list()
+                say((words.isEmpty ? "The Hub would not take the log." : words) + " Take the log from " + log.name + " again.", "red")
+            case .later(let words):
+                log.tries += 1; log.said = words
+                _ = outbox.save(log)
+                waiting = outbox.list()
+                return
+            }
+        }
+    }
+
+    // MARK: - Words
+
+    private func say(_ words: String, _ color: String) {
+        said = words; saidColor = color
+        saidAt = words.isEmpty ? nil : Date()
+    }
+
+    /// "log last taken today" / "yesterday" / "3 days ago", as the unit's own page counts it. Empty when not known.
+    static func lastTakenWords(_ last: Double?, now: Date, calendar: Calendar = .current) -> String {
+        guard let last = last else { return "" }
+        let then = calendar.startOfDay(for: Date(timeIntervalSince1970: last)), today = calendar.startOfDay(for: now)
+        let days = calendar.dateComponents([.day], from: then, to: today).day ?? 0
+        if days <= 0 { return "log last taken today" }
+        return days == 1 ? "log last taken yesterday" : "log last taken \(days) days ago"
+    }
+
+    /// "1 log waiting to send" / "3 logs waiting to send".
+    static func waitingWords(_ count: Int) -> String {
+        count == 1 ? "1 log waiting to send" : "\(count) logs waiting to send"
+    }
+
+    /// Is the unit in reach one of the units he picked for today?
+    static func isMine(_ unit: UnitIdentity, mine: [String]) -> Bool {
+        mine.contains { $0.trimmingCharacters(in: .whitespaces).uppercased() == unit.serial }
+    }
+}

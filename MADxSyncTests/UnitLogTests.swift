@@ -1,0 +1,210 @@
+//
+//  UnitLogTests.swift
+//  MADxSyncTests
+//
+//  TAKING A UNIT'S LOG AND SENDING IT (App 4), each part checked on its own:
+//    - is a file a whole MADx log, by the Hub's own four checks
+//    - what a unit's answers mean
+//    - what the Hub's upload door's answers mean for the copy on the iPad
+//    - logs kept on the iPad, and the words on the strip
+//
+//  Nothing here talks to a unit or to the Hub. The serial, names and positions
+//  are made up. The checksums were worked out outside the app (Python's zlib),
+//  so the app's own arithmetic is not checking itself.
+//
+//  Added Dec 23 2026 with App 4.
+//
+
+import XCTest
+import Foundation
+@testable import MADxSync
+
+@MainActor
+final class UnitLogTests: XCTestCase {
+
+    // A small log exactly as a unit writes it: every line ends CR LF. Its checksum is FA7776F8.
+    private let body = "#MADX,1,HEN,A0B1C2D3E4F5,HEN made up,v1.0.8-c3-hen,7,2026-12-23T20:00:00Z\r\n"
+        + "timestamp_iso,header,subheader,action,gallons,ounces,psi,mix,relays,lat,lon\r\n"
+        + "2026-12-23T19:00:00Z,7,1,\"RELAY_TOGGLE relay=1 name=\"\"Slide valve\"\" state=ON side=L reach=25\",0,0,0,0,001,40.000000,-100.000000\r\n"
+        + "2026-12-23T19:00:05Z,7,2,SPRAY5_TICK,0.100,0.200,60,2.560,001,40.000100,-100.000000\r\n"
+        + "2026-12-23T19:00:09Z,7,3,SPRAY,0.307,0.786,60,2.560,001,40.000200,-100.000000\r\n"
+    private func file(_ end: String = "#END,3,FA7776F8\r\n") -> Data { Data((body + end).utf8) }
+    private let head = LogFile.Head(type: "HEN", serial: "A0B1C2D3E4F5", name: "HEN made up", firmware: "v1.0.8-c3-hen")
+
+    // MARK: - Is it a whole log
+
+    func testTheChecksumIsTheOneEveryoneElseUses() {
+        // The standard check value of CRC-32: the nine characters 1 to 9 give CBF43926.
+        let nine = Array("123456789".utf8)
+        XCTAssertEqual(LogFile.crc32(nine, upTo: nine.count), 0xCBF43926)
+        XCTAssertEqual(LogFile.crc32(Array(body.utf8), upTo: body.utf8.count), 0xFA7776F8)
+        XCTAssertEqual(LogFile.crc32(nine, upTo: 0), 0)
+    }
+
+    func testAFileAsTheUnitWroteItIsWhole() {
+        XCTAssertEqual(LogFile.check(file()), LogFile.Verdict(whole: true, head: head, rows: 3))
+        XCTAssertTrue(LogFile.check(file("#END,3,fa7776f8\r\n")).whole, "small letters in the checksum are the same checksum")
+        XCTAssertTrue(LogFile.check(file("#END,3,FA7776F8")).whole, "with no line end after the last line")
+    }
+
+    func testLineEndsAPhoneRewroteAndAMarkAtTheStartDoNotFailIt() {
+        // Neither touches the data, and the Hub undoes both before it checks.
+        let unix = Data((body + "#END,3,FA7776F8\r\n").replacingOccurrences(of: "\r\n", with: "\n").utf8)
+        XCTAssertTrue(LogFile.check(unix).whole)
+        XCTAssertTrue(LogFile.check(Data([0xEF, 0xBB, 0xBF]) + file()).whole)
+    }
+
+    func testAChangedMissingOrAddedCharacterFailsIt() {
+        let changed = Data((body.replacingOccurrences(of: "0.307", with: "0.317") + "#END,3,FA7776F8\r\n").utf8)
+        XCTAssertFalse(LogFile.check(changed).whole)
+        XCTAssertEqual(LogFile.check(changed).head, head, "it still says whose file it is")
+        XCTAssertFalse(LogFile.check(Data((body.replacingOccurrences(of: "SPRAY5_TICK", with: "SPRAY5_TIC") + "#END,3,FA7776F8\r\n").utf8)).whole)
+        XCTAssertFalse(LogFile.check(Data((body + " " + "#END,3,FA7776F8\r\n").utf8)).whole)
+    }
+
+    func testAFileThatStoppedPartwayIsNotWhole() {
+        XCTAssertFalse(LogFile.check(Data(body.utf8)).whole, "no last line")
+        XCTAssertFalse(LogFile.check(Data(body.prefix(200).utf8)).whole)
+        XCTAssertFalse(LogFile.check(file("#END,3,FA77")).whole, "the last line cut short")
+        XCTAssertFalse(LogFile.check(file("#END,4,FA7776F8\r\n")).whole, "the row count is not the number of rows")
+        XCTAssertFalse(LogFile.check(file("#END,3,00000000\r\n")).whole, "the checksum is not the file's")
+        XCTAssertFalse(LogFile.check(Data()).whole)
+    }
+
+    func testWhatIsNotAMADxLogIsNotOne() {
+        XCTAssertNil(LogFile.check(Data("<html>Close the valve first.</html>".utf8)).head)
+        XCTAssertNil(LogFile.head(Array("#MADX,1,HEN,NOT-A-SERIAL,Name,v1,7,2026-12-23T20:00:00Z\r\n".utf8)))
+        XCTAssertNil(LogFile.head(Array("#MADX,1,HEN,A0B1C2D3E4F5,Name\r\n".utf8)), "too few parts on the first line")
+        XCTAssertEqual(LogFile.head(Array("#MADX,1,FLO,a0b1c2d3e4f5, FLO made up ,v1.0.8-s3-flo,2,1970-01-01T00:00:09Z\r\n".utf8)),
+                       LogFile.Head(type: "FLO", serial: "A0B1C2D3E4F5", name: "FLO made up", firmware: "v1.0.8-s3-flo"))
+    }
+
+    // MARK: - What a unit says
+
+    func testAUnitSaysWhoItIs() throws {
+        let said = Data(#"{"ssid":"HEN made up","serial":"a0b1c2d3e4f5","firmware":"hen","version":"v1.0.8-c3-hen","variant":"hen","wdArmed":true}"#.utf8)
+        let unit = try XCTUnwrap(UnitLink.identity(from: said))
+        XCTAssertEqual(unit, UnitIdentity(serial: "A0B1C2D3E4F5", name: "HEN made up", version: "v1.0.8-c3-hen"))
+        XCTAssertEqual(unit.lastFour, "E4F5")
+        XCTAssertEqual(UnitLink.identity(from: Data(#"{"ssid":"","serial":"A0B1C2D3E4F5"}"#.utf8))?.name, "Unit E4F5")
+    }
+
+    func testSomethingElseAtThatAddressIsNotTakenForAUnit() {
+        // A home router can sit at the same address. Only a MADx unit's answer counts.
+        XCTAssertNil(UnitLink.identity(from: Data("<html>Router login</html>".utf8)))
+        XCTAssertNil(UnitLink.identity(from: Data(#"{"serial":"12345"}"#.utf8)))
+        XCTAssertNil(UnitLink.identity(from: Data(#"{"ssid":"HEN made up"}"#.utf8)))
+    }
+
+    func testWhenAUnitsLogWasLastTaken() {
+        XCTAssertEqual(UnitLink.lastTaken(from: Data(#"{"days":3,"busy":0,"last":1798000000}"#.utf8)), 1798000000)
+        XCTAssertNil(UnitLink.lastTaken(from: Data(#"{"days":3,"busy":0,"last":0}"#.utf8)), "never taken")
+        XCTAssertNil(UnitLink.lastTaken(from: Data(#"{"days":3,"busy":0,"last":1}"#.utf8)), "taken, but the unit had no clock then")
+        XCTAssertNil(UnitLink.lastTaken(from: Data("not an answer".utf8)))
+    }
+
+    // MARK: - What the Hub's upload door says
+
+    private func door(_ answer: [String: Any], status: Int = 200) throws -> SendResult {
+        HubUpload.read(status: status, data: try JSONSerialization.data(withJSONObject: answer))
+    }
+
+    func testAGreenReceiptMeansTheHubHasIt() throws {
+        let green: [String: Any] = ["ok": true, "code": "done", "color": "green", "message": "Done. HEN made up: 3 new rows, 0 already in.", "new_rows": 3]
+        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done. HEN made up: 3 new rows, 0 already in."))
+    }
+
+    func testAFileTheHubSavedAndIsHoldingIsNotSentAgain() throws {
+        let newUnit: [String: Any] = ["ok": false, "code": "held_new_unit", "color": "amber", "message": "New unit. Saved, waiting to be added."]
+        XCTAssertEqual(try door(newUnit), .delivered(color: "amber", words: "New unit. Saved, waiting to be added."))
+        let cannotRead: [String: Any] = ["ok": false, "code": "held_cannot_read", "color": "amber", "message": "Saved. The Hub needs an update before it can read this file."]
+        XCTAssertEqual(try door(cannotRead), .delivered(color: "amber", words: "Saved. The Hub needs an update before it can read this file."))
+    }
+
+    func testAFileTheHubWillNeverTakeIsNotSentAgain() throws {
+        let notComplete: [String: Any] = ["ok": false, "code": "not_complete", "color": "red", "message": "File is not complete. Download it again."]
+        XCTAssertEqual(try door(notComplete), .refused(words: "File is not complete. Download it again."))
+        let notMadx: [String: Any] = ["ok": false, "code": "not_madx", "color": "red", "message": "Not a MADx log file."]
+        XCTAssertEqual(try door(notMadx), .refused(words: "Not a MADx log file."))
+    }
+
+    func testAnythingElseIsKeptAndTriedAgain() throws {
+        let tooMany: [String: Any] = ["ok": false, "code": "too_many", "color": "red", "message": "Too many uploads. Try again in an hour."]
+        XCTAssertEqual(try door(tooMany), .later(words: "Too many uploads. Try again in an hour."))
+        let hubError: [String: Any] = ["ok": false, "code": "hub_error", "color": "red", "message": "Hub is not answering. Try again later."]
+        XCTAssertEqual(try door(hubError, status: 500), .later(words: "Hub is not answering. Try again later."))
+        XCTAssertEqual(HubUpload.read(status: 502, data: Data("<html>Bad gateway</html>".utf8)), .later(words: "Hub is not answering. It will try again."))
+        // An answer that says ok but is not the receipt the app knows: the copy is NOT removed.
+        let odd: [String: Any] = ["ok": true, "code": "something_new"]
+        XCTAssertEqual(try door(odd), .later(words: "Hub is not answering. It will try again."))
+    }
+
+    // MARK: - Kept on the iPad
+
+    func testALogIsKeptExactlyAsItCameUntilItIsRemoved() throws {
+        let outbox = Outbox(shelf: "test-" + UUID().uuidString)
+        defer { outbox.empty() }
+        XCTAssertEqual(outbox.list(), [])
+        let first = try XCTUnwrap(outbox.add(file: file(), head: head, rows: 3, now: Date(timeIntervalSince1970: 1000)))
+        let second = try XCTUnwrap(outbox.add(file: Data("another".utf8), head: head, rows: 0, now: Date(timeIntervalSince1970: 500)))
+        XCTAssertEqual(outbox.list().map { $0.id }, [second.id, first.id], "oldest first")
+        XCTAssertEqual(outbox.file(first.id), file(), "byte for byte")
+        XCTAssertEqual(first.serial, "A0B1C2D3E4F5")
+        XCTAssertEqual(first.bytes, file().count)
+
+        var tried = first
+        tried.tries = 2; tried.said = "No signal. It will send when there is signal."
+        XCTAssertTrue(outbox.save(tried))
+        XCTAssertEqual(outbox.list().last, tried)
+        XCTAssertEqual(outbox.file(first.id), file(), "a new note does not touch the log")
+
+        outbox.remove(first.id)
+        XCTAssertEqual(outbox.list().map { $0.id }, [second.id])
+        XCTAssertNil(outbox.file(first.id))
+    }
+
+    func testTwoHubsNeverShareAShelf() throws {
+        let practice = Outbox(shelf: "test-a-" + UUID().uuidString), live = Outbox(shelf: "test-b-" + UUID().uuidString)
+        defer { practice.empty(); live.empty() }
+        _ = try XCTUnwrap(practice.add(file: file(), head: head, rows: 3, now: Date()))
+        XCTAssertEqual(practice.list().count, 1)
+        XCTAssertEqual(live.list().count, 0)
+    }
+
+    // MARK: - The words on the strip
+
+    func testTheWordsForWhenALogWasLastTaken() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let at = { (month: Int, day: Int, hour: Int) -> Date in calendar.date(from: DateComponents(year: 2027, month: month, day: day, hour: hour)) ?? Date() }
+        let words = { (then: Date, now: Date) in UnitStore.lastTakenWords(then.timeIntervalSince1970, now: now, calendar: calendar) }
+        XCTAssertEqual(words(at(6, 10, 6), at(6, 10, 22)), "log last taken today")
+        XCTAssertEqual(words(at(6, 9, 23), at(6, 10, 1)), "log last taken yesterday")
+        XCTAssertEqual(words(at(6, 7, 12), at(6, 10, 12)), "log last taken 3 days ago")
+        // Across the spring clock change the count is not a day short.
+        XCTAssertEqual(words(at(3, 1, 12), at(3, 17, 9)), "log last taken 16 days ago")
+        XCTAssertEqual(UnitStore.lastTakenWords(nil, now: Date()), "")
+    }
+
+    func testTheStripsOtherWords() {
+        XCTAssertEqual(UnitStore.waitingWords(1), "1 log waiting to send")
+        XCTAssertEqual(UnitStore.waitingWords(3), "3 logs waiting to send")
+        let unit = UnitIdentity(serial: "A0B1C2D3E4F5", name: "HEN made up", version: "v1.0.8-c3-hen")
+        XCTAssertTrue(UnitStore.isMine(unit, mine: ["a0b1c2d3e4f5 "]))
+        XCTAssertFalse(UnitStore.isMine(unit, mine: ["FFFFFFFFFFFF"]))
+        XCTAssertFalse(UnitStore.isMine(unit, mine: []))
+        XCTAssertEqual(UnitStrip.unitDetail(unit, mine: ["A0B1C2D3E4F5"], lastTaken: nil, now: Date()), "one of your units")
+        XCTAssertEqual(UnitStrip.unitDetail(unit, mine: [], lastTaken: Date().timeIntervalSince1970, now: Date()), "NOT one of your units today \u{00B7} log last taken today")
+        XCTAssertEqual(UnitStrip.seconds(since: Date(timeIntervalSince1970: 100), now: Date(timeIntervalSince1970: 112.7)), "12 s")
+        XCTAssertEqual(UnitStrip.seconds(since: nil, now: Date()), "")
+    }
+
+    func testTheWordsBesideTheWaitingCount() {
+        let a = WaitingLog(id: "1", serial: "A0B1C2D3E4F5", name: "HEN made up", takenAt: 1, bytes: 10, rows: 1, tries: 0, said: "")
+        var b = WaitingLog(id: "2", serial: "A0B1C2D3E4F5", name: "HEN made up", takenAt: 2, bytes: 10, rows: 1, tries: 1, said: "")
+        XCTAssertEqual(UnitStrip.waitingDetail([a, b], sending: false), "HEN made up \u{00B7} It sends by itself when there is signal.")
+        b.said = "Too many uploads. Try again in an hour."
+        XCTAssertEqual(UnitStrip.waitingDetail([a, b], sending: false), "HEN made up \u{00B7} Too many uploads. Try again in an hour.")
+        XCTAssertEqual(UnitStrip.waitingDetail([a, b], sending: true), "Sending\u{2026}")
+    }
+}

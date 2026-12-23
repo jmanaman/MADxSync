@@ -1,0 +1,118 @@
+//
+//  UnitStrip.swift
+//  MADxSync
+//
+//  THE STRIP UNDER THE MAP: the unit in reach, "Take the log", the logs waiting
+//  to be sent, and the Hub's receipt.
+//
+//  It says, top to bottom, only the lines that have something to say:
+//     - the last thing that happened (the Hub's own receipt, or what went wrong)
+//     - how many logs are waiting on this iPad
+//     - the unit in reach and the button, or how to get a unit in reach
+//
+//  Added Dec 23 2026 with App 4.
+//
+
+import Foundation
+import SwiftUI
+
+struct UnitStrip: View {
+    @ObservedObject var units: UnitStore
+    let mine: [String]          // the serials of the units he picked for today
+
+    private let amber = Color(red: 0xf5 / 255, green: 0x9e / 255, blue: 0x0b / 255)
+    private let onAmber = Color(red: 0x41 / 255, green: 0x24 / 255, blue: 0x02 / 255)
+    private let onGreen = Color(red: 0x04 / 255, green: 0x34 / 255, blue: 0x2c / 255)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if units.taking {
+                takingLine
+            } else {
+                if !units.said.isEmpty { saidLine }
+                if !units.waiting.isEmpty { waitingLine }
+                unitLine
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FieldLook.back.ignoresSafeArea(edges: .bottom))
+        .accessibilityIdentifier("unit-strip")
+    }
+
+    private var takingLine: some View {
+        HStack(spacing: 10) {
+            ProgressView().tint(FieldLook.text)
+            Text("Taking the log from " + (units.unit?.name ?? "the unit") + "\u{2026}").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+            Text("Keep the iPad near the unit.").font(.system(size: 14)).foregroundColor(FieldLook.quiet)
+            Spacer()
+            TimelineView(.periodic(from: Date(), by: 1)) { clock in
+                Text(UnitStrip.seconds(since: units.takingSince, now: clock.date)).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
+            }
+        }
+        .accessibilityIdentifier("unit-taking")
+    }
+
+    private var saidLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if units.saidColor == "green" {
+                Text("Sent").font(.system(size: 13, weight: .bold)).foregroundColor(onGreen)
+                    .padding(.horizontal, 8).padding(.vertical, 3).background(FieldLook.on).clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            Text(units.said).font(.system(size: 15, weight: .semibold))
+                .foregroundColor(units.saidColor == "red" ? FieldLook.bad : units.saidColor == "amber" ? amber : FieldLook.text)
+        }
+        .accessibilityIdentifier("unit-said")
+    }
+
+    private var waitingLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(UnitStore.waitingWords(units.waiting.count)).font(.system(size: 13, weight: .bold)).foregroundColor(onAmber)
+                .padding(.horizontal, 8).padding(.vertical, 3).background(amber).clipShape(RoundedRectangle(cornerRadius: 6))
+            Text(UnitStrip.waitingDetail(units.waiting, sending: units.sending)).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
+        }
+        .accessibilityIdentifier("unit-waiting")
+    }
+
+    private var unitLine: some View {
+        HStack(spacing: 10) {
+            if let unit = units.unit {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(unit.name).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+                    Text(UnitStrip.unitDetail(unit, mine: mine, lastTaken: units.lastTaken, now: Date())).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
+                }
+                Spacer()
+                Button(action: { Task { await units.takeLog() } }) {
+                    Text("Take the log").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.onGo)
+                        .padding(.horizontal, 16).padding(.vertical, 10).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .accessibilityIdentifier("unit-take")
+            } else {
+                Text("No unit in reach. Join your unit's Wi-Fi to take its log.").font(.system(size: 14)).foregroundColor(FieldLook.quiet)
+                Spacer()
+            }
+        }
+        .accessibilityIdentifier("unit-line")
+    }
+
+    // The words, kept apart from the screen so a test can read them.
+
+    static func unitDetail(_ unit: UnitIdentity, mine: [String], lastTaken: Double?, now: Date) -> String {
+        var parts = [UnitStore.isMine(unit, mine: mine) ? "one of your units" : "NOT one of your units today"]
+        let taken = UnitStore.lastTakenWords(lastTaken, now: now)
+        if !taken.isEmpty { parts.append(taken) }
+        return parts.joined(separator: " \u{00B7} ")
+    }
+
+    static func waitingDetail(_ waiting: [WaitingLog], sending: Bool) -> String {
+        if sending { return "Sending\u{2026}" }
+        let names = Array(Set(waiting.map { $0.name })).sorted().joined(separator: ", ")
+        let why = waiting.first(where: { !$0.said.isEmpty })?.said ?? "It sends by itself when there is signal."
+        return names.isEmpty ? why : names + " \u{00B7} " + why
+    }
+
+    static func seconds(since start: Date?, now: Date) -> String {
+        guard let start = start else { return "" }
+        return "\(max(0, Int(now.timeIntervalSince(start)))) s"
+    }
+}
