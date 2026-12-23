@@ -18,10 +18,19 @@
 //     truckBand.js.txt    the Hub's file, an exact copy (the rules)
 //     ruleBridge.js.txt   the app's own: carries the question in and the answer out
 //
-//  Added Dec 22 2026 with the rule check (RuleProofView.swift).
+//  Added Dec 22 2026 with the rule check (RuleProof.swift, RuleProofView.swift).
+//
+//  THE HUB'S TWO FILES ARE HELD TO A FINGERPRINT (hubFingerprints, below). The Hub's
+//  own tests hold its files to the same one, so neither side can change without the
+//  other going red. To take a new rule file from the Hub:
+//     1. copy the Hub's js/truckBand.js (or js/unitLines.js) into MADxSync/Rules,
+//        with .txt on the end of its name
+//     2. change its fingerprint below to the one the Hub's check prints
+//     3. run the tests (MADxSyncTests): the rule check must still give its right answers
 //
 
 import Foundation
+import CryptoKit
 import JavaScriptCore
 
 final class RuleBook {
@@ -33,6 +42,21 @@ final class RuleBook {
 
     /// The files, in the order they are run.
     static let fileNames = ["unitLines.js", "truckBand.js", "ruleBridge.js"]
+
+    /// The Hub's two files, each with the fingerprint (SHA-256) of the file exactly as the Hub's repo holds it.
+    /// These are the files as of Hub 426. The Hub's tests/static/check_repo.mjs holds the same two fingerprints.
+    static let hubFingerprints: [String: String] = [
+        "truckBand.js": "6c56f731e2e276dbdd0415bcb7e7d5f1af53ed4d2bcdafca55b1bab415c12404",
+        "unitLines.js": "488cb1fda54db22917daf3de111517760c00d76c8ab3e81dc42ce4bf25a99818"
+    ]
+
+    /// The fingerprint of one of the files as it sits inside the app. Nothing if the file is not there.
+    static func fingerprint(ofFile name: String) -> String? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "txt"), let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 
     private let context: JSContext
 

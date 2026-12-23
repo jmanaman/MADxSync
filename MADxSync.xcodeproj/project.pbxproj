@@ -10,7 +10,18 @@
 		B99DC4B92F2D4BCB001E31E7 /* MapCache in Frameworks */ = {isa = PBXBuildFile; productRef = B99DC4B82F2D4BCB001E31E7 /* MapCache */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		B9644B5330DC662600B6240E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B99DC49C2F2C08D2001E31E7 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B99DC4A32F2C08D2001E31E7;
+			remoteInfo = MADxSync;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
+		B9644B4F30DC662600B6240E /* MADxSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MADxSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B99DC4A42F2C08D2001E31E7 /* MADxSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MADxSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -25,6 +36,11 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		B9644B5030DC662600B6240E /* MADxSyncTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MADxSyncTests;
+			sourceTree = "<group>";
+		};
 		B99DC4A62F2C08D2001E31E7 /* MADxSync */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -36,6 +52,13 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		B9644B4C30DC662600B6240E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		B99DC4A12F2C08D2001E31E7 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -51,6 +74,7 @@
 			isa = PBXGroup;
 			children = (
 				B99DC4A62F2C08D2001E31E7 /* MADxSync */,
+				B9644B5030DC662600B6240E /* MADxSyncTests */,
 				B99DC4A52F2C08D2001E31E7 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -59,6 +83,7 @@
 			isa = PBXGroup;
 			children = (
 				B99DC4A42F2C08D2001E31E7 /* MADxSync.app */,
+				B9644B4F30DC662600B6240E /* MADxSyncTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -66,6 +91,29 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		B9644B4E30DC662600B6240E /* MADxSyncTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B9644B5730DC662600B6240E /* Build configuration list for PBXNativeTarget "MADxSyncTests" */;
+			buildPhases = (
+				B9644B4B30DC662600B6240E /* Sources */,
+				B9644B4C30DC662600B6240E /* Frameworks */,
+				B9644B4D30DC662600B6240E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B9644B5430DC662600B6240E /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				B9644B5030DC662600B6240E /* MADxSyncTests */,
+			);
+			name = MADxSyncTests;
+			packageProductDependencies = (
+			);
+			productName = MADxSyncTests;
+			productReference = B9644B4F30DC662600B6240E /* MADxSyncTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		B99DC4A32F2C08D2001E31E7 /* MADxSync */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = B99DC4AF2F2C08D3001E31E7 /* Build configuration list for PBXNativeTarget "MADxSync" */;
@@ -96,9 +144,13 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
-				LastSwiftUpdateCheck = 2620;
+				LastSwiftUpdateCheck = 2730;
 				LastUpgradeCheck = 2620;
 				TargetAttributes = {
+					B9644B4E30DC662600B6240E = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = B99DC4A32F2C08D2001E31E7;
+					};
 					B99DC4A32F2C08D2001E31E7 = {
 						CreatedOnToolsVersion = 26.2;
 					};
@@ -122,11 +174,19 @@
 			projectRoot = "";
 			targets = (
 				B99DC4A32F2C08D2001E31E7 /* MADxSync */,
+				B9644B4E30DC662600B6240E /* MADxSyncTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		B9644B4D30DC662600B6240E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		B99DC4A22F2C08D2001E31E7 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -137,6 +197,13 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		B9644B4B30DC662600B6240E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		B99DC4A02F2C08D2001E31E7 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -146,7 +213,57 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		B9644B5430DC662600B6240E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B99DC4A32F2C08D2001E31E7 /* MADxSync */;
+			targetProxy = B9644B5330DC662600B6240E /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		B9644B5530DC662600B6240E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.3;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.madx.MADxSyncTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MADxSync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MADxSync";
+			};
+			name = Debug;
+		};
+		B9644B5630DC662600B6240E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.3;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.madx.MADxSyncTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MADxSync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MADxSync";
+			};
+			name = Release;
+		};
 		B99DC4AD2F2C08D3001E31E7 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -274,7 +391,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = GN4YMJ7JLC;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -308,7 +425,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = GN4YMJ7JLC;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -339,6 +456,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		B9644B5730DC662600B6240E /* Build configuration list for PBXNativeTarget "MADxSyncTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B9644B5530DC662600B6240E /* Debug */,
+				B9644B5630DC662600B6240E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		B99DC49F2F2C08D2001E31E7 /* Build configuration list for PBXProject "MADxSync" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

@@ -18,6 +18,12 @@
 // (UnitLines.set) each time the Hub loads or refreshes its data.
 //
 // Depends on: nothing.
+//
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 22 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page and no network, to work out
+// what a spray touched before the log has reached the Hub. So:
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - Use nothing a bare engine lacks: no window, no document, no network, and no ?. or ??.
 
 const UnitLines = {
 
