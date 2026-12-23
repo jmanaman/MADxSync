@@ -1,0 +1,276 @@
+// ============================================
+// MADx Hub Source Notes & Push-Off
+// ============================================
+
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 23 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page and no network, to give a source
+// its colour, its cycle, its name and its shape exactly as the Hub does. So:
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - It must still LOAD in a bare engine: nothing outside a function may ask for a page, a map or the network.
+
+const SourceNotes = {
+    
+    // Cache of all notes for the district
+    // Key: "sourceType_sourceId" e.g. "polygon_5960C84941000016_0"
+    cache: {},
+    
+    // District ID (loaded on init)
+    districtId: null,
+    
+    // Initialize - load all notes for district
+    init: async function(districtId) {
+        this.districtId = districtId;
+        await this.loadAll();
+    },
+    
+    // Load all notes from Supabase
+    loadAll: async function() {
+        if (!this.districtId) {
+            console.warn('SourceNotes: No district ID set');
+            return;
+        }
+        
+        try {
+            const notes = await API.getAllSourceNotes(this.districtId);
+            
+            // Build cache
+            this.cache = {};
+            for (const note of notes) {
+                const key = this.makeKey(note.source_type, note.source_id);
+                this.cache[key] = {
+                    note: note.note,
+                    pushOffDays: note.push_off_days || null,      // null: the office set no cycle for this one (getPushOffDays still answers 7)
+                    updatedAt: note.updated_at,
+                    createdBy: note.created_by || null
+                };
+            }
+            
+            Utils.log(`Loaded ${notes.length} source notes`);
+        } catch (e) {
+            console.error('Failed to load source notes:', e);
+        }
+    },
+    
+    // Make cache key
+    makeKey: function(sourceType, sourceId) {
+        return `${sourceType}_${sourceId}`;
+    },
+    
+    // Get note data for a source
+    get: function(sourceType, sourceId) {
+        const key = this.makeKey(sourceType, sourceId);
+        return this.cache[key] || null;
+    },
+    
+    // The cycle the OFFICE set for this one source, or null when it set none.
+    // getPushOffDays below always answers with a number (the office's, or 7), so a caller that
+    // has a fallback of its own (a drain: the district's number of days) must ask this one.
+    // Found Dec 14 2026: drains asked getPushOffDays, were always told 7, and the district's
+    // number on the District screen was never reached.
+    getOwnPushOffDays: function(sourceType, sourceId) {
+        const data = this.get(sourceType, sourceId);
+        return (data && data.pushOffDays) ? data.pushOffDays : null;
+    },
+
+    // Get push-off days for a source (returns type-based default if not set)
+    getPushOffDays: function(sourceType, sourceId) {
+        const data = this.get(sourceType, sourceId);
+        
+        if (data && data.pushOffDays) {
+            return data.pushOffDays;
+        }
+        
+        // Return type-based default from config
+        const typeKey = sourceType.toUpperCase();
+        return CONFIG.CYCLE_DEFAULTS[typeKey] || 7;
+    },
+    
+    // Get note text for a source
+    getNote: function(sourceType, sourceId) {
+        const data = this.get(sourceType, sourceId);
+        return data ? data.note : null;
+    },
+    
+    // Save note and/or push-off
+    save: async function(sourceType, sourceId, note, pushOffDays) {
+        if (!this.districtId) {
+            console.error('SourceNotes: No district ID set');
+            return false;
+        }
+        
+        try {
+            await API.saveSourceNote(
+                sourceType, 
+                sourceId, 
+                this.districtId, 
+                note, 
+                pushOffDays
+            );
+            
+            // Update cache
+            const key = this.makeKey(sourceType, sourceId);
+            this.cache[key] = {
+                note: note,
+                pushOffDays: pushOffDays,
+                updatedAt: new Date().toISOString()
+            };
+            
+            Utils.log(`Saved note for ${sourceType} ${sourceId}`);
+            return true;
+        } catch (e) {
+            console.error('Failed to save source note:', e);
+            Utils.log(`Error saving note: ${e.message}`);
+            return false;
+        }
+    },
+    
+    // Clear note and reset push-off to default
+    clear: async function(sourceType, sourceId) {
+        if (!this.districtId) {
+            console.error('SourceNotes: No district ID set');
+            return false;
+        }
+        
+        try {
+            await API.clearSourceNote(sourceType, sourceId, this.districtId);
+            
+            // Remove from cache
+            const key = this.makeKey(sourceType, sourceId);
+            delete this.cache[key];
+            
+            Utils.log(`Cleared note for ${sourceType} ${sourceId}`);
+            return true;
+        } catch (e) {
+            console.error('Failed to clear source note:', e);
+            Utils.log(`Error clearing note: ${e.message}`);
+            return false;
+        }
+    },
+    
+    // Build popup HTML for a source.
+    // districtDays: given for a source that, with no cycle of its own, takes the DISTRICT's number of days
+    // (a drain). Its box is then EMPTY until the office types a number, with the district's number shown in
+    // grey and "days (the district's)" beside it, and Save with the box empty saves the note only. (Hub 409. Before, the box always showed 7 and
+    // saving a note saved that 7 as the drain's own cycle.)
+    buildPopupForm: function(sourceType, sourceId, existingContent, districtDays) {
+        const data = this.get(sourceType, sourceId);
+        // Only show note text in the OD textarea if it was NOT created by the app.
+        // A note the phone app made on this source is not the office's note: it is not shown in this box (it was carried into the source's chat, Hub 417).
+        const note = (data?.note && data?.createdBy !== 'app') ? data.note : '';
+        const defaultDays = CONFIG.CYCLE_DEFAULTS[sourceType.toUpperCase()] || 7;
+        const follows = Number(districtDays) > 0;                       // this kind follows the district when it has no cycle of its own
+        const own = data?.pushOffDays || null;                          // the office's own number for this one, or none
+        const pushOffDays = own || (follows ? null : defaultDays);
+        const shown = pushOffDays === null ? '' : pushOffDays;
+        const followsAttr = follows ? ` data-district-days="${Number(districtDays)}" placeholder="${Number(districtDays)}"` : '';
+        const daysWords = (follows && shown === '') ? 'days (the district\'s)' : 'days';       // grey number in the box: say whose it is
+        
+        // Create unique IDs for this popup
+        const noteId = `note_${sourceType}_${sourceId}`.replace(/[^a-zA-Z0-9]/g, '_');
+        const pushOffId = `pushoff_${sourceType}_${sourceId}`.replace(/[^a-zA-Z0-9]/g, '_');
+        
+        const isIndefinite = pushOffDays >= 9999;
+        
+        return `
+            ${existingContent}
+            <div class="popup-divider"></div>
+            <div class="popup-form">
+                <div class="popup-field">
+                    <label>📝 Note:</label>
+                    <textarea id="${noteId}" class="popup-textarea" placeholder="Add a note...">${note}</textarea>
+                </div>
+                <div class="popup-field">
+                    <label>⏱️ Cycle:</label>
+                    <div class="popup-cycle">
+                        <input type="number" id="${pushOffId}" class="popup-input" value="${isIndefinite ? '' : shown}" min="1" max="365" ${isIndefinite ? 'disabled placeholder="∞"' : ''}${isIndefinite ? (follows ? ` data-district-days="${Number(districtDays)}"` : '') : followsAttr}>
+                        <span>${isIndefinite ? '∞' : daysWords}</span>
+                        <button class="popup-btn ${isIndefinite ? 'save' : 'clear'}" style="margin-left:4px; flex:none; padding:0.3rem 0.5rem;" onclick="SourceNotes.toggleIndefinite('${sourceType}', '${sourceId}', '${pushOffId}')">
+                            ${isIndefinite ? 'Unfreeze' : '∞ Freeze'}
+                        </button>
+                    </div>
+                </div>
+                <div class="popup-actions">
+                    <button class="popup-btn save" onclick="SourceNotes.handleSave('${sourceType}', '${sourceId}', '${noteId}', '${pushOffId}')">Save</button>
+                    <button class="popup-btn clear" onclick="SourceNotes.handleClear('${sourceType}', '${sourceId}')">Clear</button>
+                </div>
+            </div>
+        `;
+    },
+    
+    // Toggle indefinite push-off
+    toggleIndefinite: async function(sourceType, sourceId, pushOffId) {
+        const currentData = this.get(sourceType, sourceId);
+        const isCurrentlyIndefinite = currentData && currentData.pushOffDays >= 9999;
+        
+        if (isCurrentlyIndefinite) {
+            // Unfreeze — restore to type default; a source that follows the district goes back to following it
+            const box = document.getElementById(pushOffId);
+            const defaultDays = (box && box.dataset && box.dataset.districtDays) ? null : (CONFIG.CYCLE_DEFAULTS[sourceType.toUpperCase()] || 7);
+            const note = currentData?.note || '';
+            const success = await this.save(sourceType, sourceId, note, defaultDays);
+            if (success) {
+                App._lastSpatialHash = null;
+                App.renderBackgroundLayers();
+                if (App.map) App.map.closePopup();
+            }
+        } else {
+            // Freeze — set to indefinite (9999)
+            const note = currentData?.note || '';
+            const success = await this.save(sourceType, sourceId, note, 9999);
+            if (success) {
+                App._lastSpatialHash = null;
+                App.renderBackgroundLayers();
+                if (App.map) App.map.closePopup();
+            }
+        }
+    },
+    
+    // Handle save button click
+    handleSave: async function(sourceType, sourceId, noteId, pushOffId) {
+        const noteEl = document.getElementById(noteId);
+        const pushOffEl = document.getElementById(pushOffId);
+        
+        if (!noteEl || !pushOffEl) {
+            console.error('Could not find form elements');
+            return;
+        }
+        
+        const note = noteEl.value.trim();
+        // If input is disabled (indefinite), preserve 9999
+        const currentData = this.get(sourceType, sourceId);
+        // An empty box on a source that follows the district: no cycle of its own is saved (the note only).
+        const followsDistrict = !!(pushOffEl.dataset && pushOffEl.dataset.districtDays) && String(pushOffEl.value).trim() === '';
+        const pushOffDays = pushOffEl.disabled ? (currentData?.pushOffDays || 9999) : (followsDistrict ? null : (parseInt(pushOffEl.value) || 7));
+        
+        const success = await this.save(sourceType, sourceId, note, pushOffDays);
+        
+        if (success) {
+            App._lastSpatialHash = null;
+            App.renderBackgroundLayers();
+            
+            if (App.map) {
+                App.map.closePopup();
+            }
+        }
+    },
+    
+    // Handle clear button click
+    handleClear: async function(sourceType, sourceId) {
+        const defaultDays = CONFIG.CYCLE_DEFAULTS[sourceType.toUpperCase()] || 7;
+        if (!confirm(`Clear note and reset cycle to ${defaultDays} days?`)) {
+            return;
+        }
+        
+        const success = await this.clear(sourceType, sourceId);
+        
+        if (success) {
+            // Re-render fields to update colors
+            App.renderBackgroundLayers();
+            
+            // Close popup
+            if (App.map) {
+                App.map.closePopup();
+            }
+        }
+    }
+};

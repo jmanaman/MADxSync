@@ -1,0 +1,109 @@
+// ============================================
+// MADx Hub Configuration
+// ============================================
+// v4.0 - Multi-tenant with auth, map-only
+
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 23 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page and no network, to give a source
+// its colour, its cycle, its name and its shape exactly as the Hub does. So:
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - It must still LOAD in a bare engine: nothing outside a function may ask for a page, a map or the network.
+
+const CONFIG = {
+    // Supabase
+    SUPABASE_URL: 'https://amclxjjsialotyuombxg.supabase.co',
+    SUPABASE_ANON_KEY: 'sb_publishable_hefimLQMjSHhL3OQGmzn5g_0wcJMf7L',
+    
+    // District — set dynamically after login by Auth module
+    DISTRICT_ID: null,
+    DISTRICT_NAME: null,
+    
+    // Where the map sits for the moment before a district's own data has loaded: the middle of
+    // the lower 48 states, zoomed out. No district's location is in the code. As soon as the
+    // data is in, the map moves to that district (Layers.fitToData).
+    DEFAULT_CENTER: [39.5, -98.35],
+    DEFAULT_ZOOM: 4,
+    
+    // Treatment cycle defaults by type
+    CYCLE_DEFAULTS: {
+        'FIELD': 7,
+        'POLYLINE': 7,
+        'POINTSITE': 7,
+        'DRAIN': 90,
+        'POOL': 14,
+        'TRAP': 0,
+        'MISC': 7
+    },
+    
+    // Colors for treatment status
+    COLORS: {
+        FRESH: '#00ff88',
+        RECENT: '#ffff00',
+        AGING: '#ffa500',
+        OVERDUE: '#ff4444',
+        NEVER: '#ff0000',
+        INDEFINITE: '#888888',
+        BOUNDARY: '#00d9ff',
+        FIELD_OUTLINE: '#ffffff'
+    },
+    
+    FILL_OPACITY: 0.5,
+
+    // A source a tech TAPPED on the field page (BUILD_RULES.md, "The field map build"). Written once, here: the
+    // field map (js/fieldMap.js) and the office's map (js/fieldTaps.js) both read it. It is none of the colours
+    // above, which say how long ago a source was treated: a tap is not a treatment.
+    TAPPED_COLOR: '#ff40ff',
+
+    // The aerial picture under the map. Written once, here: the Hub's map (js/layers.js) and
+    // the field map (js/fieldMap.js) both read it.
+    SATELLITE_TILES: {
+        url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        options: { attribution: 'Esri', maxZoom: 19 }
+    },
+    
+    // Route line colors
+    ROUTE_COLORS: {
+        'SPRAY': '#eab308',
+        'FOG': '#3b82f6',
+    },
+
+    // Spray type colors (directional buffered lines)
+    SPRAY_COLORS: {
+        'BTI': '#ffff00',
+        'BTI_OIL': '#9932cc',
+        'OIL': '#0066ff',
+    },
+
+    // The reach used for a truck spray whose own row logged none (older firmware, old rows).
+    // A unit that logs its reach (reach=NN on the valve-open row) is drawn with its own.
+    SPRAY_BUFFER_FEET: 35,
+    
+    // Relay marker colors
+    RELAY_COLORS: {
+        '1': '#22c55e',
+        '2': '#f97316',
+        '3': '#a855f7',
+    },
+    
+    // Larva severity colors
+    LARVA_COLORS: {
+        'none': '#22c55e',
+        'few': '#3b82f6',
+        'some': '#eab308',
+        'many': '#ef4444',
+    },
+    
+    PUPAE_RING: '#06b6d4',
+    
+    // Event dot colors
+    ACTION_COLORS: {
+        'FIELD_TREAT': '#06b6d4',
+        'OBSERVED': '#22c55e',
+        'NOTE': '#9ca3af',
+    },
+    
+};
+
+// THE PRACTICE HUB (js/practice.js). Opened from the practice website's address, the two Supabase lines above
+// are swapped for the practice project's. Opened from any other address, nothing here changes anything.
+if (typeof MadxPractice !== 'undefined') MadxPractice.apply(CONFIG);

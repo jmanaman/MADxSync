@@ -1,0 +1,603 @@
+// ============================================
+// MADx Hub - the field map (one map piece)
+// ============================================
+// Written Nov 29 2026 for the field page (field.html): a map a tech only LOOKS at.
+// It draws a district's sources in the Hub's own colours, shows where the phone is,
+// and tells its page which source was tapped. It saves nothing and changes nothing.
+//
+// It is one piece, on purpose, and it knows nothing of the page around it. It is used
+// in two places:
+//   - the field page (js/fieldPage.js): sources in their treatment colours, the phone's place
+//   - the DOT's review (js/dotReview.js, "Pick it on the map"): opts.plain. Every source one
+//     plain colour, the tech's press marked, and the source he taps ringed. The review has no
+//     sign-in and no treatment history, and colour there would pull his eye the wrong way.
+//   - the DOT's review again ("Show me the map", under every drawing): look(). A map to LOOK at:
+//     the sources the question asks about, bold with their letters; the other sources nearby,
+//     faint; his press or his path. Nothing on it can be tapped.
+//
+// WHAT IT NEEDS LOADED FIRST: Leaflet (L) and js/config.js. For the field page's colours also
+// js/utils.js, js/sourceWords.js and js/sourceNotes.js (a plain map calls none of those three).
+// A source's colour is worked out by the
+// Hub's OWN code (Utils.getTreatmentColor, SourceNotes.getPushOffDays).
+// Nothing about colours is written again here.
+//
+// TWIN (BUILD_RULES.md, "Code that exists twice"): cycleDays() below reads a source's
+// days between treatments the way js/layers.js reads them when it draws each kind
+// (renderFields, renderPolylines, renderPointSites, renderStormDrains). Change one,
+// change the other. tests/logic/23_field_map.test.mjs draws the same sources both
+// ways and goes red if one source comes out a different colour.
+
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 23 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page and no network, to give a source
+// its colour, its cycle, its name and its shape exactly as the Hub does. So:
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - It must still LOAD in a bare engine: nothing outside a function may ask for a page, a map or the network.
+
+const FieldMap = {
+
+    // Points are drawn only from these zooms in (a district may have thousands of each kind).
+    // Further out they are one solid smear over the fields and lines, which are what he reads
+    // from far away. The first kind of point comes in sooner than the second: there are fewer.
+    SHOW_FROM: { ps: 12, sd: 14 },
+    ME_ZOOM: 16,                 // how close "back to me" goes
+    KINDS: ['polygon', 'polyline', 'ps', 'sd'],
+    PENDING: { radius: 9, color: '#55607a', weight: 3, dashArray: '4 4', fillColor: '#e6e9ee', fillOpacity: 0.9 },      // a point waiting for the office: grey, dashed
+    PENDING_SHAPE: { weight: 4, dashArray: '8 6', fillOpacity: 0.25 },                                                 // a ditch or a field waiting: the same grey, its inside nearly clear
+    DRAFT: { line: { color: '#14181f', weight: 4, dashArray: '6 6', fillColor: '#14181f', fillOpacity: 0.12 }, corner: { radius: 6, color: '#fff', weight: 2, fillColor: '#14181f', fillOpacity: 1 } },      // a shape he is building
+    FLAG_COLOR: '#f59e0b',
+    FLAG: { className: 'field-flag', iconSize: [34, 38], iconAnchor: [6, 36],
+            html: '<svg viewBox="0 0 30 34" width="34" height="38"><path d="M5 2v30" stroke="#14181f" stroke-width="3" stroke-linecap="round"/><path d="M6 3h20l-5 7 5 7H6z" fill="#f59e0b" stroke="#14181f" stroke-width="1.5" stroke-linejoin="round"/></svg>' },
+    // A larvae or pupae mark he made on this phone: a round letter held ABOVE the spot on a short stem (css/field.css .field-mark).
+    //   - The letter has a pad round it as wide as a fingertip: a 22 px dot was tried first (Hub 415) and a tap 10 px off its
+    //     centre missed it, so on a real phone it could not be taken back.
+    //   - The spot itself is left free. Larvae are often found IN a drain or a point site: a mark sitting on the source would
+    //     take every tap meant for the source for as long as it stood. Only the pad takes a tap; the stem and the foot do not.
+    MARK_LETTER: { larvae: 'L', pupae: 'P' },
+    MARK_BOX: [40, 58],                                       // the whole icon: a 40 px pad, and the stem down to the spot at its foot
+    // A source that has NEW CHAT on it (lines techs wrote to one another in the last day): a small bubble with how many, up and to the right of
+    // the source's middle. It is a sign and nothing more: it takes NO tap (a tap on it lands on the source under it, which is
+    // where the chat is read), and it is shown from the zoom its source is shown from, and never from far out.
+    CHAT_FROM: { polygon: 12, polyline: 12, ps: 12, sd: 14 },
+    CHAT_BOX: [26, 22],
+    ASKED: ['polygon', 'polyline', 'ps', 'sd', 'boundary'],      // what the page asks the database for: the four kinds, and the district's border
+    PICKED: { color: '#00d9ff', weight: 4, opacity: 1 },      // the ring round the source he tapped
+    // A plain map (opts.plain): every source this colour, the one he tapped that one, his press a blue dot.
+    PLAIN: { color: '#e5e7eb', point: { radius: 9, color: '#111827', weight: 2, fillOpacity: 1 }, picked: { radius: 11, color: '#fff', weight: 4, opacity: 1, fillColor: '#16a34a', fillOpacity: 1 },
+             press: { radius: 9, color: '#fff', weight: 3, opacity: 1, fillColor: '#2563eb', fillOpacity: 1, interactive: false },
+             ring: { color: '#2563eb', weight: 2, opacity: 0.9, dashArray: '6, 6', fill: false, interactive: false },
+             line: { color: '#16a34a', weight: 3, opacity: 0.9, interactive: false } },
+    FEET_TO_METERS: 0.3048,
+    // LOOKING OVER A DAY'S DRAINS (api.over, the storm drain tool of js/fieldPage.js). in: a drain he tapped that day.
+    // out: one he has un-tapped here, as a mistake. dim: everything else, so his day stands out.
+    OVER: { in: { radius: 9, color: '#fff', weight: 2, opacity: 1, fillColor: CONFIG.TAPPED_COLOR, fillOpacity: 1 },
+            out: { radius: 9, color: '#14181f', weight: 3, opacity: 1, dashArray: '3, 4', fillColor: '#fff', fillOpacity: 1 },
+            dim: { opacity: 0.25, fillOpacity: 0.08 } },
+    // PICKING MANY (opts.onToggle, a plain map): the page keeps the list of what he has picked and tells the map
+    // how each point is to look. on: picked for this piece of work. taken: already on another piece of work.
+    SHADE: { on: { radius: 11, color: '#064e3b', weight: 3, fillColor: '#16a34a', fillOpacity: 1 }, taken: { radius: 8, color: '#4b5563', weight: 2, fillColor: '#9ca3af', fillOpacity: 1 } },
+    // DRAWING ROUND A BUNCH (api.lasso, a plain map): the line his finger leaves, and how small a loop is no loop.
+    LASSO: { line: { color: '#f59e0b', weight: 4, opacity: 1, fillColor: '#f59e0b', fillOpacity: 0.18, interactive: false }, minPx: 24 },
+    // Is the point [x, y] inside the closed loop of points? (Crossings of a line going right from the point.)
+    // A source he tapped on the field page (js/fieldPage.js) is drawn in ONE colour of its own: the shape itself, not a mark
+    // on top of it. Magenta: it is none of the Hub's colours for how long ago a source was treated (green, yellow, orange,
+    // red, grey), nor the blue of where he is, nor the light blue of the source he has open. Treated and Observed look the
+    // same (both are treatments; the card says which). Dashed, or a hollow pin: the tap is still on the phone. Solid: the Hub has it.
+    TAPPED: { color: CONFIG.TAPPED_COLOR, dash: '9, 9' },
+    tappedLook: function(kind, sent) {
+        const c = this.TAPPED.color, dash = sent ? null : this.TAPPED.dash;
+        if (kind === 'polygon')  return { color: c, weight: 3, opacity: 1, dashArray: dash, fillColor: c, fillOpacity: sent ? 0.55 : 0.15 };
+        if (kind === 'polyline') return { color: c, weight: 5, opacity: 1, dashArray: dash };
+        return sent ? { color: '#fff', weight: 2, opacity: 1, fillColor: c, fillOpacity: 1 } : { color: c, weight: 4, opacity: 1, fillColor: '#000', fillOpacity: 0.45 };
+    },
+    inside: function(pt, loop) {
+        let inside = false;
+        for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+            const a = loop[i], b = loop[j];
+            if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
+        }
+        return inside;
+    },
+    PILE_PX: 22,                 // points drawn closer together than this are a pile: a finger cannot tell them apart
+    // A map to look at (look() below): the other sources nearby, the reach, and his path.
+    LOOK: { faint: { color: '#f3f4f6', weight: 2, opacity: 0.9, dashArray: '4, 5', fillColor: '#f3f4f6', fillOpacity: 0.08, interactive: false },
+            faintPoint: { radius: 6, color: '#f3f4f6', weight: 2, opacity: 0.9, dashArray: '3, 3', fillColor: '#f3f4f6', fillOpacity: 0.15, interactive: false },
+            reach: { stroke: false, fillColor: '#ffd400', fillOpacity: 0.35, interactive: false },
+            swath: { color: '#b89600', weight: 1, opacity: 0.9, fillColor: '#ffd400', fillOpacity: 0.5, interactive: false },
+            corridor: { color: '#ffd400', opacity: 0.35, lineCap: 'round', lineJoin: 'round', interactive: false },
+            pathUnder: { color: '#ffffff', weight: 6, opacity: 0.9, interactive: false }, path: { color: '#14181f', weight: 3, opacity: 1, dashArray: '8, 7', interactive: false },
+            press: { radius: 7, color: '#fff', weight: 3, opacity: 1, fillColor: '#14181f', fillOpacity: 1, interactive: false } },
+
+    // The map itself, the same for every use: the aerial picture, drawn on one canvas, no link off the page.
+    // snap: the zoom steps the map may rest at (1 = whole steps; smaller lets a fit fill the screen better).
+    _base: function(el, tolerance, snap) {
+        const canvas = L.canvas({ tolerance: tolerance, padding: 0.3 });
+        const map = L.map(el, { renderer: canvas, preferCanvas: true, zoomControl: false, zoomSnap: snap });
+        map.setView(CONFIG.DEFAULT_CENTER, CONFIG.DEFAULT_ZOOM);
+        map.attributionControl.setPrefix(false);          // no link that leads off the page
+        L.tileLayer(CONFIG.SATELLITE_TILES.url, CONFIG.SATELLITE_TILES.options).addTo(map);
+        return { map, canvas };
+    },
+
+    // A MAP TO LOOK AT. scene (made by the review, js/dotReview.js, mapScene):
+    //   { work:  { points: [[lat, lon]...], apart: true | false, reaches: [feet, one a point],
+    //              bands: [[[lat, lon]...]] },      a truck's swath, as shapes (a spray has no reach of its own: the swath is its reach)
+    //     asked: [{ type, letter, color, shape }],     what the question asks about. shape: [[lat, lon]...], or [lat, lon] for a point
+    //     faint: [{ type, shape }] }                   the other sources nearby, for finding his place
+    // Every layer is drawn so it cannot be tapped: this map never answers anything.
+    look: function(el, scene) {
+        const self = this, { map, canvas } = this._base(el, 0, 0.25), on = (layer) => { layer.addTo(map); return layer; };
+        const base = { renderer: canvas, interactive: false }, box = [];
+        const isPoint = (t) => t === 'ps' || t === 'sd';
+        for (const f of (scene.faint || [])) {
+            if (isPoint(f.type)) on(L.circleMarker(f.shape, Object.assign({}, base, self.LOOK.faintPoint)));
+            else on((f.type === 'polygon' ? L.polygon : L.polyline)(f.shape, Object.assign({}, base, self.LOOK.faint, f.type === 'polygon' ? {} : { fill: false })));
+        }
+        const work = scene.work || { points: [] }, pts = work.points || [];
+        const reachAt = (i) => Number((work.reaches || [])[i]) || 0;
+        if (work.apart || pts.length === 1) pts.forEach((p, i) => { if (reachAt(i) > 0) on(L.circle(p, Object.assign({}, base, self.LOOK.reach, { radius: reachAt(i) * self.FEET_TO_METERS }))); });
+        // A path's reach is a band along it, the reach wide on each side. A line's width is in screen pixels, so it is
+        // worked out again at every zoom from how many feet one pixel covers there.
+        let band = null;
+        const bandWidth = () => Math.max(2, 2 * reachAt(0) * self.FEET_TO_METERS / (40075016.686 * Math.cos(pts[0][0] * Math.PI / 180) / Math.pow(2, map.getZoom() + 8)));
+        if (!work.apart && pts.length >= 2 && reachAt(0) > 0) { band = on(L.polyline(pts, Object.assign({}, base, self.LOOK.corridor, { weight: 2 }))); map.on('zoomend', () => band.setStyle({ weight: bandWidth() })); }      // (the fit below changes the zoom, so it is set there too)
+        const letters = [];
+        for (const a of (scene.asked || [])) {
+            let layer, at;
+            if (isPoint(a.type)) { layer = L.circleMarker(a.shape, Object.assign({}, base, { radius: 9, color: '#fff', weight: 3, opacity: 1, fillColor: a.color, fillOpacity: 1 })); at = a.shape; box.push(a.shape); }
+            else if (a.type === 'polygon') { layer = L.polygon(a.shape, Object.assign({}, base, { color: a.color, weight: 4, opacity: 1, fillColor: a.color, fillOpacity: 0.3 })); at = layer.getBounds().getCenter(); box.push(...a.shape); }
+            else { layer = L.polyline(a.shape, Object.assign({}, base, { color: a.color, weight: 6, opacity: 1 })); at = a.shape[Math.floor(a.shape.length / 2)]; box.push(...a.shape); }
+            on(layer);
+            if (a.letter) letters.push({ at, a });
+        }
+        // A truck's swath goes OVER the sources it lay on (as on the drawing), so he sees where the spray went.
+        for (const b of (work.bands || [])) on(L.polygon(b, Object.assign({}, base, self.LOOK.swath)));      // (the truck's path, which the swath runs along, is what the map is fitted to)
+        if (!work.apart && pts.length >= 2) { on(L.polyline(pts, Object.assign({}, base, self.LOOK.pathUnder))); on(L.polyline(pts, Object.assign({}, base, self.LOOK.path))); }
+        if (work.apart || pts.length === 1) for (const p of pts) on(L.circleMarker(p, Object.assign({}, base, self.LOOK.press)));
+        else if (pts.length >= 2) on(L.circleMarker(pts[0], Object.assign({}, base, self.LOOK.press, { fillColor: '#fff', color: '#14181f' })));
+        // The letters: the same letter, in the same colour, as on the drawing and on his Yes / No list.
+        for (const l of letters) {
+            const tag = document.createElement('div');
+            tag.textContent = l.a.letter;
+            tag.style.cssText = 'width:26px;height:26px;border-radius:50%;background:#fff;border:3px solid ' + l.a.color + ';color:' + l.a.color + ';font:800 15px/20px -apple-system,Segoe UI,Roboto,Arial,sans-serif;text-align:center;box-sizing:border-box;';
+            on(L.marker(l.at, { interactive: false, keyboard: false, icon: L.divIcon({ html: tag, className: 'fm-letter', iconSize: [26, 26], iconAnchor: [isPoint(l.a.type) ? -6 : 13, isPoint(l.a.type) ? 30 : 13] }) }));
+        }
+        box.push(...pts);
+        if (box.length) {
+            const far = Math.max(0, ...pts.map((p, i) => reachAt(i)));
+            const bounds = L.latLngBounds(box);
+            map.fitBounds(far > 0 ? bounds.pad(0.15).extend(L.latLng(pts[0]).toBounds(2 * far * self.FEET_TO_METERS)) : bounds.pad(0.15), { padding: [14, 14], animate: false, maxZoom: 19 });
+        }
+        return { map: map, letters: () => letters.map((l) => l.a.letter) };
+    },
+
+    // The key a source goes by on this map: its own ID in small letters, as the
+    // database hands "last treated" and the cycles to the field page.
+    key: function(id) { return String(id == null ? '' : id).toLowerCase(); },
+
+    // The office's own cycles (field_status().cycles: [{ t, id, days }]) go into the
+    // Hub's own notes list, in the shape js/sourceNotes.js keeps them, so the Hub's
+    // own getPushOffDays answers for the field page exactly as it does for the Hub.
+    setCycles: function(cycles) {
+        const cache = {};
+        for (const c of (Array.isArray(cycles) ? cycles : [])) {
+            if (!c || c.t == null || c.id == null) continue;
+            cache[SourceNotes.makeKey(c.t, this.key(c.id))] = { pushOffDays: c.days || 7 };
+        }
+        SourceNotes.cache = cache;
+    },
+
+    // Days between treatments for one source. TWIN of js/layers.js (see the top of this file).
+    // The Hub files the cycle of BOTH kinds of point under 'pointsite'. For three of the four kinds the
+    // Hub's notes code answers with a number (the office's, or 7). A source of the second kind of point
+    // with no cycle of its own takes the DISTRICT's number of days, as on the Hub's map.
+    NOTE_KIND: { polygon: 'polygon', polyline: 'polyline', ps: 'pointsite', sd: 'pointsite' },
+    cycleDays: function(kind, id) {
+        if (kind === 'sd') return SourceNotes.getOwnPushOffDays('pointsite', this.key(id)) || SourceWords.drainCycleDays();
+        return SourceNotes.getPushOffDays(this.NOTE_KIND[kind], this.key(id));
+    },
+    // Whole days since it was last treated (null: never), counted as the Hub counts them.
+    daysSince: function(lastAt) { return lastAt ? Utils.daysSince(lastAt) : null; },
+    colorFor: function(kind, id, lastAt) { return Utils.getTreatmentColor(this.daysSince(lastAt), this.cycleDays(kind, id)); },
+
+    // A source's shape, as Leaflet wants it ([lat, lon], parts kept apart). null: nothing to draw.
+    //
+    // A district's shapes are not always stored as the kind they are. One district's fields are
+    // nearly all stored as LINES that run round the field and close on themselves. The Hub's map
+    // draws any shape it is handed as the kind of source it belongs to (Parsers.geometryToLatLng,
+    // js/parsers.js), and so must this.
+    // TWIN (BUILD_RULES.md, "Code that exists twice"): whatever the Hub's map draws for a source,
+    // this must draw too. tests/logic/23_field_map.test.mjs section 3 hands both the same shapes.
+    shapeOf: function(kind, s) {
+        const g = s && s.g, c = g && g.coordinates, type = g && g.type, flip = (p) => [p[1], p[0]];
+        const ok = (p) => Array.isArray(p) && typeof p[0] === 'number' && typeof p[1] === 'number' && isFinite(p[0]) && isFinite(p[1]);
+        const line = (pts) => (Array.isArray(pts) ? pts.filter(ok).map(flip) : []);
+        const lines = (list) => (Array.isArray(list) ? list.map(line) : []);
+        if (kind === 'ps' || kind === 'sd') {
+            const lat = Number(s && s.lat), lon = Number(s && s.lon);
+            if (s && s.lat != null && s.lon != null && isFinite(lat) && isFinite(lon) && (lat !== 0 || lon !== 0)) return [lat, lon];
+            // no place of its own: the first point of whatever shape it has
+            const first = type === 'Point' ? [c] : type === 'MultiPoint' || type === 'LineString' ? c : type === 'MultiLineString' || type === 'Polygon' ? (c || [])[0] : type === 'MultiPolygon' ? ((c || [])[0] || [])[0] : null;
+            return Array.isArray(first) && ok(first[0]) ? flip(first[0]) : null;
+        }
+        if (!Array.isArray(c)) return null;
+        if (kind === 'polygon') {
+            // Stored as an area: each part, with its holes. Stored as a line (or lines): the line IS the edge.
+            const area = (rings) => lines(rings).filter((r) => r.length >= 3);
+            const parts = type === 'Polygon' ? [area(c)] : type === 'MultiPolygon' ? c.map(area)
+                        : type === 'LineString' || type === 'MultiPoint' ? [area([c])] : type === 'MultiLineString' ? [area([c.flat()])] : [];
+            const drawn = parts.filter((p) => p.length);
+            return drawn.length ? drawn : null;
+        }
+        // A line. Stored as an area: its outer edge is the line.
+        const parts = (type === 'LineString' || type === 'MultiPoint' ? lines([c]) : type === 'MultiLineString' ? lines(c)
+                     : type === 'Polygon' ? lines([c[0]]) : type === 'MultiPolygon' ? lines(c.map((poly) => (poly || [])[0])) : []).filter((l) => l.length >= 2);
+        return parts.length ? parts : null;
+    },
+
+    // The district's border: the Hub's own look (renderBoundary in js/layers.js). Everything
+    // outside the district is dimmed, and a dashed line runs round it.
+    BORDER: { dim: { stroke: false, fillColor: '#000', fillOpacity: 0.5, interactive: false }, line: { weight: 2, opacity: 0.8, dashArray: '5, 5', interactive: false } },
+
+    // How each kind is drawn: the Hub's own look (js/layers.js), with the colour filled in.
+    lookOf: function(kind, color) {
+        if (kind === 'polygon')  return { color: CONFIG.COLORS.FIELD_OUTLINE, weight: 1, opacity: 0.8, fillColor: color, fillOpacity: CONFIG.FILL_OPACITY };
+        if (kind === 'polyline') return { color: color, weight: 4, opacity: 0.8 };
+        if (kind === 'ps')       return { radius: 7, color: '#333', weight: 2, opacity: 1, fillColor: color, fillOpacity: 0.8 };
+        return { radius: 6, color: '#666', weight: 2, opacity: 1, fillColor: color, fillOpacity: 0.8 };
+    },
+
+    // Put a map into `el`. opts.onPick(item | null): he tapped a source (or tapped off one).
+    // opts.onMe(state): 'on' (the phone's place is known), 'off' (it cannot be had), 'away' (he dragged the map off it).
+    create: function(el, opts) {
+        opts = opts || {};
+        const self = this, plain = opts.plain === true;
+        const colorOf = (kind, id, at) => (plain ? self.PLAIN.color : self.colorFor(kind, id, at));
+        // On a plain map a point is a thing to tap with a finger: bigger, solid, dark-edged.
+        const lookOf = (kind, color) => (plain && (kind === 'ps' || kind === 'sd') ? Object.assign({}, self.lookOf(kind, color), self.PLAIN.point) : self.lookOf(kind, color));
+        const told = (item) => (plain ? { kind: item.kind, source: item.source } : self.describe(item));
+        const { map, canvas } = this._base(el, 12, 1);                       // a finger is not a mouse: 12 px of forgiveness
+
+        const border = L.layerGroup().addTo(map);            // under everything: it is not a source and cannot be tapped
+        const groups = { polygon: L.layerGroup().addTo(map), polyline: L.layerGroup().addTo(map), ps: L.layerGroup(), sd: L.layerGroup() };
+        // (A plain map is opened close in on one press, to pick a point: its points are never hidden.)
+        const pointsFit = () => { for (const kind of Object.keys(self.SHOW_FROM)) { const show = plain || map.getZoom() >= self.SHOW_FROM[kind]; if (show !== map.hasLayer(groups[kind])) (show ? map.addLayer(groups[kind]) : map.removeLayer(groups[kind])); } };
+        map.on('zoomend', pointsFit);
+        const chat = L.layerGroup().addTo(map);               // the bubbles on sources that have chat
+        let chatList = [];                                    // [{ kind, id, n, wait }] as the page last gave it
+        const chatFit = () => {
+            chat.clearLayers();
+            for (const c of chatList) {
+                if (map.getZoom() < self.CHAT_FROM[c.kind]) continue;
+                const item = items.find((i) => i.kind === c.kind && i.key === self.key(c.id));
+                if (!item) continue;
+                const at = item.layer.getLatLng ? item.layer.getLatLng() : item.layer.getBounds().getCenter();
+                L.marker(at, { interactive: false, keyboard: false, icon: L.divIcon({ className: 'field-chat-icon', iconSize: self.CHAT_BOX, iconAnchor: [-4, self.CHAT_BOX[1] + 4],
+                    html: '<span class="field-chat' + (c.wait ? ' wait' : '') + '">' + (c.n > 99 ? '99+' : c.n) + '</span>' }) }).addTo(chat);
+            }
+            return chat.getLayers().length;
+        };
+        map.on('zoomend', chatFit);
+
+        const waiting = L.layerGroup().addTo(map);            // what is waiting for the office: over the sources, never one of them
+        const draft = L.layerGroup().addTo(map);              // a shape he is building now
+        const flags = L.layerGroup().addTo(map);              // flags techs dropped for one another
+        const marks = L.layerGroup().addTo(map);              // the larvae and pupae he marked on this phone
+        let items = [];            // every source on the map: { kind, source, key, layer, color, last }
+        let last = {};             // key -> { at, how, observed }
+        let picked = null;
+        let me = null, meAcc = null, meDot = null, meRing = null, follow = true, watch = null, everFit = false;
+        let tapped = [];           // the sources he tapped: [{ kind, id, tap, sent }]
+        let press = null, pressLine = null;      // a plain map: where he pressed, and the line from there to the source he tapped
+        const day = L.layerGroup().addTo(map);     // the drains being looked over: on the map at every zoom
+        let over = null;           // looking over a day's drains: { out: Map(key -> is it un-tapped), flip, items }
+
+        const paint = (item) => {
+            if (over) {
+                const mine = item.kind === 'sd' && over.out.has(item.key);
+                item.layer.setStyle(Object.assign({ dashArray: null }, lookOf(item.kind, item.color), mine ? (over.out.get(item.key) ? self.OVER.out : self.OVER.in) : self.OVER.dim));
+                return;
+            }
+            // (dashArray is always said: a look that leaves it out would keep the dashes of the look before it.)
+            const look = Object.assign({ dashArray: null }, lookOf(item.kind, item.color), item.tapped ? self.tappedLook(item.kind, item.tapped.sent) : null);
+            item.layer.setStyle(item.shade ? Object.assign({}, look, self.SHADE[item.shade]) : item === picked ? Object.assign({}, look, plain ? self.PLAIN.picked : self.PICKED) : look);
+        };
+        const pick = (item) => {
+            const was = picked; picked = item || null;
+            if (was && was !== picked) paint(was);
+            if (picked) { paint(picked); if (picked.layer.bringToFront) picked.layer.bringToFront(); }
+            if (pressLine) { map.removeLayer(pressLine); pressLine = null; }
+            if (press && picked && picked.layer.getLatLng) pressLine = L.polyline([press, picked.layer.getLatLng()], Object.assign({ renderer: canvas }, self.PLAIN.line)).addTo(map);
+            if (opts.onPick) opts.onPick(picked ? told(picked) : null);
+        };
+        map.on('click', () => pick(null));
+        // A tap on a point with other points piled on it (a plain map only: there he must name ONE). The page is
+        // handed the pile (in no order: the page sorts it), and picks from it by name (choose() below).
+        // (Picking many: a tap is handed to the page, which decides. Nothing on the map is "the tapped one".)
+        const one = (item) => (opts.onToggle ? opts.onToggle(told(item)) : pick(item));
+        const hit = (item) => {
+            // Looking over a day's drains: a tap on one of them is handed to the page. A tap on anything else does nothing.
+            if (over) { if (item.kind === 'sd' && over.out.has(item.key)) over.flip(item.source.id); return; }
+            if (!plain || !opts.onPile || !item.layer.getLatLng) return one(item);
+            const at = map.latLngToContainerPoint(item.layer.getLatLng());
+            const pile = items.filter((i) => i.layer.getLatLng && map.hasLayer(i.layer) && map.latLngToContainerPoint(i.layer.getLatLng()).distanceTo(at) <= self.PILE_PX);
+            if (pile.length < 2) return one(item);
+            pick(null); opts.onPile(pile.map(told));
+        };
+
+        // Mark each source he tapped, and paint again only the ones whose look changed.
+        const tappedFit = () => {
+            const now = {};
+            for (const t of tapped) now[t.kind + ':' + self.key(t.id)] = { tap: t.tap, sent: !!t.sent };
+            let n = 0;
+            for (const item of items) {
+                const is = now[item.kind + ':' + item.key] || null, was = item.tapped || null;
+                if (is) n++;
+                if ((is && is.sent) === (was && was.sent)) { item.tapped = is; continue; }
+                item.tapped = is; paint(item);
+            }
+            return n;
+        };
+
+        const api = {
+            map: map,
+            // kinds: { polygon: [...], polyline: [...], ps: [...], sd: [...], boundary: [...] } as field_sources() gives them.
+            // lastList: field_status().last. Draws everything again. Returns how many sources were drawn.
+            draw: function(kinds, lastList) {
+                const keep = picked ? picked.kind + ':' + picked.key : null;
+                if (!items.length && !me) everFit = false;          // the map was empty (a new sign-in): show all of what comes
+                const looking = over ? { list: [...over.out].map(([id, out]) => ({ id, out })), flip: over.flip } : null;
+                over = null; day.clearLayers();
+                picked = null; items = [];
+                for (const kind of self.KINDS) groups[kind].clearLayers();
+                border.clearLayers();
+                const edges = ((kinds && kinds.boundary) || []).map((b) => self.shapeOf('polygon', b)).filter(Boolean).flat().map((rings) => rings[0]);
+                if (edges.length) {
+                    border.addLayer(L.polygon([[[-90, -180], [-90, 180], [90, 180], [90, -180]], ...edges], Object.assign({ renderer: canvas }, self.BORDER.dim)));
+                    for (const edge of edges) border.addLayer(L.polyline([...edge, edge[0]], Object.assign({ renderer: canvas, color: CONFIG.COLORS.BOUNDARY }, self.BORDER.line)));
+                }
+                api.setLast(lastList, true);
+                const box = [];
+                for (const kind of self.KINDS) {
+                    for (const source of ((kinds && kinds[kind]) || [])) {
+                        const shape = self.shapeOf(kind, source);
+                        if (!shape) continue;
+                        const key = self.key(source.id), was = last[key] || null;
+                        const item = { kind, source, key, last: was, color: colorOf(kind, source.id, was && was.at) };
+                        const look = Object.assign({ renderer: canvas, bubblingMouseEvents: false }, lookOf(kind, item.color));
+                        item.layer = kind === 'polygon' ? L.polygon(shape, look) : kind === 'polyline' ? L.polyline(shape, look) : L.circleMarker(shape, look);
+                        item.layer.on('click', () => hit(item));
+                        groups[kind].addLayer(item.layer);
+                        items.push(item);
+                        if (kind === 'ps' || kind === 'sd') box.push(shape); else box.push(item.layer.getBounds().getSouthWest(), item.layer.getBounds().getNorthEast());
+                    }
+                }
+                tappedFit();
+                pointsFit();
+                chatFit();
+                if (looking) api.over(looking.list, looking.flip, true);      // the map was drawn again under him: he is still looking
+                // The first time there is something to show and the phone's place is not known yet: show all of it.
+                if (!everFit && !me && box.length) { everFit = true; map.fitBounds(L.latLngBounds(box), { padding: [20, 20] }); }
+                if (keep) { const again = items.find((i) => i.kind + ':' + i.key === keep); if (again) pick(again); else if (opts.onPick) opts.onPick(null); }
+                return items.length;
+            },
+            // New "last treated" times (or a new day): only the sources whose colour changed are painted again.
+            setLast: function(lastList, quiet) {
+                last = {};
+                for (const l of (Array.isArray(lastList) ? lastList : [])) if (l && l.id != null && l.at) last[self.key(l.id)] = l;
+                if (quiet) return;
+                for (const item of items) {
+                    const now = last[item.key] || null, color = colorOf(item.kind, item.source.id, now && now.at);
+                    item.last = now;
+                    if (color === item.color) continue;
+                    item.color = color; paint(item);
+                }
+                if (picked && opts.onPick) opts.onPick(told(picked));
+            },
+            unpick: function() { pick(null); },
+            // Points waiting for the office (pending sources): [{ id, kind, name, lat, lon }]. Drawn grey and dashed: they are
+            // NOT sources yet, so they carry no colour of their own and cannot be marked. A tap on one tells the page (opts.onPending).
+            setPending: function(list) {
+                waiting.clearLayers();
+                for (const x of (Array.isArray(list) ? list : [])) {
+                    if (!x) continue;
+                    let m = null;
+                    // A shape waiting (a ditch or a field): its corners in order, as [lat, lon]. A point: lat, lon.
+                    const corners = Array.isArray(x.points) ? x.points.filter((p) => Array.isArray(p) && isFinite(Number(p[0])) && isFinite(Number(p[1]))).map((p) => [Number(p[0]), Number(p[1])]) : null;
+                    if (corners && corners.length >= 2) m = (x.kind === 'polygon' && corners.length >= 3 ? L.polygon : L.polyline)(corners, Object.assign({ renderer: canvas }, self.PENDING, self.PENDING_SHAPE));
+                    else if (!corners && isFinite(Number(x.lat)) && isFinite(Number(x.lon))) m = L.circleMarker([Number(x.lat), Number(x.lon)], Object.assign({ renderer: canvas }, self.PENDING));
+                    if (!m) continue;
+                    m.addTo(waiting).on('click', (e) => { L.DomEvent.stopPropagation(e); pick(null); if (opts.onPending) opts.onPending(x); });
+                }
+                return waiting.getLayers().length;
+            },
+            // Flags techs dropped for one another: [{ id, lat, lon, note, by, at }]. A marker for people, seen from any zoom.
+            // Not a source: it has no colour of its own and cannot be marked. A tap on one tells the page (opts.onFlag).
+            setFlags: function(list) {
+                flags.clearLayers();
+                for (const x of (Array.isArray(list) ? list : [])) {
+                    if (!x || !isFinite(Number(x.lat)) || !isFinite(Number(x.lon))) continue;
+                    L.marker([Number(x.lat), Number(x.lon)], { icon: L.divIcon(self.FLAG), keyboard: false }).addTo(flags)
+                        .on('click', (e) => { L.DomEvent.stopPropagation(e); pick(null); if (opts.onFlag) opts.onFlag(x); });
+                }
+                return flags.getLayers().length;
+            },
+            // The sources that have new chat: [{ kind, id, n (new lines), wait (all of them still on this phone) }]. Returns how many bubbles are on the map now.
+            setChat: function(list) { chatList = (Array.isArray(list) ? list : []).filter((c) => c && self.CHAT_FROM[c.kind] && c.n > 0); return chatFit(); },
+            // The larvae and pupae he marked on this phone: [{ id, kind: 'larvae' | 'pupae', lat, lon, sent }]. Seen from any zoom.
+            // Not a source and not a tap: it colours nothing. One still on the phone is dashed. A tap on one tells the page (opts.onMark).
+            setMarks: function(list) {
+                marks.clearLayers();
+                for (const x of (Array.isArray(list) ? list : [])) {
+                    if (!x || !self.MARK_LETTER[x.kind] || !isFinite(Number(x.lat)) || !isFinite(Number(x.lon))) continue;
+                    L.marker([Number(x.lat), Number(x.lon)], { keyboard: false, icon: L.divIcon({ className: 'field-mark-icon', iconSize: self.MARK_BOX, iconAnchor: [self.MARK_BOX[0] / 2, self.MARK_BOX[1]],
+                        html: '<span class="field-mark-pad"><span class="field-mark ' + x.kind + (x.sent ? '' : ' wait') + '">' + self.MARK_LETTER[x.kind] + '</span></span><span class="field-mark-stem"></span>' }) }).addTo(marks)
+                        .on('click', (e) => { L.DomEvent.stopPropagation(e); pick(null); if (opts.onMark) opts.onMark(x); });
+                }
+                return marks.getLayers().length;
+            },
+            // Put where HE is under a spot of the map's own box (across, down: as placeAt), close in. false: the phone does not know where he is.
+            meUnder: function(across, down) {
+                if (!me) return false;
+                if (map.getZoom() < self.ME_ZOOM) map.setView(me, self.ME_ZOOM, { animate: false });
+                const size = map.getSize(), at = map.latLngToContainerPoint(me);
+                map.panBy([at.x - size.x * across, at.y - size.y * down], { animate: false });
+                return true;
+            },
+            // A shape he is building, corner by corner: [[lat, lon], ...]. closed: a field (the last corner joins the first).
+            // Drawn so he sees it form; it is nothing but a drawing until he sends it. An empty list takes it off the map.
+            setDraft: function(points, closed) {
+                draft.clearLayers();
+                const pts = (Array.isArray(points) ? points : []).map((p) => [Number(p[0]), Number(p[1])]);
+                if (pts.length >= 2) (closed && pts.length >= 3 ? L.polygon : L.polyline)(pts, Object.assign({ renderer: canvas, interactive: false }, self.DRAFT.line)).addTo(draft);
+                pts.forEach((p) => L.circleMarker(p, Object.assign({ renderer: canvas, interactive: false }, self.DRAFT.corner)).addTo(draft));
+                return pts.length;
+            },
+            // The place on the ground under a spot of the map's own box: across (0 left to 1 right), down (0 top to 1 bottom).
+            placeAt: function(across, down) { const size = map.getSize(), ll = map.containerPointToLatLng([size.x * across, size.y * down]); return { lat: ll.lat, lon: ll.lng }; },
+            // The sources he tapped on the field page: [{ kind, id, tap: 'treated' | 'observed', sent }]. Returns how many are on the map.
+            setTapped: function(list) { tapped = Array.isArray(list) ? list : []; return tappedFit(); },
+            tappedOf: function(kind, id) { const i = items.find((x) => x.kind === kind && x.key === self.key(id)); return i && i.tapped ? i.tapped : null; },
+            // Where the phone is now: { lat, lon, acc } (acc in metres), or null when it is not known.
+            where: function() { return me ? { lat: me[0], lon: me[1], acc: meAcc } : null; },
+            // Picking many: how one source is to look from now on ('on', 'taken', or nothing for as it was).
+            shade: function(kind, id, shade) {
+                const i = items.find((x) => x.kind === kind && x.key === self.key(id));
+                if (!i) return false;
+                i.shade = shade || null; paint(i);
+                if (i.shade === 'on' && i.layer.bringToFront) i.layer.bringToFront();
+                return true;
+            },
+            // LOOKING OVER A DAY'S DRAINS (the storm drain tool). list: [{ id, out }] the drains he tapped that day,
+            // out: he has un-tapped it here. Those are shown at EVERY zoom in the tapped colour (hollow when out), the
+            // map opens on all of them, and everything else is dimmed. A tap on one is handed to the page: flip(id).
+            // Nothing can be picked meanwhile. null ends it. Returns how many of them are on this map.
+            // covered: how many pixels at the bottom of the map the page has put its strip over (none of them opens under it).
+            over: function(list, flip, stay, covered) {
+                if (over) for (const i of over.items) { day.removeLayer(i.layer); groups.sd.addLayer(i.layer); }
+                over = null;
+                if (Array.isArray(list)) {
+                    pick(null);
+                    const out = new Map(list.map((d) => [self.key(d.id), !!d.out]));
+                    over = { out, flip, items: items.filter((i) => i.kind === 'sd' && out.has(i.key)) };
+                    for (const i of over.items) { groups.sd.removeLayer(i.layer); day.addLayer(i.layer); }
+                    if (over.items.length && !stay) {
+                        follow = false; if (opts.onMe && me) opts.onMe('away');
+                        map.fitBounds(L.latLngBounds(over.items.map((i) => i.layer.getLatLng())), { paddingTopLeft: [40, 40], paddingBottomRight: [40, 40 + (covered || 0)], maxZoom: 18, animate: false });
+                    }
+                }
+                pointsFit();
+                for (const item of items) paint(item);
+                return over ? over.items.length : 0;
+            },
+            // He flipped one of them: how it is to look from now on.
+            overSet: function(id, out) {
+                const key = self.key(id), i = over ? over.items.find((x) => x.key === key) : null;
+                if (!i) return false;
+                over.out.set(key, !!out); paint(i);
+                return true;
+            },
+            // DRAWING ROUND A BUNCH. From now until his finger lifts, the map does not move: his finger draws a
+            // line on it. When it lifts, the line is closed and `done` is handed every POINT inside it (nothing is
+            // picked here: the page decides). A loop too small to hold anything hands over nothing. One loop, then
+            // the map moves again. Returns a function that stops the drawing without a loop.
+            lasso: function(done) {
+                const box = map.getContainer(), was = box.style.touchAction, parts = [map.dragging, map.touchZoom, map.doubleClickZoom, map.scrollWheelZoom, map.boxZoom].filter((h) => h && h.enabled());
+                let loop = null, line = null, finger = null;
+                parts.forEach((h) => h.disable());
+                box.style.touchAction = 'none';                       // (or the page would scroll under his finger)
+                const at = (e) => { const r = box.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+                const down = (e) => { if (loop) return; finger = e.pointerId; loop = [at(e)]; line = L.polygon([map.containerPointToLatLng(loop[0])], Object.assign({ renderer: canvas }, self.LASSO.line)).addTo(map); e.preventDefault(); };
+                const move = (e) => { if (!loop || e.pointerId !== finger) return; loop.push(at(e)); line.addLatLng(map.containerPointToLatLng(loop[loop.length - 1])); e.preventDefault(); };
+                const quiet = (e) => { e.stopPropagation(); e.preventDefault(); };      // the lift is not a tap on the pin under it: no tap counts until 0.4 s after
+                const stop = () => {
+                    box.removeEventListener('pointerdown', down); box.removeEventListener('pointermove', move); box.removeEventListener('pointerup', up); box.removeEventListener('pointercancel', up);
+                    setTimeout(() => box.removeEventListener('click', quiet, true), 400);
+                    if (line) map.removeLayer(line);
+                    box.style.touchAction = was; parts.forEach((h) => h.enable());
+                };
+                const up = (e) => {
+                    if (!loop || e.pointerId !== finger) return;
+                    const xs = loop.map((p) => p[0]), ys = loop.map((p) => p[1]), drawn = loop;
+                    const big = Math.max(...xs) - Math.min(...xs) >= self.LASSO.minPx && Math.max(...ys) - Math.min(...ys) >= self.LASSO.minPx;
+                    stop();
+                    done(big ? items.filter((i) => i.layer.getLatLng && self.inside((({ x, y }) => [x, y])(map.latLngToContainerPoint(i.layer.getLatLng())), drawn)).map(told) : []);
+                };
+                box.addEventListener('pointerdown', down); box.addEventListener('pointermove', move); box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
+                box.addEventListener('click', quiet, true);
+                return stop;
+            },
+            shadeOf: function(kind, id) { const i = items.find((x) => x.kind === kind && x.key === self.key(id)); return i ? i.shade || null : undefined; },
+            // The page has put something `covered` pixels tall over the bottom of the map (the card):
+            // slide the tapped source up into the part he can still see. The map stops following
+            // the phone, or its next GPS fix would slide the source straight back under.
+            showPicked: function(covered) {
+                if (!picked) return;
+                follow = false; if (opts.onMe && me) opts.onMe('away');
+                const where = picked.layer.getBounds ? picked.layer.getBounds().getCenter() : picked.layer.getLatLng();
+                map.panInside(where, { paddingTopLeft: [30, 70], paddingBottomRight: [30, (covered || 0) + 40] });
+            },
+            count: function() { return items.length; },
+            // The kinds of point the district has that are not drawn at this zoom, nearest-to-showing first.
+            hiddenKinds: function() { return Object.keys(self.SHOW_FROM).filter((kind) => map.getZoom() < self.SHOW_FROM[kind] && items.some((i) => i.kind === kind)); },
+            borders: function() { return border.getLayers().length; },      // 0, or the dimming and one dashed line a part
+            // For tests and for the page: what the map holds for one source.
+            find: function(kind, id) { const i = items.find((x) => x.kind === kind && x.key === self.key(id)); return i ? told(i) : null; },
+            tap: function(kind, id) { const i = items.find((x) => x.kind === kind && x.key === self.key(id)); if (i) pick(i); return !!i; },
+            // He named one source of a pile (the page's list): that one is the tapped one.
+            choose: function(kind, id) { const i = items.find((x) => x.kind === kind && x.key === self.key(id)); if (i) pick(i); return !!i; },
+            // The page changed the map's size with a source picked (resized() first): bring that source back into view, at once.
+            pickedInView: function() { if (picked) map.panInside(picked.layer.getBounds ? picked.layer.getBounds().getCenter() : picked.layer.getLatLng(), { padding: [40, 40], animate: false }); },
+
+            // WHERE HE PRESSED (a plain map). A blue dot at the press, a dashed ring `feet` out from it
+            // (how far out the district lets him pick), and the map opened on the whole ring.
+            showPress: function(lat, lon, feet) {
+                press = [lat, lon]; everFit = true;
+                const ring = L.circle(press, Object.assign({ renderer: canvas, radius: feet * self.FEET_TO_METERS }, self.PLAIN.ring)).addTo(map);
+                const dot = L.circleMarker(press, Object.assign({ renderer: canvas }, self.PLAIN.press)).addTo(map);
+                dot.bringToBack(); ring.bringToBack();      // under the points: a pin a few feet from the press must not be hidden by it
+                map.fitBounds(ring.getBounds(), { padding: [12, 12], animate: false });
+            },
+
+            // WHERE THE PHONE IS. The blue dot. It follows the phone until he drags the map away.
+            startMe: function() {
+                if (watch !== null) return;
+                if (!navigator.geolocation) { if (opts.onMe) opts.onMe('off'); return; }
+                watch = navigator.geolocation.watchPosition((pos) => {
+                    const here = [pos.coords.latitude, pos.coords.longitude], first = !me;
+                    me = here; meAcc = Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null;
+                    if (!meDot) {
+                        meRing = L.circle(here, { renderer: canvas, radius: pos.coords.accuracy || 0, color: '#3b82f6', weight: 1, opacity: 0.5, fillColor: '#3b82f6', fillOpacity: 0.12, interactive: false }).addTo(map);
+                        meDot = L.circleMarker(here, { renderer: canvas, radius: 8, color: '#fff', weight: 3, opacity: 1, fillColor: '#2563eb', fillOpacity: 1, interactive: false }).addTo(map);
+                    } else { meRing.setLatLng(here); meRing.setRadius(pos.coords.accuracy || 0); meDot.setLatLng(here); }
+                    meDot.bringToFront();
+                    if (follow) map.setView(here, first ? Math.max(map.getZoom(), self.ME_ZOOM) : map.getZoom(), { animate: !first });
+                    if (first) everFit = true;
+                    if (opts.onMe) opts.onMe('on');
+                }, () => { if (!me && opts.onMe) opts.onMe('off'); }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+            },
+            // The "back to me" button. false: the phone's place is not known.
+            backToMe: function() {
+                if (!me) return false;
+                follow = true; map.setView(me, Math.max(map.getZoom(), self.ME_ZOOM));
+                return true;
+            },
+            following: function() { return follow; },
+            // The page calls this when its own size changes (a card opened, the phone turned).
+            resized: function() { map.invalidateSize({ animate: false }); },
+        };
+        map.on('dragstart', () => { follow = false; if (opts.onMe && me) opts.onMe('away'); });
+        return api;
+    },
+
+    // What the page is told about a tapped source: the source, its colour, and the plain facts of its state.
+    describe: function(item) {
+        const at = item.last ? item.last.at : null, days = this.daysSince(at), cycle = this.cycleDays(item.kind, item.source.id);
+        return { kind: item.kind, source: item.source, color: item.color, days: days, cycle: cycle, state: this.stateOf(days, cycle),
+                 at: at, how: item.last ? item.last.how : null, observed: !!(item.last && item.last.observed) };
+    },
+    // One word for where a source stands. The steps are the Hub's own (Utils.getTreatmentStatus).
+    stateOf: function(days, cycle) {
+        const cls = Utils.getTreatmentStatus(days, cycle).statusClass;
+        return { 'status-indefinite': 'PUSHED OFF', 'status-never': 'NEVER TREATED', 'status-fresh': 'OK', 'status-recent': 'OK', 'status-aging': 'DUE SOON', 'status-overdue': 'DUE' }[cls] || '';
+    },
+};

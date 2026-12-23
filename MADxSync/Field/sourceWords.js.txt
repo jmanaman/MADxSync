@@ -1,0 +1,150 @@
+// ============================================
+// MADx Hub: each district's own words for its kinds of source
+// ============================================
+// BUILD_RULES.md, Rule 8: nothing in the Hub is built for one district.
+//
+// A district has up to four kinds of source. What the DATABASE calls them is
+// fixed and is never shown to a person:
+//
+//   polygon   a shape                       (table field_polygons)
+//   polyline  a line                        (table polylines)
+//   ps        a point                       (table point_sites)
+//   sd        the second kind of point      (table storm_drains)
+//
+// What a PERSON reads is the district's own word for each, one and many,
+// kept in the district's own row (districts.source_words) and set by the
+// district's admin on the District screen (js/districtPanel.js). So one
+// district reads "Field / Ditch / Point site / Storm drain" and another
+// reads "Site / Canal / Pool / Catch basin", from the same code.
+//
+// A district that has set no words reads the plain ones in NEUTRAL. No
+// district's own words are typed anywhere in the Hub's code. The file
+// checks fail if they come back (tests/static/check_repo.mjs).
+//
+// The same row holds how many days pass between treatments for a source of
+// the second kind of point that has no cycle of its own
+// (districts.drain_cycle_days). Without one, it is NEUTRAL_DAYS: what every
+// other kind of source falls back to.
+//
+// TWIN: the upload function hands the same words to the phone's review, which
+// has no sign-in and cannot read the district row itself. It holds its own
+// copy of NEUTRAL and of the rules for a word:
+//   SOURCE_WORDS_NEUTRAL and kindWords in supabase/functions/unit-upload/index.ts
+// Change one, change the other (BUILD_RULES.md, "Code that exists twice").
+// tests/logic/18_source_words.test.mjs holds the two together.
+//
+// Depends on: nothing. Loaded before every script that names a kind of source.
+// ============================================
+
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 23 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page and no network, to give a source
+// its colour, its cycle, its name and its shape exactly as the Hub does. So:
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - It must still LOAD in a bare engine: nothing outside a function may ask for a page, a map or the network.
+
+const SourceWords = {
+    KINDS: ['polygon', 'polyline', 'ps', 'sd'],
+    NEUTRAL: {
+        polygon:  { one: 'Shape', many: 'Shapes' },
+        polyline: { one: 'Line',  many: 'Lines' },
+        ps:       { one: 'Point', many: 'Points' },
+        sd:       { one: 'Drain', many: 'Drains' }
+    },
+    NEUTRAL_DAYS: 7,
+    MAX_LETTERS: 30,      // the database refuses a longer word (sql/2026-12-01_district_words.sql)
+    MAX_DAYS: 3650,
+
+    _words: {},           // only the words the district has set
+    _days: null,
+
+    // The many names the Hub's older code has for the four kinds, each to its one key.
+    _KEYS: {
+        polygon: 'polygon', field: 'polygon', fields: 'polygon', field_polygons: 'polygon',
+        polyline: 'polyline', polylines: 'polyline',
+        ps: 'ps', pointsite: 'ps', pointsites: 'ps', point_sites: 'ps',
+        sd: 'sd', stormdrain: 'sd', stormdrains: 'sd', storm_drains: 'sd'
+    },
+    key: function(kind) { return this._KEYS[String(kind == null ? '' : kind).toLowerCase()] || null; },
+
+    // A word as the district may keep it: text, spaces tidied, 1 to MAX_LETTERS letters, no < or >. Else null.
+    clean: function(word) {
+        if (typeof word !== 'string') return null;
+        const w = word.replace(/\s+/g, ' ').trim();
+        return (w.length >= 1 && w.length <= this.MAX_LETTERS && !/[<>\u0000-\u001f\u007f]/.test(w)) ? w : null;
+    },
+
+    // district: the district's row. Anything in it that is not a fit word or a fit number is left out,
+    // and the plain word or the plain number is used in its place.
+    set: function(district) {
+        const given = (district && district.source_words && typeof district.source_words === 'object') ? district.source_words : {};
+        const words = {};
+        for (const kind of this.KINDS) {
+            const pair = given[kind];
+            const one = pair && this.clean(pair.one), many = pair && this.clean(pair.many);
+            if (one && many) words[kind] = { one, many };
+        }
+        this._words = words;
+        const days = district ? Number(district.drain_cycle_days) : NaN;
+        this._days = (Number.isInteger(days) && days >= 1 && days <= this.MAX_DAYS) ? days : null;
+        // The district's two drain settings ride on the same row (sql/2026-12-03 and 2026-12-04). They are
+        // read only when the row handed in carries them: the reply to saving the WORDS does not, and must
+        // not wipe them.
+        this.setDrainSettings(district);
+    },
+    setDrainSettings: function(district) {
+        if (district && 'drain_pin_moves' in district) this._pinMoves = district.drain_pin_moves === true;
+        if (district && 'drain_map_feet' in district) { const raw = district.drain_map_feet, feet = (raw === null || raw === '') ? NaN : Number(raw); this._mapFeet = (Number.isInteger(feet) && feet >= 0 && feet <= this.MAX_MAP_FEET) ? feet : null; }
+        if (district && 'source_pick_feet' in district) { const raw = district.source_pick_feet, feet = (raw === null || raw === '') ? NaN : Number(raw); this._pickFeet = (Number.isInteger(feet) && feet >= 0 && feet <= this.MAX_PICK_FEET) ? feet : null; }
+        if (district && 'drain_near_feet' in district) { const raw = district.drain_near_feet, feet = (raw === null || raw === '') ? NaN : Number(raw); this._nearFeet = (Number.isInteger(feet) && feet >= 0 && feet <= this.MAX_NEAR_FEET) ? feet : null; }
+    },
+    // May this district's office move a pin of the second kind of point to where a tech stood?
+    // Not known (an older database, or the row could not be read): no.
+    pinMoves: function() { return this._pinMoves === true; },
+    // How far past his reach a tech is asked about one, in feet. 0: never. null: not known.
+    nearFeet: function() { return this._nearFeet == null ? null : this._nearFeet; },
+    MAX_NEAR_FEET: 300,        // the database's own limit (districts_drain_near_feet_ok)
+    // How far from a press a tech may pick one on the review's map, in feet. 0: the choice is off. null: not known.
+    mapFeet: function() { return this._mapFeet == null ? null : this._mapFeet; },
+    MAX_MAP_FEET: 5280,        // the database's own limit (districts_drain_map_feet_ok)
+    // How far from his work a tech may put it on a source it did not reach ("What was it at?"), in feet. 0: never asked. null: not known.
+    pickFeet: function() { return this._pickFeet == null ? null : this._pickFeet; },
+    MAX_PICK_FEET: 500,        // the database's own limit (districts_source_pick_feet_ok)
+
+    // "Field" / "Fields", by any of the Hub's names for the kind. A kind the Hub does not know gives ''.
+    one: function(kind) { const k = this.key(kind); return k ? (this._words[k] || this.NEUTRAL[k]).one : ''; },
+    many: function(kind) { const k = this.key(kind); return k ? (this._words[k] || this.NEUTRAL[k]).many : ''; },
+
+    // Every kind's words as they read now: { polygon: { one, many }, ... }. For the District screen.
+    all: function() {
+        const out = {};
+        for (const kind of this.KINDS) out[kind] = { one: this.one(kind), many: this.many(kind) };
+        return out;
+    },
+
+    // A SOURCE WITH NO NAME (Nov 27 2026). Its "name" is empty, a dash, or only its own ID code. A person
+    // never reads the long code and never reads "no name": he reads the district's word for its kind and
+    // a short tag, "Storm drain #6b9c". The tag is the last four letters and digits of its ID, the same
+    // tag the Operations Report prints, so the phone, the map and the report all point at the same source.
+    // TWIN: sourceTag() and sourceName() in supabase/functions/unit-upload/index.ts make the same tag for
+    // the phone's review. Change one, change the other (BUILD_RULES.md, "Code that exists twice";
+    // tests/logic/20_drain_bunches.test.mjs).
+    tag: function(id) { return '#' + String(id == null ? '' : id).replace(/[^0-9a-z]/gi, '').slice(-4).toLowerCase(); },
+    hasName: function(name, id) {
+        const n = String(name == null ? '' : name).trim();
+        return n !== '' && n !== '-' && n !== String(id) && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(n);
+    },
+    // What a person reads for one source: its name, or its kind's word and its tag.
+    nameOf: function(kind, name, id) { return this.hasName(name, id) ? String(name).trim() : (this.one(kind) + ' ' + this.tag(id)).trim(); },
+
+    // Days between treatments for a source of the second kind of point with no cycle of its own.
+    drainCycleDays: function() { return this._days || this.NEUTRAL_DAYS; },
+
+    // Put the words into the page: anything marked data-source-word="polygon:many" (or ":one").
+    apply: function(root) {
+        (root || document).querySelectorAll('[data-source-word]').forEach((el) => {
+            const [kind, form] = String(el.dataset.sourceWord || '').split(':');
+            const word = form === 'one' ? this.one(kind) : this.many(kind);
+            if (word) el.textContent = word;
+        });
+    }
+};

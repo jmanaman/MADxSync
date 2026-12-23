@@ -1,0 +1,132 @@
+// MADxSync - THE BRIDGE BETWEEN THE APP AND THE HUB'S MAP RULES (Field/fieldBridge.js.txt)
+// Written Dec 23 2026 for App 3 (sign in, units, the sources on the map).
+//
+// The app does not decide what colour a source is, what it is called, how many days its
+// cycle is, or what shape it is drawn as. The Hub's own files decide, the same five files
+// the field page loads, run here inside the iPad:
+//     config.js  utils.js  sourceWords.js  sourceNotes.js  fieldMap.js
+// This file only carries the question in and the answer out. It is the app's own file.
+//
+// IN:   what the Hub's doors answered, as text: field_status(), and field_sources() for
+//       each kind ({ polygon: [...], polyline: [...], ps: [...], sd: [...], boundary: [...] }).
+// OUT:  text the app can read: every source with its shape and its colour, and the lines
+//       of the card for one source.
+//
+// TWIN (the Hub's BUILD_RULES.md, "Code that exists twice"): cardLines, stateLine, lastLine
+// and sizeText below say the same words, in the same order, as the functions of the same
+// names in the Hub's js/fieldPage.js. The field page's file is not carried here (it is the
+// whole page: buttons, taps, chat). MADxSyncTests/FieldBookTests.swift holds these words to
+// what the field page said on the day this was written.
+//
+// It keeps to plain old JavaScript on purpose (no "?." and no "??").
+var MADxField = (function () {
+    var items = [];      // every source that can be drawn: { kind, source, key, last, color }
+    var last = {};       // key -> { id, at, how, observed }
+
+    function readLast(list) {
+        last = {};
+        (Array.isArray(list) ? list : []).forEach(function (l) {
+            if (l && l.id != null && l.at) last[FieldMap.key(l.id)] = l;
+        });
+    }
+    function has(v) { return v != null && String(v).trim() !== ''; }
+    function join(list) { return list.filter(has).map(function (v) { return String(v).trim(); }).join(' \u00b7 '); }
+
+    function stateLine(item) {
+        if (item.state === 'PUSHED OFF') return 'PUSHED OFF';
+        var cycle = 'cycle ' + item.cycle + (item.cycle === 1 ? ' day' : ' days');
+        if (item.days === null) return item.state + ' \u00b7 ' + cycle;
+        var ago = item.days <= 0 ? 'today' : item.days === 1 ? 'yesterday' : item.days + ' days ago';
+        return item.state + ' \u00b7 last treated ' + ago + ' \u00b7 ' + cycle;
+    }
+    function lastLine(item) {
+        if (!item.at) return '';
+        var how = { truck: 'truck', dot: 'DOT', app: 'app', office: 'office', phone: 'phone only' }[item.how] || '';
+        var day = new Date(item.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        return 'Last: ' + day + (how ? ', ' + how : '') + (item.observed ? ' (observed)' : '');
+    }
+    function sizeText(kind, s) {
+        var acres = Number(s.acres), feet = Number(s.length_ft);
+        if (kind === 'polyline' && feet > 0) return Math.round(feet).toLocaleString('en-US') + ' ft';
+        if (acres > 0) return (Math.round(acres * 10) / 10) + (acres === 1 ? ' acre' : ' acres');
+        return '';
+    }
+    function cardLines(item) {
+        var s = item.source, kind = item.kind;
+        var lines = [
+            { cls: 'name', text: SourceWords.nameOf(kind, s.name, s.id) },
+            { cls: 'sub', text: join([SourceWords.one(kind), sizeText(kind, s)]) },
+            { cls: 'state', text: stateLine(item), color: item.color },
+            { cls: 'last', text: lastLine(item) },
+            { cls: 'facts', text: kind === 'sd' ? join([s.type, s.jurisdiction]) : join([s.habitat, s.priority, s.use_type]) },
+            { cls: 'text', label: 'Location', text: has(s.description) ? String(s.description).trim() : '' },
+            { cls: 'text', label: 'Access', text: has(s.access_desc) ? String(s.access_desc).trim() : '' },
+            { cls: 'text', label: 'Comments', text: has(s.comments) ? String(s.comments).trim() : '' }
+        ];
+        return lines.filter(function (l) { return l.text; });
+    }
+
+    return {
+        // Take in what the Hub answered. Gives back every source to draw, the district's border,
+        // and the words and numbers the map needs. A source with no shape is left out, as on the field page.
+        put: function (statusText, kindsText) {
+            var status = JSON.parse(statusText) || {}, kinds = JSON.parse(kindsText) || {};
+            SourceWords.set(status.district);
+            FieldMap.setCycles(status.cycles);
+            readLast(status.last);
+            items = [];
+            var out = [];
+            FieldMap.KINDS.forEach(function (kind) {
+                (Array.isArray(kinds[kind]) ? kinds[kind] : []).forEach(function (source) {
+                    var shape = FieldMap.shapeOf(kind, source);
+                    if (!shape) return;
+                    var key = FieldMap.key(source.id), was = last[key] || null;
+                    var item = { kind: kind, source: source, key: key, last: was, color: FieldMap.colorFor(kind, source.id, was && was.at) };
+                    out.push({ n: items.length, kind: kind, color: item.color, shape: shape });
+                    items.push(item);
+                });
+            });
+            var edges = [];
+            (Array.isArray(kinds.boundary) ? kinds.boundary : []).forEach(function (b) {
+                var parts = FieldMap.shapeOf('polygon', b);
+                (parts || []).forEach(function (rings) { if (rings[0]) edges.push(rings[0]); });
+            });
+            var many = {};
+            FieldMap.KINDS.forEach(function (kind) { many[kind] = SourceWords.many(kind); });
+            return JSON.stringify({
+                district: (status.district && status.district.name) || '',
+                office: status.office === true,
+                items: out,
+                border: edges,
+                many: many,
+                showFrom: FieldMap.SHOW_FROM,
+                meZoom: FieldMap.ME_ZOOM,
+                picked: FieldMap.PICKED.color,
+                borderColor: CONFIG.COLORS.BOUNDARY,
+                fieldOutline: CONFIG.COLORS.FIELD_OUTLINE,
+                fillOpacity: CONFIG.FILL_OPACITY
+            });
+        },
+        // New "last treated" times from the Hub (field_status().last), as text.
+        setLast: function (lastText) {
+            readLast(JSON.parse(lastText));
+            items.forEach(function (item) { item.last = last[item.key] || null; });
+            return this.colors();
+        },
+        // Every source's colour as of right now, in the order put() gave them. The days keep counting
+        // with no signal, so the app asks this again when it is opened on a new day.
+        colors: function () {
+            return JSON.stringify(items.map(function (item) {
+                item.color = FieldMap.colorFor(item.kind, item.source.id, item.last && item.last.at);
+                return item.color;
+            }));
+        },
+        // The card for one source (n: its number from put()). '' when there is no such source.
+        card: function (n) {
+            var item = items[n];
+            if (!item) return '';
+            return JSON.stringify({ lines: cardLines(FieldMap.describe(item)) });
+        },
+        count: function () { return items.length; }
+    };
+})();

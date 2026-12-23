@@ -1,0 +1,380 @@
+//
+//  FieldScreens.swift
+//  MADxSync
+//
+//  WHAT A TECH SEES (App 3): sign in, his name and his units, and the map.
+//
+//  The words are the field page's own words (the Hub's field.html and
+//  js/fieldPage.js), so a tech who has used the field page on his phone reads
+//  the same thing here.
+//
+//  App 3 is to LOOK at. There are no taps to mark a source, no chat, no flags and
+//  no review on these screens yet.
+//
+//  Added Dec 23 2026 with App 3.
+//
+
+import Foundation
+import SwiftUI
+import UIKit
+
+/// The colours of these screens: the field page's own (the Hub's css/field.css).
+enum FieldLook {
+    static let back = Color(red: 0x1a / 255, green: 0x1a / 255, blue: 0x2e / 255)
+    static let panel = Color(red: 0x0f / 255, green: 0x10 / 255, blue: 0x20 / 255)
+    static let line = Color(red: 0x4b / 255, green: 0x55 / 255, blue: 0x63 / 255)
+    static let text = Color(red: 0xf3 / 255, green: 0xf4 / 255, blue: 0xf6 / 255)
+    static let quiet = Color(red: 0x9c / 255, green: 0xa3 / 255, blue: 0xaf / 255)
+    static let go = Color(red: 0, green: 0xd9 / 255, blue: 1)
+    static let onGo = Color(red: 0x04 / 255, green: 0x2c / 255, blue: 0x53 / 255)
+    static let on = Color(red: 0, green: 1, blue: 0x88 / 255)
+    static let bad = Color(red: 1, green: 0x6b / 255, blue: 0x6b / 255)
+    static let practice = Color(red: 0xb9 / 255, green: 0x1c / 255, blue: 0x1c / 255)
+}
+
+/// The mark every screen wears when this copy of the app talks to the practice Hub.
+struct PracticeMark: View {
+    var body: some View {
+        if HubChoice.isPractice {
+            Text(HubChoice.practiceWords)
+                .font(.system(size: 13, weight: .heavy))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(FieldLook.practice)
+                .accessibilityIdentifier("practice-mark")
+        }
+    }
+}
+
+/// The first screen of the app: the sign-in, or the map.
+struct FieldGate: View {
+    @StateObject private var store = FieldStore()
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PracticeMark()
+            Group {
+                if store.stage == .signIn {
+                    FieldSignIn(store: store)
+                } else {
+                    FieldMapScreen(store: store)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(FieldLook.back.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .onChange(of: phase) { _, now in
+            if now == .active { Task { await store.cameBack() } }
+        }
+    }
+}
+
+// MARK: - Sign in
+
+struct FieldSignIn: View {
+    @ObservedObject var store: FieldStore
+    @State private var email = ""
+    @State private var password = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("MADx Field").font(.system(size: 26, weight: .bold)).foregroundColor(FieldLook.text)
+                Text("Sign in once. This iPad stays signed in.").font(.system(size: 16)).foregroundColor(FieldLook.quiet)
+                Text("Email").font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).padding(.top, 8)
+                TextField("", text: $email)
+                    .textContentType(.username)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .modifier(FieldBox())
+                    .accessibilityIdentifier("signin-email")
+                Text("Password").font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text)
+                SecureField("", text: $password)
+                    .textContentType(.password)
+                    .modifier(FieldBox())
+                    .accessibilityIdentifier("signin-password")
+                Button(action: { Task { await signIn() } }) {
+                    Text(store.signingIn ? "Signing in\u{2026}" : "Sign in").modifier(GoButton())
+                }
+                .disabled(store.signingIn)
+                .accessibilityIdentifier("signin-btn")
+                if !store.signInError.isEmpty {
+                    Text(store.signInError).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.bad)
+                        .accessibilityIdentifier("signin-error")
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: 460)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 40)
+        }
+    }
+
+    private func signIn() async {
+        let typed = password
+        await store.signIn(email: email, password: typed)
+        if store.stage == .map { password = "" }
+    }
+}
+
+struct FieldBox: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 18))
+            .foregroundColor(FieldLook.text)
+            .padding(.horizontal, 12).padding(.vertical, 12)
+            .background(FieldLook.panel)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(FieldLook.line, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct GoButton: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 18, weight: .bold))
+            .foregroundColor(FieldLook.onGo)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(FieldLook.go)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+// MARK: - The map screen
+
+struct FieldMapScreen: View {
+    @ObservedObject var store: FieldStore
+    @State private var toMe = 0
+    @State private var zoom = 0.0
+    @State private var signOutArmed = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            top
+            ZStack(alignment: .bottom) {
+                SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, onZoom: { now in
+                    // (Only told when it crosses a whole step: the hint is all that reads it.)
+                    if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
+                })
+                .ignoresSafeArea(edges: .bottom)
+                VStack(spacing: 8) {
+                    if !store.trouble.isEmpty {
+                        Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                            .padding(10).background(FieldLook.practice).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    HStack(alignment: .bottom) {
+                        if !hint.isEmpty {
+                            Text(hint).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(FieldLook.back.opacity(0.9)).clipShape(Capsule())
+                                .accessibilityIdentifier("hint")
+                        }
+                        Spacer()
+                        Button(action: { toMe += 1 }) {
+                            Image(systemName: "location.fill").font(.system(size: 22, weight: .bold)).foregroundColor(FieldLook.onGo)
+                                .frame(width: 54, height: 54).background(FieldLook.go).clipShape(Circle())
+                        }
+                        .accessibilityLabel("Back to where I am")
+                    }
+                    .padding(.horizontal, 12)
+                    if store.showUnits {
+                        FieldUnitsSheet(store: store)
+                    } else if !store.card.isEmpty {
+                        SourceCard(lines: store.card, close: { store.picked = nil })
+                    }
+                }
+                .padding(.bottom, 10)
+            }
+        }
+    }
+
+    private var top: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.picture?.district ?? "").font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
+                    .accessibilityIdentifier("district")
+                Text(store.statusWords).font(.system(size: 14)).foregroundColor(store.reach == .ok || store.reach == .loading ? FieldLook.quiet : FieldLook.bad)
+                    .accessibilityIdentifier("status")
+            }
+            Spacer()
+            if store.myUnits != nil {
+                Button(action: { store.picked = nil; store.showUnits = true }) {
+                    HStack(spacing: 6) {
+                        Text(store.myUnitsWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1)
+                        Text("change").font(.system(size: 14)).underline().foregroundColor(FieldLook.go)
+                    }
+                }
+                .accessibilityIdentifier("units-change")
+            }
+            Button(action: signOutTap) {
+                Text(signOutArmed ? "Tap again to sign out" : "Sign out").font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.text)
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(FieldLook.line, lineWidth: 1))
+            }
+            .accessibilityIdentifier("signout")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(FieldLook.back)
+    }
+
+    /// Points are only drawn close in. Say so while some are not, in the district's own words.
+    private var hint: String {
+        guard let p = store.picture else { return "" }
+        let hidden = ["ps", "sd"].filter { kind in
+            zoom < (p.showFrom[kind] ?? 0) && p.sources.contains(where: { $0.kind == kind })
+        }
+        let words = hidden.map { (p.many[$0] ?? "").lowercased() }.filter { !$0.isEmpty }
+        return words.isEmpty ? "" : "Zoom in to see " + words.joined(separator: " and ")
+    }
+
+    /// Signing out takes two taps, four seconds apart at most, as on the field page.
+    private func signOutTap() {
+        if signOutArmed { signOutArmed = false; store.signOut(); return }
+        signOutArmed = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { signOutArmed = false }
+    }
+}
+
+// MARK: - His name and his units
+
+struct FieldUnitsSheet: View {
+    @ObservedObject var store: FieldStore
+    @State private var name = ""
+    @State private var picked: Set<String> = []
+    @State private var none = false
+    @State private var said = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Your name").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+            TextField("First and last name", text: $name)
+                .textContentType(.name)
+                .autocorrectionDisabled(true)
+                .modifier(FieldBox())
+                .accessibilityIdentifier("units-name")
+            Text("Typed once. It goes with what you mark, so the office and your own list know it is yours.")
+                .font(.system(size: 13)).foregroundColor(FieldLook.quiet)
+            Text("Which units are yours today?").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).padding(.top, 6)
+            if store.units.isEmpty {
+                Text(store.unitsAnswered ? "The office has not added any units yet." : "The list of units has not loaded. Get signal and open this again.")
+                    .font(.system(size: 15)).foregroundColor(FieldLook.quiet)
+            }
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(store.units) { unit in
+                        row(unit.name, unit.kindWord, on: picked.contains(unit.serial)) {
+                            if picked.contains(unit.serial) { picked.remove(unit.serial) } else { picked.insert(unit.serial) }
+                            none = false; said = ""
+                        }
+                    }
+                    row(FieldStore.noUnit, "", on: none) {
+                        none.toggle()
+                        if none { picked.removeAll() }
+                        said = ""
+                    }
+                }
+            }
+            .frame(maxHeight: 260)
+            Text("Kept on this iPad until you change it.").font(.system(size: 13)).foregroundColor(FieldLook.quiet)
+            if !said.isEmpty {
+                Text(said).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).accessibilityIdentifier("units-said")
+            }
+            Button(action: done) { Text("Done").modifier(GoButton()) }.accessibilityIdentifier("units-done")
+            if store.myUnits != nil && !store.myName.isEmpty {
+                Button(action: { store.showUnits = false }) {
+                    Text("Cancel").font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text).frame(maxWidth: .infinity).padding(.vertical, 10)
+                }
+                .accessibilityIdentifier("units-cancel")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: 520)
+        .background(FieldLook.back)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .onAppear {
+            name = store.myName
+            picked = Set(store.myUnits ?? [])
+            none = store.myUnits != nil && (store.myUnits ?? []).isEmpty
+        }
+    }
+
+    private func row(_ title: String, _ kind: String, on: Bool, tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            HStack {
+                Text(title).font(.system(size: 17, weight: .semibold))
+                Spacer()
+                Text(kind).font(.system(size: 14))
+            }
+            .foregroundColor(on ? FieldLook.on : FieldLook.text)
+            .padding(.horizontal, 12).padding(.vertical, 12)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(on ? FieldLook.on : FieldLook.line, lineWidth: on ? 2 : 1))
+        }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func done() {
+        said = store.saveUnits(name: name, serials: picked, none: none) ?? ""
+    }
+}
+
+// MARK: - The card for a tapped source
+
+struct SourceCard: View {
+    let lines: [CardLine]
+    let close: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines) { line in
+                    row(line)
+                }
+            }
+            Spacer(minLength: 0)
+            Button(action: close) {
+                Image(systemName: "xmark").font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.text).frame(width: 40, height: 40)
+            }
+            .accessibilityLabel("Close")
+        }
+        .padding(14)
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(FieldLook.back)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .accessibilityIdentifier("card")
+    }
+
+    /// "Location: north gate", with the first word bold.
+    static func labelled(_ line: CardLine) -> AttributedString {
+        var label = AttributedString(line.label + ": ")
+        label.font = .system(size: 15, weight: .bold)
+        var words = AttributedString(line.text)
+        words.font = .system(size: 15)
+        label.append(words)
+        return label
+    }
+
+    @ViewBuilder
+    private func row(_ line: CardLine) -> some View {
+        if line.cls == "name" {
+            Text(line.text).font(.system(size: 20, weight: .bold)).foregroundColor(FieldLook.text)
+        } else if line.cls == "state" {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2).fill(Color(uiColor: HubColor.ui(line.color))).frame(width: 6, height: 22)
+                Text(line.text).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+            }
+        } else if !line.label.isEmpty {
+            Text(SourceCard.labelled(line)).foregroundColor(FieldLook.text)
+        } else {
+            Text(line.text).font(.system(size: 15)).foregroundColor(line.cls == "sub" || line.cls == "facts" ? FieldLook.quiet : FieldLook.text)
+        }
+    }
+}

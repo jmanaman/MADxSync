@@ -1,0 +1,770 @@
+// ============================================
+// MADx Hub Utilities
+// ============================================
+
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 23 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page and no network, to give a source
+// its colour, its cycle, its name and its shape exactly as the Hub does. So:
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - It must still LOAD in a bare engine: nothing outside a function may ask for a page, a map or the network.
+
+const Utils = {
+
+    // Is this place FAR outside the district's boundary? "Far": further beyond the box round the boundary than that
+    // box is wide or tall (and never less than about 5 km). Used to ASK about a point that is nearly always a slip;
+    // nothing is refused by it. boundary: Layers.boundary ([{ points: [[lat, lon], ...] }, ...]).
+    // With no boundary, or a place that is not a pair of numbers, the answer is no: there is nothing to go by.
+    farOutside: function(boundary, lat, lon) {
+        lat = Number(lat); lon = Number(lon);
+        if (!Array.isArray(boundary) || !isFinite(lat) || !isFinite(lon)) return false;
+        let s = Infinity, n = -Infinity, w = Infinity, e = -Infinity;
+        for (const part of boundary) {
+            for (const p of (part && Array.isArray(part.points) ? part.points : [])) {
+                const a = Number(p[0]), b = Number(p[1]);
+                if (!isFinite(a) || !isFinite(b)) continue;
+                if (a < s) s = a; if (a > n) n = a; if (b < w) w = b; if (b > e) e = b;
+            }
+        }
+        if (!isFinite(s) || !isFinite(w)) return false;
+        const margin = Math.max(n - s, e - w, 0.05);
+        return lat < s - margin || lat > n + margin || lon < w - margin || lon > e + margin;
+    },
+
+    // HTML entity escape — use before interpolating any user-supplied string
+    // (feature name, chemical, operator name, comment) into HTML. This is the
+    // single central escape helper; layers.js popup
+    // builders, and anywhere else that builds HTML strings from untrusted
+    // input must wrap values through this.
+    // Returns '' for null/undefined so callers can use it unconditionally.
+    escapeHtml: function(s) {
+        if (s == null) return '';
+        return String(s).replace(/[&<>"']/g, function(c) {
+            return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c];
+        });
+    },
+
+    // ============================================================
+    // Chemical-name helpers — garbage detection, normalization,
+    // canonical lookup against the products table. (v5.4)
+    // ============================================================
+    //
+    // Rationale: chemical names in the logs come from multiple sources with
+    // drift: MADxSync uses internal codes ('BVA2_OIL'), FLO firmware uses
+    // human labels ('BVA 2 Larvicide Oil'), and older logs have leaked
+    // numeric dose values into the mix field ('0', '2.560'). Without
+    // filtering/normalization, the Chemical Summary report becomes a mess
+    // of duplicate rows with the same product shown 4 different ways plus
+    // literal numeric strings.
+
+    // Is this string a valid chemical name (not garbage)?
+    // Rejects: null/undefined/empty, pure numeric, and common junk markers.
+    isGarbageChemical: function(s) {
+        if (s == null) return true;
+        const t = String(s).trim();
+        if (!t) return true;
+        // Pure numeric: "0", "2.560", "-0.5" etc.
+        if (/^-?[\d.]+$/.test(t)) return true;
+        // Junk literals (case-insensitive)
+        const lower = t.toLowerCase();
+        if (lower === 'none' || lower === '-' || lower === 'null' ||
+            lower === 'undefined' || lower === 'n/a' || lower === 'na') return true;
+        return false;
+    },
+
+    // Normalize a chemical name for grouping. Case-fold, collapse common
+    // separators (underscore, period, hyphen, whitespace) into a single
+    // space, then trim and collapse multiple spaces. Used as the GROUPING
+    // KEY for chemicals with different surface forms that represent the
+    // same real chemical:
+    //   BVA2_OIL, BVA2-OIL, BVA2 OIL, Bva2.Oil  → "BVA2 OIL"
+    // Does NOT merge semantic synonyms (BVA2_OIL vs "BVA 2 Larvicide Oil"
+    // stay distinct unless the canonical lookup collapses them).
+    normalizeChemical: function(s) {
+        if (s == null) return '';
+        return String(s)
+            .trim()
+            .toUpperCase()
+            .replace(/[_.\-\s]+/g, ' ')
+            .trim();
+    },
+
+    // Products cache — shared across the Hub. Loaded once per session (or
+    // when forced). Backed by the district-scoped products table. Used by
+    // the Chemical Summary report for canonical name resolution.
+    _productsCache: null,
+    _productsCacheTime: 0,
+    PRODUCT_CACHE_STALE_MS: 60 * 60 * 1000,  // 1 hour
+
+    loadProductsCache: async function(force) {
+        if (typeof API === 'undefined' || !API.supabase) return [];
+        if (!force && this._productsCache &&
+            (Date.now() - this._productsCacheTime) < this.PRODUCT_CACHE_STALE_MS) {
+            return this._productsCache;
+        }
+        if (typeof CONFIG === 'undefined' || !CONFIG.DISTRICT_ID) return [];
+        try {
+            const res = await API.supabase
+                .from('products')
+                .select('*')
+                .eq('district_id', CONFIG.DISTRICT_ID);
+            if (res.error) {
+                console.warn('[Utils.loadProductsCache] error:', res.error.message);
+                return this._productsCache || [];
+            }
+            // Every product, in use or not: a product switched to "not in use" is still
+            // the product its old records point at. (Pick lists read the table themselves.)
+            this._productsCache = (res.data || [])
+                .map(p => ({
+                    id:    p.id != null ? p.id : (p.product_id != null ? p.product_id : null),
+                    name:  p.name || p.product_name || p.label || p.chemical || '(unnamed)',
+                    code:  p.code || null,          // the short code a DOT writes in its log
+                    aka:   Array.isArray(p.also_known_as) ? p.also_known_as : [],   // other names that mean this product
+                    active: p.active !== false && p.is_active !== false,
+                    unit:  p.default_unit || p.unit || null
+                }));
+            this._productsCacheTime = Date.now();
+            return this._productsCache;
+        } catch (e) {
+            console.warn('[Utils.loadProductsCache] exception:', e);
+            return this._productsCache || [];
+        }
+    },
+
+    // Check if a point is inside a polygon
+    // Uses ray casting algorithm
+    pointInPolygon: function(point, polygon) {
+        const x = point[0];
+        const y = point[1];
+        let inside = false;
+        
+        for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+            const xi = polygon[i][0], yi = polygon[i][1];
+            const xj = polygon[j][0], yj = polygon[j][1];
+            
+            if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
+                inside = !inside;
+            }
+        }
+        return inside;
+    },
+    
+    // Calculate days between a date and now (in local time)
+    daysSince: function(dateString) {
+        const then = new Date(dateString);
+        const now = new Date();
+        
+        // Get local dates only (strip time component)
+        const thenLocal = new Date(then.getFullYear(), then.getMonth(), then.getDate());
+        const nowLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        
+        // Midnight to midnight is not always a whole number of days: across the spring clock change it is an
+        // hour short, and rounding DOWN then read one day too few for every source last treated before the
+        // change (Mar 1 to Mar 17 2027 read 15 days, not 16: a field came due a day late). Across the autumn
+        // change it is an hour long. Rounding to the NEAREST whole day is right both ways. (Dec 23 2026, Hub 427)
+        const diff = nowLocal - thenLocal;
+        return Math.round(diff / (1000 * 60 * 60 * 24));
+    },
+    
+    // ============================================
+    // REPLACEMENT: Utils.getTreatmentColor & Utils.getTreatmentStatus
+    // ============================================
+    // 
+    // WHAT CHANGED:
+    // Previously, color rotation was always crammed into the last 6 days of any cycle.
+    // A 180-day cycle would stay green for 174 days, then whip through yellow/orange/red
+    // in 6 days — useless for a tech driving by.
+    //
+    // NOW: Color rotation is PROPORTIONAL to the cycle length.
+    //   Green:  0% – 60% of cycle
+    //   Yellow: 60% – 80% of cycle
+    //   Orange: 80% – 100% of cycle
+    //   Red:    > 100% (overdue)
+    //
+    // Examples:
+    //   7-day cycle:   green 0-4, yellow 5, orange 6, red 7+
+    //   30-day cycle:  green 0-18, yellow 19-24, orange 25-30, red 31+
+    //   90-day cycle:  green 0-54, yellow 55-72, orange 73-90, red 91+
+    //   180-day cycle: green 0-108, yellow 109-144, orange 145-180, red 181+
+    //
+    // INSTALL: Replace the two functions in your existing utils.js with these.
+    // Everything else in utils.js stays the same.
+    // ============================================
+
+    // Get treatment color based on days since last treatment
+    // cycleDays = total cycle length (default 7)
+    // Color rotation is proportional to cycle length
+    getTreatmentColor: function(daysSinceTreatment, cycleDays = 7) {
+        // Indefinite push-off — source is shelved, show grey
+        if (cycleDays >= 9999) return CONFIG.COLORS.INDEFINITE;
+        
+        if (daysSinceTreatment === null) return CONFIG.COLORS.NEVER;
+        
+        // Ensure minimum cycle of 1 day
+        cycleDays = Math.max(cycleDays, 1);
+        
+        // Proportional thresholds
+        const greenEnd  = Math.floor(cycleDays * 0.60);   // 0% – 60% = green
+        const yellowEnd = Math.floor(cycleDays * 0.80);   // 60% – 80% = yellow
+        // 80% – 100% = orange, >100% = red
+        
+        if (daysSinceTreatment <= greenEnd)  return CONFIG.COLORS.FRESH;
+        if (daysSinceTreatment <= yellowEnd) return CONFIG.COLORS.RECENT;
+        if (daysSinceTreatment <= cycleDays) return CONFIG.COLORS.AGING;
+        return CONFIG.COLORS.OVERDUE;
+    },
+
+    // Get treatment status info (color + status text + days info)
+    getTreatmentStatus: function(daysSinceTreatment, cycleDays = 7) {
+        // Indefinite push-off — source is shelved
+        if (cycleDays >= 9999) {
+            return {
+                color: CONFIG.COLORS.INDEFINITE,
+                status: 'Pushed Off (Indefinite)',
+                statusClass: 'status-indefinite',
+                daysUntilDue: 0
+            };
+        }
+        
+        if (daysSinceTreatment === null) {
+            return {
+                color: CONFIG.COLORS.NEVER,
+                status: 'Never Treated',
+                statusClass: 'status-never',
+                daysUntilDue: 0
+            };
+        }
+        
+        cycleDays = Math.max(cycleDays, 1);
+        const greenEnd  = Math.floor(cycleDays * 0.60);
+        const yellowEnd = Math.floor(cycleDays * 0.80);
+        
+        const daysUntilDue = Math.max(0, cycleDays - daysSinceTreatment);
+        
+        if (daysSinceTreatment <= greenEnd) {
+            return {
+                color: CONFIG.COLORS.FRESH,
+                status: daysSinceTreatment <= 1 ? 'Just Treated' : `${daysSinceTreatment} days ago`,
+                statusClass: 'status-fresh',
+                daysUntilDue: daysUntilDue
+            };
+        }
+        
+        if (daysSinceTreatment <= yellowEnd) {
+            return {
+                color: CONFIG.COLORS.RECENT,
+                status: `${daysSinceTreatment} days ago (due in ${daysUntilDue}d)`,
+                statusClass: 'status-recent',
+                daysUntilDue: daysUntilDue
+            };
+        }
+        
+        if (daysSinceTreatment <= cycleDays) {
+            return {
+                color: CONFIG.COLORS.AGING,
+                status: `${daysSinceTreatment} days ago (due in ${daysUntilDue}d)`,
+                statusClass: 'status-aging',
+                daysUntilDue: daysUntilDue
+            };
+        }
+        
+        const overdueDays = daysSinceTreatment - cycleDays;
+        return {
+            color: CONFIG.COLORS.OVERDUE,
+            status: `OVERDUE by ${overdueDays}d (${daysSinceTreatment}d ago)`,
+            statusClass: 'status-overdue',
+            daysUntilDue: 0
+        };
+    },
+        
+    // ===================================================================
+    // WHICH RECORDS COUNT FOR A SOURCE: THE MAP DOES NOT GUESS
+    // A treatment record counts for a source only when a person tied it
+    // there: the tech picked the source, or answered Yes in the review.
+    // This is the same rule the Operations Report uses, so the map and
+    // the report agree. Where the Hub cannot know, it asks; it does not
+    // guess (BUILD_RULES.md, rules 1 and 2).
+    // ===================================================================
+
+    // Does this record count for this source?
+    recordIsOn: function(log, sourceId) {
+        return !!log && !!sourceId && !!log.feature_id && log.feature_id === sourceId;
+    },
+
+    // The newest TREATMENT record that counts for this source, or null. Inspections are never
+    // returned: they carry no product or dose, and a source's colour comes from treatments.
+    // TWIN (BUILD_RULES.md, "Code that exists twice"): field_status in sql/2026-12-07_field_page.sql picks
+    // the newest treatment on a source the same way, in the database, for the field page.
+    lastTreatmentOn: function(sourceId, logs) {
+        let newest = null;
+        for (const log of logs) {
+            if (!log.action || !log.action.includes('FIELD_TREAT')) continue;
+            if (!this.recordIsOn(log, sourceId)) continue;
+            if (!newest || log.timestamp_iso > newest.timestamp_iso) newest = log;
+        }
+        return newest;
+    },
+
+    // The last treatment on a field (the map's colour, the pop-up, the saved status).
+    findLastSprayInField: function(field, sprayLogs) {
+        return this.lastTreatmentOn(field.id, sprayLogs);
+    },
+    
+    // Find all treatments/observations for a source, newest first, capped at limit.
+    // Works for any source type. Only records tied to the source are listed.
+    // Returns array of log objects sorted newest first.
+    findTreatmentHistory: function(sourceId, allLogs, limit) {
+        limit = limit || 10;
+        const matches = [];
+        
+        for (const log of allLogs) {
+            if (!log.action) continue;
+            
+            // Match FIELD_TREAT (treatments + observations) and FIELD_LARVA (inspections)
+            if (!log.action.includes('FIELD_TREAT') && 
+                !log.action.includes('FIELD_LARVA') &&
+                !log.action.includes('DIP')) continue;
+            
+            // Only records a person tied to this source (see recordIsOn above).
+            const isMatch = this.recordIsOn(log, sourceId);
+            
+            if (isMatch) {
+                matches.push(log);
+            }
+        }
+        
+        // Sort newest first
+        matches.sort((a, b) => (b.timestamp_iso || '').localeCompare(a.timestamp_iso || ''));
+        
+        return matches.slice(0, limit);
+    },
+    
+    // Format date for display
+    formatDate: function(dateString) {
+        if (!dateString) return 'Never';
+        const date = new Date(dateString);
+        return date.toLocaleDateString('en-US', { 
+            month: 'short', 
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit'
+        });
+    },
+    
+    // Format gallons
+    formatGallons: function(gallons) {
+        if (!gallons) return '0';
+        return gallons.toFixed(1);
+    },
+    
+    // Parse product list from a log entry.
+    // Returns array of {chemical, dose_value, dose_unit} objects.
+    // Handles multi-product (products_json), single-product (flat fields),
+    // and legacy action-string parsing.
+    parseProducts: function(log) {
+        // Every path below filters through isGarbageChemical so that logs
+        // containing malformed chemical values (pure numerics like '2.560',
+        // literal '0' or '0.000', 'NONE', etc.) don't pollute downstream
+        // consumers like buildChemicalSummary. (v5.4.)
+        const self = this;
+        const filter = function(products) {
+            return products.filter(p => p && !self.isGarbageChemical(p.chemical));
+        };
+
+        // Priority 1: products_json (multi-product markers from 2026-04+)
+        if (log.products_json) {
+            try {
+                const parsed = JSON.parse(log.products_json);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                    const clean = filter(parsed);
+                    if (clean.length > 0) return clean;
+                    // fall through — all products in JSON were garbage
+                }
+            } catch (e) { /* fall through */ }
+        }
+
+        // Priority 1.5: FLO SPRAY logs — chemical in mix, dose in gallons.
+        // FLO firmware records the spray event with log.gallons as the flow-
+        // estimation total and log.mix as the active chemical. These are real
+        // applications and must count in the chemical summary, same as any
+        // FIELD_TREAT dose. With current junk test data the
+        // mix field often contains a numeric like '2.560' (a dose leaking into
+        // the chemical column); isGarbageChemical rejects those, and the FLO
+        // log is skipped until real data post-wipe. (v5.4.)
+        if (log.mix && parseFloat(log.gallons) > 0 && !this.isGarbageChemical(log.mix)) {
+            return [{
+                chemical: log.mix,
+                dose_value: parseFloat(log.gallons),
+                dose_unit: 'gal'
+            }];
+        }
+
+        // Priority 2: flat fields from app_markers mapping
+        if (log.mix && log.dose_value && !this.isGarbageChemical(log.mix)) {
+            return [{ chemical: log.mix, dose_value: log.dose_value, dose_unit: log.dose_unit || '' }];
+        }
+
+        // Priority 3: parse from action string (FIELD_TREAT chem=X doseValue=N doseUnit=Y)
+        if (log.action && log.action.includes('chem=')) {
+            const chemMatch = log.action.match(/chem=([^\s]+(?:\s[^\s=]+)*?)(?=\s+\w+=|$)/);
+            const doseMatch = log.action.match(/doseValue=([\d.]+)/);
+            const unitMatch = log.action.match(/doseUnit=(\S+)/);
+            if (chemMatch && !this.isGarbageChemical(chemMatch[1])) {
+                return [{
+                    chemical: chemMatch[1],
+                    dose_value: doseMatch ? parseFloat(doseMatch[1]) : '',
+                    dose_unit: unitMatch ? unitMatch[1] : ''
+                }];
+            }
+        }
+
+        // Priority 4: mix only (no dose info — older records)
+        if (log.mix && !this.isGarbageChemical(log.mix)) {
+            return [{ chemical: log.mix, dose_value: '', dose_unit: '' }];
+        }
+
+        return [];
+    },
+    
+    // Log with timestamp
+    log: function(msg) {
+        const time = new Date().toLocaleTimeString();
+        const formatted = `[${time}] ${msg}`;
+        console.log(formatted);
+        
+        const debugEl = document.getElementById('debug-info');
+        if (debugEl) debugEl.textContent = formatted;
+    },
+
+    // ============================================
+    // Map geometry used to draw truck sprays
+    // ============================================
+
+    // Calculate heading (bearing) from point A to point B
+    calcHeading: function(lat1, lon1, lat2, lon2) {
+        const dLon = (lon2 - lon1) * Math.PI / 180;
+        const lat1Rad = lat1 * Math.PI / 180;
+        const lat2Rad = lat2 * Math.PI / 180;
+        
+        const x = Math.sin(dLon) * Math.cos(lat2Rad);
+        const y = Math.cos(lat1Rad) * Math.sin(lat2Rad) - 
+                Math.sin(lat1Rad) * Math.cos(lat2Rad) * Math.cos(dLon);
+        
+        let heading = Math.atan2(x, y) * 180 / Math.PI;
+        return (heading + 360) % 360;
+    },
+
+    // Project a point at given distance and bearing from origin
+    projectPoint: function(lat, lon, bearingDeg, distanceFeet) {
+        // Earth radius in feet
+        const R = 20902231;
+        
+        const bearingRad = bearingDeg * Math.PI / 180;
+        const latRad = lat * Math.PI / 180;
+        const lonRad = lon * Math.PI / 180;
+        
+        const distRatio = distanceFeet / R;
+        
+        const newLatRad = Math.asin(
+            Math.sin(latRad) * Math.cos(distRatio) +
+            Math.cos(latRad) * Math.sin(distRatio) * Math.cos(bearingRad)
+        );
+        
+        const newLonRad = lonRad + Math.atan2(
+            Math.sin(bearingRad) * Math.sin(distRatio) * Math.cos(latRad),
+            Math.cos(distRatio) - Math.sin(latRad) * Math.sin(newLatRad)
+        );
+        
+        return {
+            lat: newLatRad * 180 / Math.PI,
+            lon: newLonRad * 180 / Math.PI
+        };
+    },
+
+    // Generate N evenly-spaced points around a circle at given radius
+    // Returns array of [lat, lon] pairs — used for overlap estimation
+    generateCirclePoints: function(lat, lon, radiusFeet, numPoints) {
+        numPoints = numPoints || 16;
+        const points = [];
+        const step = 360 / numPoints;
+        for (let i = 0; i < numPoints; i++) {
+            const p = this.projectPoint(lat, lon, i * step, radiusFeet);
+            points.push([p.lat, p.lon]);
+        }
+        return points;
+    },
+
+    // ============================================================
+    // ONE TRUCK AT A TIME  (added Nov 18 2026)
+    // ============================================================
+    // A valve opening, the ticks that follow it and the valve closing only
+    // make sense for ONE truck. Before this, every truck's rows were put in
+    // one list sorted by time. When two trucks sprayed in the same minutes:
+    //   - the map joined them with one long line across the district,
+    //   - one truck closing its valve stopped the OTHER truck's ticks from
+    //     being drawn,
+    //   - direction of travel was worked out from the other truck's position,
+    //   - one truck's gallons were shared out over the other truck's ticks.
+    // processSprayLogs and groupSpraySegments split
+    // their rows by truck_id first and handle each truck by itself. The work
+    // done for one truck is unchanged; it is in the "...OneTruck" functions.
+    // Rows with no truck_id are handled together, as one truck.
+    // Tests: tests/logic/4_truck_spray_lines.test.mjs
+    _truckKey: function(log) {
+        return (log && log.truck_id != null && log.truck_id !== '') ? String(log.truck_id) : '';
+    },
+
+    // Split a list of rows into one list per truck, keeping each list's order.
+    _groupByTruck: function(logs) {
+        const byTruck = new Map();
+        for (const log of (logs || [])) {
+            const key = this._truckKey(log);
+            if (!byTruck.has(key)) byTruck.set(key, []);
+            byTruck.get(key).push(log);
+        }
+        return byTruck;
+    },
+
+    // Build relay state timeline from logs
+    buildRelayTimeline: function(logs) {
+        const timeline = [];
+        
+        for (const log of logs) {
+            const action = log.action || '';
+            
+            if (action.includes('RELAY_TOGGLE') || action.includes('relay=')) {
+                let relay = null;
+                let state = null;
+                
+                // Parse relay number
+                const relayMatch = action.match(/relay=(\d)/);
+                if (relayMatch) {
+                    relay = parseInt(relayMatch[1]);
+                }
+                
+                // Parse state (case-insensitive — firmware writes ON/OFF uppercase)
+                const actionLower = action.toLowerCase();
+                if (actionLower.includes('state=on') || actionLower.includes(',on')) {
+                    state = true;
+                } else if (actionLower.includes('state=off') || actionLower.includes(',off')) {
+                    state = false;
+                }
+                
+                if (relay && state !== null) {
+                    timeline.push({
+                        timestamp: log.timestamp_iso,
+                        relay: relay,
+                        state: state
+                    });
+                }
+            }
+        }
+        
+        // Sort by timestamp
+        timeline.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+        
+        return timeline;
+    },
+
+    // Was this valve open just before a "valve OFF" row? A unit also writes an OFF row when
+    // the switch is tapped after the valve has already closed by itself (it reads dur_ms=0).
+    // Nothing was spraying then, so that row must not be drawn or matched to a source.
+    // An ON row in the very same second counts as open: a tap on and off inside one second.
+    valveWasOpen: function(relayNum, timestamp, timeline) {
+        let open = false;
+        for (const event of timeline) {
+            if (event.timestamp > timestamp) break;
+            if (event.relay !== relayNum) continue;
+            if (event.timestamp < timestamp) open = event.state;
+            else if (event.state === true) open = true;
+        }
+        return open;
+    },
+
+    // Get relay states at a specific timestamp
+    getRelayStatesAt: function(timestamp, timeline) {
+        let r1 = false;
+        let r2 = false;
+        
+        for (const event of timeline) {
+            if (event.timestamp > timestamp) break;
+            if (event.relay === 1) r1 = event.state;
+            if (event.relay === 2) r2 = event.state;
+        }
+        
+        return { relay1: r1, relay2: r2 };
+    },
+
+    // Classify spray type from relay states
+    // Returns: 'BTI', 'BTI_OIL', 'OIL', or null
+    classifySprayType: function(relay1On, relay2On) {
+        if (relay1On && !relay2On) return 'BTI';
+        if (relay1On && relay2On) return 'BTI_OIL';
+        if (!relay1On && relay2On) return 'OIL';
+        return null;
+    },
+
+    // Process spray logs and add spray type, heading, circular buffer data
+    // Now produces a buffer corridor (fat rounded path) instead of directional strip
+    processSprayLogs: function(sprayLogs, allLogs, bufferFeet) {
+        // One truck at a time (see ONE TRUCK AT A TIME above). allLogs is split
+        // the same way, so a truck's valve history is only ever its own.
+        const sprayByTruck = this._groupByTruck(sprayLogs);
+        const allByTruck = this._groupByTruck(allLogs);
+        const processed = [];
+        for (const [key, rows] of sprayByTruck) {
+            processed.push(...this._processSprayLogsOneTruck(rows, allByTruck.get(key) || [], bufferFeet));
+        }
+        return processed;
+    },
+
+    // One truck's rows only. Call processSprayLogs, not this.
+    _processSprayLogsOneTruck: function(sprayLogs, allLogs, bufferFeet) {
+        bufferFeet = bufferFeet || CONFIG.SPRAY_BUFFER_FEET || 35;
+        
+        // Build relay timeline from ALL logs (includes relay toggles)
+        const timeline = this.buildRelayTimeline(allLogs);
+        
+        // Inject relay ON/OFF bookends from FILTERED sprayLogs only.
+        // The relay timeline uses allLogs for correct state classification,
+        // but bookends must come from the filtered set so they respect
+        // date/truck filters. Otherwise relay toggles from other days
+        // leak through as rendered circles and S/E markers.
+        const bookends = [];
+        for (const log of sprayLogs) {
+            const action = log.action || '';
+            if (!action.includes('RELAY_TOGGLE')) continue;
+            if (log.lat === 0 && log.lon === 0) continue;
+            const relayMatch = action.match(/relay=(\d)/);
+            if (!relayMatch) continue;
+            const relayNum = parseInt(relayMatch[1]);
+            if (relayNum !== 1 && relayNum !== 2) continue;
+            const isOn = action.toLowerCase().includes('state=on');
+            bookends.push({ ...log, action: 'RELAY_BOOKEND', _isBookend: true, _relayNum: relayNum, _isRelayOn: isOn });
+        }
+        
+        // Filter to just spray ticks, merge bookends, sort by time
+        const ticks = sprayLogs.filter(log => {
+            const action = log.action || '';
+            return action.includes('SPRAY5_TICK') || 
+                action.includes('SPRAY5_STOP') ||
+                action === 'SPRAY';
+        }).concat(bookends).sort((a, b) => (a.timestamp_iso || '').localeCompare(b.timestamp_iso || ''));
+        
+        const processed = [];
+        
+        for (let i = 0; i < ticks.length; i++) {
+            const curr = ticks[i];
+            
+            // Skip invalid GPS
+            if (curr.lat === 0 && curr.lon === 0) continue;
+            
+            // Get relay states at this moment
+            let sprayType;
+            if (curr._isBookend && !curr._isRelayOn) {
+                // The valve was already closed: nothing was spraying, so nothing is drawn (see valveWasOpen).
+                if (!this.valveWasOpen(curr._relayNum, curr.timestamp_iso, timeline)) continue;
+                // OFF bookend: force the turning-off relay to true
+                const states = this.getRelayStatesAt(curr.timestamp_iso, timeline);
+                const r1 = curr._relayNum === 1 ? true : states.relay1;
+                const r2 = curr._relayNum === 2 ? true : states.relay2;
+                sprayType = this.classifySprayType(r1, r2);
+            } else {
+                const states = this.getRelayStatesAt(curr.timestamp_iso, timeline);
+                sprayType = this.classifySprayType(states.relay1, states.relay2);
+            }
+            
+            // Skip if no spray happening
+            if (!sprayType) continue;
+            
+            // Calculate heading from previous point (for segment continuity)
+            let heading = 0;
+            if (i > 0) {
+                const prev = ticks[i - 1];
+                if (prev.lat !== curr.lat || prev.lon !== curr.lon) {
+                    heading = this.calcHeading(prev.lat, prev.lon, curr.lat, curr.lon);
+                }
+            }
+            
+            processed.push({
+                ...curr,
+                sprayType: sprayType,
+                lineColor: CONFIG.SPRAY_COLORS[sprayType],
+                chemical: sprayType === 'BTI' ? 'VectoBac 12AS' : 
+                        sprayType === 'OIL' ? 'BVA Oil' : 'VectoBac 12AS + BVA Oil',
+                heading: heading,
+                truckLat: curr.lat,
+                truckLon: curr.lon,
+                bufferFeet: bufferFeet
+            });
+        }
+        
+        return processed;
+    },
+
+    // Group processed spray points into segments by type (for drawing swaths)
+    groupSpraySegments: function(processedLogs) {
+        // One truck at a time (see ONE TRUCK AT A TIME above): a line is never
+        // drawn from one truck's point to another truck's point, whatever
+        // order the points arrive in.
+        const segments = [];
+        for (const rows of this._groupByTruck(processedLogs).values()) {
+            segments.push(...this._groupSpraySegmentsOneTruck(rows));
+        }
+        return segments;
+    },
+
+    // One truck's points only. Call groupSpraySegments, not this.
+    _groupSpraySegmentsOneTruck: function(processedLogs) {
+        const segments = [];
+        let currentSegment = null;
+        
+        for (const log of processedLogs) {
+            // Start new segment if type changes or gap > 30 seconds
+            const needsNewSegment = !currentSegment || 
+                currentSegment.sprayType !== log.sprayType ||
+                (currentSegment.truckPoints.length > 0 && 
+                this.timeDiffSeconds(currentSegment.lastTimestamp, log.timestamp_iso) > 30);
+            
+            if (needsNewSegment) {
+                if (currentSegment && currentSegment.truckPoints.length >= 2) {
+                    segments.push(currentSegment);
+                }
+                currentSegment = {
+                    sprayType: log.sprayType,
+                    lineColor: log.lineColor,
+                    chemical: log.chemical,
+                    truckId: log.truck_id,
+                    bufferFeet: log.bufferFeet,
+                    truckPoints: [],
+                    lastTimestamp: null
+                };
+            }
+            
+            currentSegment.truckPoints.push([log.truckLat, log.truckLon]);
+            currentSegment.lastTimestamp = log.timestamp_iso;
+            
+            // OFF bookend = relay just turned off. End this segment here
+            // so the next ON doesn't draw a phantom line across the gap.
+            if (log._isBookend && !log._isRelayOn) {
+                if (currentSegment.truckPoints.length >= 2) {
+                    segments.push(currentSegment);
+                }
+                currentSegment = null;
+            }
+        }
+        
+        // Don't forget last segment
+        if (currentSegment && currentSegment.truckPoints.length >= 2) {
+            segments.push(currentSegment);
+        }
+        
+        return segments;
+    },
+
+    // Helper: time difference in seconds between two ISO timestamps
+    timeDiffSeconds: function(ts1, ts2) {
+        const d1 = new Date(ts1);
+        const d2 = new Date(ts2);
+        return Math.abs((d2 - d1) / 1000);
+    }
+};
