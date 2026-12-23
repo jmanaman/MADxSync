@@ -1,0 +1,1000 @@
+// ============================================================
+// MADx Hub — Truck Spray Band  (added Nov 18 2026)
+// ============================================================
+// Works out WHERE a truck unit's spray went and WHAT it touched.
+//
+// THE IDEA
+//   One spray = one truck's valve opening to its valve closing, with one
+//   gallons figure. The spray is a BAND: the strip between the truck's path
+//   and a line `reach` feet out on the side the unit logged (side=L / R / B).
+//   The same band is used for everything, so nothing can disagree:
+//     - it is what gets drawn on the map on the day,
+//     - it is what marks the PART of each source the swath covered ("touched"),
+//     - it is what the tech is shown, and asked about, after he uploads.
+//
+// WHAT THE BAND CAN TOUCH
+//   Field polygons, ditch lines (polylines) and point sites.
+//   NOT storm drains: trucks never treat them (decided Nov 18 2026).
+//
+// THE RULE  (settled Nov 19 2026)
+//   The hardware knows where the swath was. It does NOT know which source the
+//   tech was aiming at: a ditch runs along a field, the nozzle is aimed. So this
+//   file never decides that a source was treated. It works out what each spray
+//   TOUCHED, and a source becomes TREATED only when a person says so: the tech's
+//   Yes in the review after his upload (section 6), or an app tap.
+//   The gallons that came out are counted from the unit's own rows, always,
+//   whether or not anyone answers.
+//   (For one day, Nov 18, this file guessed: one source touched meant treated,
+//   several meant a cluster. Every guess broke on a real case. That code was
+//   switched off on Nov 19 and removed the same day.)
+//
+// WHEN THE SIDE IS NOT KNOWN, THE BAND GOES OUT BOTH SIDES
+//   - the unit logged no side (older rows),
+//   - the truck reversed its direction of travel during the spray. The rows
+//     hold position only, so backing up looks like a sudden turn-around; the
+//     Hub cannot tell which part was driven backwards, so the WHOLE spray
+//     goes both sides,
+//   - the truck did not move far enough to have a direction (parked): the
+//     band is a circle of `reach` feet around it.
+//   KNOWN LIMIT: a spray driven backwards from start to finish, with no
+//   turn-around in it, cannot be detected. Its band is on the wrong side.
+//
+// DISTANCES
+//   All the geometry is done in flat feet around the spray's first point,
+//   using the true east-west scale for that latitude. (It does not use the
+//   fixed 288,200 figure in utils.js, which reads 2.5% short at 36°N.)
+//
+// Depends on: nothing. Every function here takes its inputs and returns a
+// result; none of them reads or changes the map.
+
+const TruckBand = {
+
+    // A truck must move at least this far before a direction of travel is
+    // trusted. GPS wobbles by several feet when a truck is still.
+    MIN_MOVE_FEET: 10,
+    // A change of direction bigger than this between two stretches of travel
+    // is treated as the truck reversing (a real turn sweeps round gradually).
+    REVERSE_DEGREES: 135,
+    // Reach used when a row logged none.
+    DEFAULT_REACH_FEET: 35,
+    // Corners are filled with wedges no wider than this.
+    CORNER_STEP_DEGREES: 20,
+    // A GAP IN THE ROWS. A spraying unit logs a row every 5 seconds. If two rows in a row
+    // are further apart than this, the Hub does not know where the truck went in between,
+    // so it must not pretend the spray ran in a straight line across the gap. The spray is
+    // ended at the gap and a new one starts on the far side.
+    //   - more than GAP_FEET between two rows (a truck cannot cover that in 5 seconds), or
+    //   - more than GAP_SECONDS between two rows AND it moved more than GAP_MOVED_FEET
+    //     (so a truck that sits still with the valve open is not cut in two)
+    // The usual cause: valve 2 left open while the truck drives between jobs. Valve 2 by
+    // itself logs no 5-second rows, only "opened" and "closed".
+    GAP_FEET: 500,
+    GAP_SECONDS: 30,
+    GAP_MOVED_FEET: 100,
+    // A parked spray's circle is drawn with this many sides.
+    CIRCLE_SIDES: 24,
+
+    // TWIN: FEET_PER_DEG_LAT and toFeet in js/dotReach.js (BUILD_RULES.md, "Code that exists twice").
+    FEET_PER_DEGREE_LAT: 364000,
+    feetPerDegreeLon: function(lat) { return 365228 * Math.cos(lat * Math.PI / 180); },
+
+    // ------------------------------------------------------------------
+    // 1. ROWS -> SPRAYS
+    // ------------------------------------------------------------------
+
+    // Split rows into one list per truck, keeping each list's order.
+    groupByTruck: function(rows) {
+        const byTruck = new Map();
+        for (const row of (rows || [])) {
+            const key = (row && row.truck_id != null && row.truck_id !== '') ? String(row.truck_id) : '';
+            if (!byTruck.has(key)) byTruck.set(key, []);
+            byTruck.get(key).push(row);
+        }
+        return byTruck;
+    },
+
+    _hasPosition: function(row) {
+        const lat = Number(row.lat), lon = Number(row.lon);
+        return Number.isFinite(lat) && Number.isFinite(lon) && !(lat === 0 && lon === 0);
+    },
+
+    // Read one row's action text. Returns what kind of row it is.
+    _readAction: function(action) {
+        action = action || '';
+        const out = { kind: 'other' };
+        if (action.includes('RELAY_TOGGLE')) {
+            const relay = /\brelay=(\d)\b/.exec(action);
+            const lower = action.toLowerCase();
+            const on = lower.includes('state=on'), off = lower.includes('state=off');
+            if (relay && (on || off) && (relay[1] === '1' || relay[1] === '2')) {
+                out.kind = on ? 'valve_on' : 'valve_off';
+                out.relay = Number(relay[1]);
+                const side = /\bside=([LBR])\b/.exec(action), reach = /\breach=(\d+(?:\.\d+)?)\b/.exec(action);
+                if (side) out.side = side[1];
+                if (reach) out.reachFeet = Number(reach[1]);
+                for (const word of ['mix2', 'mix3', 'oz2', 'oz3']) {
+                    const m = new RegExp('\\b' + word + '=(\\d+(?:\\.\\d+)?)\\b').exec(action);
+                    if (m) out[word] = Number(m[1]);
+                }
+            }
+        } else if (action === 'SPRAY') {
+            out.kind = 'spray_total';
+        } else if (action.includes('SPRAY5_TICK') || action.includes('SPRAY5_STOP')) {
+            out.kind = 'tick';
+        }
+        return out;
+    },
+
+    // Turn ONE truck's rows into its sprays, oldest first.
+    // Each spray: { truckId, startTime, endTime, relays:[1] | [2] | [1,2],
+    //   side: 'L'|'R'|'B'|null, reachFeet: number|null, points:[{lat,lon,time,valve1,valve2}],
+    //   gallons, ounces, chem2Oz, chem3Oz, mix2, mix3, estimate, cutOff, rowIds,
+    //   beforeGap, afterGap }   (true when the spray was ended, or started, at a gap in the rows)
+    buildSpraysForOneTruck: function(rows) {
+        // Rows are read in the order the UNIT wrote them. Time alone cannot do that: a unit writes a
+        // spray's total and its valve closing in the same second (and often the next valve opening
+        // too), and the Hub loads rows from one second in no set order. Read out of order, one spray
+        // is cut in two: a valve click with nothing measured, and a lone total drawn as a circle.
+        // So rows with the same time are put in the unit's own row order (power-up, then row number).
+        const unitOrder = (a, b) => ((Number(a.power_up) || 0) - (Number(b.power_up) || 0)) || ((Number(a.row_no) || 0) - (Number(b.row_no) || 0));
+        const sorted = (rows || []).map((row, i) => ({ row, i }))
+            .sort((a, b) => String(a.row.timestamp_iso || '').localeCompare(String(b.row.timestamp_iso || '')) || unitOrder(a.row, b.row) || a.i - b.i)
+            .map((x) => x.row);
+        const sprays = [];
+        let cur = null;
+        const on = { 1: false, 2: false };
+
+        const open = (row) => ({
+            truckId: row.truck_id != null ? row.truck_id : null, startTime: row.timestamp_iso, endTime: row.timestamp_iso,
+            serial: row.serial != null ? row.serial : null,      // the unit that wrote the rows, when known (upload-page rows)
+            relays: [], side: null, reachFeet: null, points: [], gallons: 0, ounces: 0,
+            chem2Oz: 0, chem3Oz: 0, mix2: 0, mix3: 0, estimate: false, cutOff: false, rowIds: [],
+            beforeGap: false, afterGap: false, _liveRows: 0
+        });
+        let lastPoint = null;                             // the point added by the row being read, if any
+        const addPoint = (row) => {
+            cur.endTime = row.timestamp_iso;
+            if (row.id != null) cur.rowIds.push(row.id);
+            if (this._hasPosition(row)) {
+                lastPoint = { lat: Number(row.lat), lon: Number(row.lon), time: row.timestamp_iso, valve1: on[1], valve2: on[2] };
+                cur.points.push(lastPoint);
+            }
+        };
+        const finish = (cutOff) => {
+            cur.cutOff = cutOff;
+            cur.relays.sort();
+            // The far side of a gap that holds nothing but a valve closing (no 5-second rows, no
+            // gallons) is not a spray: all the Hub knows is that a switch was turned off there.
+            const nothingThere = cur.afterGap && cur._liveRows === 0 && !(cur.gallons > 0) && !(cur.ounces > 0);
+            delete cur._liveRows;
+            if (!nothingThere) sprays.push(cur);
+            cur = null;
+        };
+        const close = (cutOff) => { finish(cutOff); on[1] = false; on[2] = false; };
+        // Is this row too far from the spray's last point to be joined to it? (See GAP_FEET.)
+        const isGap = (row) => {
+            if (!cur || cur.points.length === 0 || !this._hasPosition(row)) return false;
+            const last = cur.points[cur.points.length - 1];
+            const feet = Math.hypot((Number(row.lon) - last.lon) * this.feetPerDegreeLon(last.lat), (Number(row.lat) - last.lat) * this.FEET_PER_DEGREE_LAT);
+            const seconds = (Date.parse(row.timestamp_iso) - Date.parse(last.time)) / 1000;
+            return feet > this.GAP_FEET || (seconds > this.GAP_SECONDS && feet > this.GAP_MOVED_FEET);
+        };
+        // End the spray at a gap and start a new one on the far side, with the same valves open
+        // and the same side, reach and mix.
+        const splitAtGap = (row) => {
+            const was = cur;
+            was.beforeGap = true;
+            finish(false);
+            cur = open(row);
+            cur.afterGap = true;
+            for (const relay of [1, 2]) if (on[relay]) cur.relays.push(relay);
+            if (on[1]) { cur.side = was.side; cur.reachFeet = was.reachFeet; cur.mix2 = was.mix2; cur.mix3 = was.mix3; }
+        };
+
+        for (const row of sorted) {
+            const a = this._readAction(row.action);
+            lastPoint = null;
+            // A valve that opens while the SAME valve is still marked open means its closing row
+            // never arrived (power was lost). End that spray where it stood, before anything else.
+            if (a.kind === 'valve_on' && cur && on[a.relay]) close(true);
+            if (cur && (a.kind === 'valve_on' || a.kind === 'valve_off' || a.kind === 'tick' || a.kind === 'spray_total') && isGap(row)) splitAtGap(row);
+            if (cur && a.kind !== 'valve_off' && a.kind !== 'other') cur._liveRows++;
+
+            if (a.kind === 'valve_on') {
+                if (!cur) { cur = open(row); cur._liveRows = 1; }
+                on[a.relay] = true;
+                if (!cur.relays.includes(a.relay)) cur.relays.push(a.relay);
+                if (a.relay === 1) {
+                    if (a.side) cur.side = a.side;
+                    if (a.reachFeet > 0) cur.reachFeet = a.reachFeet;
+                    if (a.mix2 > 0) cur.mix2 = a.mix2;
+                    if (a.mix3 > 0) cur.mix3 = a.mix3;
+                }
+                addPoint(row);
+            } else if (a.kind === 'valve_off') {
+                if (!cur) continue;                       // a closing row with no opening row: nothing to end
+                addPoint(row);
+                if (a.oz2 > 0) cur.chem2Oz += a.oz2;
+                if (a.oz3 > 0) cur.chem3Oz += a.oz3;
+                on[a.relay] = false;
+                // The point remembers which valves are open from here ON, so the map can
+                // colour each stretch of a spray by what was coming out during it.
+                if (lastPoint) { lastPoint.valve1 = on[1]; lastPoint.valve2 = on[2]; }
+                if (!on[1] && !on[2]) close(false);
+            } else if (a.kind === 'tick') {
+                if (cur) addPoint(row);                   // a tick with no open valve carries no gallons: left out
+            } else if (a.kind === 'spray_total') {
+                const gallons = Number(row.gallons) || 0, ounces = Number(row.ounces) || 0;
+                if (cur) {
+                    addPoint(row);
+                    cur.gallons += gallons; cur.ounces += ounces;
+                    if (row.estimate) cur.estimate = true;
+                } else if (gallons > 0) {
+                    // Gallons must never be dropped. A total with no valve rows around it
+                    // becomes a spray of its own, at its own position, side not known.
+                    cur = open(row); cur.relays.push(1); cur._liveRows = 1;
+                    on[1] = true; addPoint(row); on[1] = false;
+                    cur.gallons = gallons; cur.ounces = ounces; cur.estimate = !!row.estimate;
+                    close(false);
+                }
+            }
+        }
+        if (cur) close(true);                             // rows ran out with a valve still open
+        return sprays;
+    },
+
+    // Every truck's sprays, each truck handled by itself.
+    buildSprays: function(rows) {
+        const sprays = [];
+        for (const truckRows of this.groupByTruck(rows).values()) sprays.push(...this.buildSpraysForOneTruck(truckRows));
+        return sprays;
+    },
+
+    // ------------------------------------------------------------------
+    // 2. A SPRAY -> ITS BAND
+    // ------------------------------------------------------------------
+
+    // Returns { pieces, side, sure, reasons, reachFeet, origin }.
+    //   pieces  : shapes that together make the band. Each has
+    //             .sprayType 'BTI' (valve 1), 'OIL' (valve 2) or 'BTI_OIL' (both), for that stretch
+    //             .feet   [[east, north], ...] around origin (used for the hit tests)
+    //             .latlon [[lat, lon], ...]                  (used for drawing)
+    //   side    : 'L', 'R', 'B' (both) or 'around' (parked: a circle)
+    //   sure    : true only when the band is on one known side
+    //   reasons : plain words for why it is not sure (empty when sure)
+    buildBand: function(spray, defaultReachFeet) {
+        const reach = (spray.reachFeet > 0) ? spray.reachFeet : (defaultReachFeet > 0 ? defaultReachFeet : this.DEFAULT_REACH_FEET);
+        const band = { pieces: [], side: null, sure: false, reasons: [], reachFeet: reach, origin: null };
+        const pts = spray.points || [];
+        if (pts.length === 0) { band.reasons.push('no GPS position'); return band; }
+
+        const origin = { lat: pts[0].lat, lon: pts[0].lon };
+        band.origin = origin;
+        const xy = pts.map((p) => this._toFeet(p.lat, p.lon, origin));
+
+        // The path: points at least MIN_MOVE_FEET apart, so GPS wobble is not read as travel.
+        const path = [xy[0]], pathIndex = [0];           // pathIndex: which of the spray's points each path point is
+        for (let k = 0; k < xy.length; k++) {
+            const p = xy[k], last = path[path.length - 1];
+            if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= this.MIN_MOVE_FEET) { path.push(p); pathIndex.push(k); }
+        }
+        const wholeType = this._sprayType((spray.relays || []).includes(1), (spray.relays || []).includes(2)) || 'BTI';
+
+        if (path.length < 2) {
+            // Parked. No direction, so no side: a circle around where it stood.
+            const cx = xy.reduce((s, p) => s + p[0], 0) / xy.length, cy = xy.reduce((s, p) => s + p[1], 0) / xy.length;
+            const circle = [];
+            for (let i = 0; i < this.CIRCLE_SIDES; i++) {
+                const t = 2 * Math.PI * i / this.CIRCLE_SIDES;
+                circle.push([cx + reach * Math.cos(t), cy + reach * Math.sin(t)]);
+            }
+            band.side = 'around';
+            band.reasons.push('the truck did not move far enough to have a direction');
+            band.pieces.push(this._piece(circle, origin, wholeType));
+            return band;
+        }
+
+        // Each stretch of travel: where it starts and ends, and the direction pointing to its LEFT.
+        const legs = [];
+        for (let i = 0; i + 1 < path.length; i++) {
+            const a = path[i], b = path[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+            const dx = (b[0] - a[0]) / len, dy = (b[1] - a[1]) / len;
+            // What was coming out along this stretch: the valves open at the last point before its end.
+            const during = pts[Math.max(pathIndex[i], pathIndex[i + 1] - 1)];
+            const type = this._sprayType(during.valve1, during.valve2) || wholeType;
+            legs.push({ a, b, angle: Math.atan2(dy, dx), left: [-dy, dx], type });
+        }
+        let reversed = false;
+        for (let i = 0; i + 1 < legs.length; i++) {
+            if (this._angleBetween(legs[i].angle, legs[i + 1].angle) > this.REVERSE_DEGREES) reversed = true;
+        }
+
+        let side = spray.side;
+        if (side !== 'L' && side !== 'R' && side !== 'B') { side = 'B'; band.reasons.push('the unit logged no side'); }
+        if (reversed && side !== 'B') { side = 'B'; band.reasons.push('the truck reversed direction during the spray'); }
+        else if (reversed) band.reasons.push('the truck reversed direction during the spray');
+        band.side = side;
+        band.sure = (side === 'L' || side === 'R') && band.reasons.length === 0;
+
+        // How far the band goes to the left (+) and to the right (-) of the path.
+        const leftFeet = (side === 'R') ? 0 : reach, rightFeet = (side === 'L') ? 0 : reach;
+        const out = (p, n, d) => [p[0] + n[0] * d, p[1] + n[1] * d];
+        for (let i = 0; i < legs.length; i++) {
+            const L = legs[i];
+            band.pieces.push(this._piece([out(L.a, L.left, -rightFeet), out(L.b, L.left, -rightFeet), out(L.b, L.left, leftFeet), out(L.a, L.left, leftFeet)], origin, L.type));
+            if (i + 1 < legs.length) {
+                // Fill the corner between this stretch and the next, so a turn leaves no gap.
+                const next = legs[i + 1];
+                const turn = this._signedAngle(L.angle, next.angle);                       // + is a turn to the left
+                if (Math.abs(turn) < 0.5) continue;                                        // straight on: there is no corner to fill
+                const steps = Math.max(1, Math.ceil(Math.abs(turn) / this.CORNER_STEP_DEGREES));
+                for (const [feet, sign] of [[leftFeet, 1], [rightFeet, -1]]) {
+                    if (!(feet > 0)) continue;
+                    for (let s = 0; s < steps; s++) {
+                        const t0 = L.angle + (turn * Math.PI / 180) * (s / steps), t1 = L.angle + (turn * Math.PI / 180) * ((s + 1) / steps);
+                        const n0 = [-Math.sin(t0) * sign, Math.cos(t0) * sign], n1 = [-Math.sin(t1) * sign, Math.cos(t1) * sign];
+                        band.pieces.push(this._piece([L.b, out(L.b, n0, feet), out(L.b, n1, feet)], origin, L.type));
+                    }
+                }
+            }
+        }
+        return band;
+    },
+
+    // ------------------------------------------------------------------
+    // 2b. BANDS FOR THE MAP
+    // ------------------------------------------------------------------
+
+    // The map shows only the rows that pass its date and truck filters, but a spray must be
+    // built from ALL the rows, or a spray whose valve opened just outside the filter is lost.
+    //   allRows   : every row the Hub has loaded
+    //   shownRows : the rows that pass the filters
+    // Returns { bands: [{ spray, band }], covered }.
+    //   bands   : one per spray that has a band and at least one shown row
+    //   covered : a Set of row keys (see rowKey) that those bands stand for. The map draws its
+    //             old circle for any spray row NOT in here, so nothing ever vanishes.
+    rowKey: function(truckId, time) {
+        return ((truckId != null && truckId !== '') ? String(truckId) : '') + '|' + String(time || '');
+    },
+    forMap: function(allRows, shownRows, defaultReachFeet) {
+        const shown = new Set();
+        for (const row of (shownRows || [])) if (row) shown.add(this.rowKey(row.truck_id, row.timestamp_iso));
+        const out = { bands: [], covered: new Set() };
+        for (const spray of this.buildSprays(allRows)) {
+            const keys = spray.points.map((p) => this.rowKey(spray.truckId, p.time));
+            if (!keys.some((k) => shown.has(k))) continue;
+            const band = this.buildBand(spray, defaultReachFeet);
+            if (band.pieces.length === 0) continue;
+            out.bands.push({ spray, band });
+            for (const k of keys) out.covered.add(k);
+        }
+        return out;
+    },
+
+    // ------------------------------------------------------------------
+    // 3. A BAND -> WHAT IT TOUCHES
+    // ------------------------------------------------------------------
+
+    // map: { fields: [{id,name,points:[[lat,lon]..]}], polylines: [same], pointSites: [{id,name,lat,lon}] }
+    // Returns a list of { id, type: 'polygon'|'polyline'|'ps', name }, sorted by id. Storm drains are never looked at.
+    findTouched: function(band, map) {
+        const touched = [];
+        if (!band || !band.pieces || band.pieces.length === 0) return touched;
+        map = map || {};
+        const origin = band.origin;
+
+        // The band's own outer box, in lat/lon, to skip everything that is nowhere near it.
+        let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+        for (const piece of band.pieces) for (const p of piece.latlon) {
+            if (p[0] < minLat) minLat = p[0]; if (p[0] > maxLat) maxLat = p[0];
+            if (p[1] < minLon) minLon = p[1]; if (p[1] > maxLon) maxLon = p[1];
+        }
+        const near = (points) => {
+            let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+            for (const p of points) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c) c = p[1]; if (p[1] > d) d = p[1]; }
+            return !(b < minLat || a > maxLat || d < minLon || c > maxLon);
+        };
+        const add = (f, type) => touched.push({ id: f.id, type, name: f.name || f.id });
+
+        for (const f of (map.fields || [])) {
+            if (!f || f.id == null || !Array.isArray(f.points) || f.points.length < 3 || !near(f.points)) continue;
+            const shape = f.points.map((p) => this._toFeet(p[0], p[1], origin));
+            if (band.pieces.some((piece) => this._shapesTouch(piece.feet, shape, true))) add(f, 'polygon');
+        }
+        for (const f of (map.polylines || [])) {
+            if (!f || f.id == null || !Array.isArray(f.points) || f.points.length < 2 || !near(f.points)) continue;
+            const line = f.points.map((p) => this._toFeet(p[0], p[1], origin));
+            if (band.pieces.some((piece) => this._shapesTouch(piece.feet, line, false))) add(f, 'polyline');
+        }
+        for (const f of (map.pointSites || [])) {
+            if (!f || f.id == null) continue;
+            const lat = Number(f.lat), lon = Number(f.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < minLat || lat > maxLat || lon < minLon || lon > maxLon) continue;
+            const p = this._toFeet(lat, lon, origin);
+            if (band.pieces.some((piece) => this._pointInShape(p, piece.feet))) add(f, 'ps');
+        }
+        touched.sort((x, y) => String(x.id).localeCompare(String(y.id)));
+        return touched;
+    },
+
+    // ------------------------------------------------------------------
+    // 4. A SPRAY, ITS BAND, AND WHAT THE BAND TOUCHED
+    // ------------------------------------------------------------------
+
+    // Returns { spray, band, state, touched }.
+    //   state 'placed'      : the spray has a band; touched = every source under it (maybe none)
+    //   state 'no_position' : the spray has no GPS position, so there is no band and nothing is touched
+    // This DECIDES NOTHING. The hardware knows where the swath was, not which source the
+    // tech was aiming at. Which touched source was treated is for a person to say (section 6).
+    // The spray's gallons are in spray.gallons either way. They are never split or dropped here.
+    attributeSpray: function(spray, map, defaultReachFeet) {
+        const band = this.buildBand(spray, defaultReachFeet);
+        const result = { spray, band, state: 'placed', touched: [] };
+        if (band.pieces.length === 0) { result.state = 'no_position'; return result; }
+        result.touched = this.findTouched(band, map);
+        return result;
+    },
+
+    // ------------------------------------------------------------------
+    // SPRAYS WAITING FOR AN ANSWER   (written Nov 21 2026; BUILD_RULES.md rule 5)
+    // ------------------------------------------------------------------
+    // THE ONE TEST for "the tech is asked about this spray": the parts of sources that lie
+    // under its swath. The review on the phone, the Hub's count and the Operations Report
+    // all use it. So a spray the Hub calls "waiting" is always one the tech is shown, and
+    // the tech can always bring the count to zero.
+    askAbout: function(spray, map, defaultReachFeet) {
+        const result = this.attributeSpray(spray, map, defaultReachFeet);
+        return { band: result.band, parts: this.coverage(result.band, result.touched || [], map) };
+    },
+
+    // Every spray that is waiting: it is a real spray by a unit, its swath lies on at least
+    // one source, and the tech has given no answer for it (no Yes and no No).
+    //   rows: the units' rows (upload-page rows). answers: the stored Yes / No answers.
+    // Returns [{ serial, truckId, start, end, day, sources, sourceIds }], oldest first.
+    waitingSprays: function(rows, answers, map, defaultReachFeet) {
+        const answered = new Set();
+        for (const a of (answers || [])) if (a) answered.add(String(a.serial).toLowerCase() + '|' + Date.parse(a.spray_start));
+        const bySerial = new Map();
+        for (const r of (rows || [])) {
+            if (!r || r._sourceTable !== 'unit_rows' || r._noTime || !this._hasPosition(r)) continue;
+            const k = String(r.serial || '').toUpperCase();
+            if (!bySerial.has(k)) bySerial.set(k, []);
+            bySerial.get(k).push(r);
+        }
+        const out = [];
+        for (const [serial, mine] of bySerial) {
+            for (const spray of this.buildSpraysForOneTruck(mine)) {
+                if (!this.isRealSpray(spray)) continue;
+                if (answered.has(serial.toLowerCase() + '|' + Date.parse(spray.startTime))) continue;
+                const parts = this.askAbout(spray, map, defaultReachFeet).parts;
+                if (parts.length === 0) continue;
+                out.push({ serial, truckId: spray.truckId, start: spray.startTime, end: spray.endTime || spray.startTime,
+                    day: this.localDay(spray.endTime || spray.startTime), sources: parts.length, sourceIds: parts.map((p) => p.id) });
+            }
+        }
+        out.sort((a, b) => String(a.start).localeCompare(String(b.start)));
+        return out;
+    },
+
+    // Is this a spray worth showing as "touched" and asking a person about?
+    //   - A valve-1 spray with no gallons and no ounces is a dry click of the switch: no.
+    //     (Valve 2 has no meter, so a spray that used it always counts.)
+    //   - A lone point where a valve was opened just before a gap in the rows, with nothing
+    //     measured: all the Hub knows is that a switch was turned on there and the truck
+    //     left. No.
+    //   - No GPS position: there is nowhere to put it. No.
+    isRealSpray: function(spray) {
+        if (!spray || !Array.isArray(spray.points) || spray.points.length === 0) return false;
+        const measured = spray.gallons > 0 || spray.ounces > 0;
+        if (!measured && !(spray.relays || []).includes(2)) return false;
+        if (spray.beforeGap && spray.points.length === 1 && !measured) return false;
+        return true;
+    },
+
+    // Every spray in a set of rows, every truck handled by itself.
+    attributeAll: function(rows, map, defaultReachFeet) {
+        return this.buildSprays(rows).map((spray) => this.attributeSpray(spray, map, defaultReachFeet));
+    },
+
+    // The words for what was on the open valves. The office names each line of each
+    // unit on the Units screen; js/unitLines.js looks the name up for the day of the
+    // spray. No product name is written in this file.
+    _chemicalFor: function(relays, serial, when) {
+        if (typeof UnitLines !== 'undefined' && UnitLines && UnitLines.sprayLabel) return UnitLines.sprayLabel(serial, relays || [], when);
+        // js/unitLines.js is not loaded: say which lines ran, and name no product.
+        const v1 = (relays || []).includes(1), v2 = (relays || []).includes(2);
+        if (v1 && v2) return 'Chem 1 (not named) + Oil pump (not named)';
+        if (v2) return 'Oil pump (not named)';
+        return 'Chem 1 (not named)';
+    },
+
+    // ------------------------------------------------------------------
+    // 5. HARDWARE BEATS AN APP TAP
+    // ------------------------------------------------------------------
+    //
+    // A tech who sprays a field from the truck, says Yes to it in the review after
+    // his upload, AND taps the treatment in the app has done ONE job. The tap is
+    // "folded" into the truck's record (it stops counting as a treatment of its
+    // own) only when ALL of these are true:
+    //   1. the tap is a treatment (not "observed") and its method is Truck
+    //   2. it is from the same truck as the spray
+    //   3. it is on the same day as the spray
+    //   4. it is on the source the truck's record is for (the one he said Yes to)
+    // Everything else still counts by itself: another truck, a backpack or
+    // hand-can treatment, a DOT run, the same truck spraying twice.
+
+    FOLDED_ACTION: 'APP_TAP_FOLDED',
+
+    // The truck part of an identifier like "T3-JM" (truck T3, operator JM). Old
+    // identifiers that are one long code are compared whole.
+    equipmentOf: function(truckId) {
+        if (truckId == null || truckId === '') return '';
+        const id = String(truckId).trim();
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return id.toLowerCase();
+        return id.split('-')[0].toLowerCase();
+    },
+    // The calendar day a row belongs to, on this computer's clock (the office's own day, not UTC).
+    localDay: function(iso) {
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    },
+    _isTruckTap: function(log) {
+        return !!log && log._markerType === 'TREATMENT' && !log._syntheticTruck &&
+            !String(log.action || '').includes('status=OBSERVED') &&
+            String(log.application_method || '').toLowerCase() === 'truck' &&
+            log.feature_id != null && log.feature_id !== '' && this.equipmentOf(log.truck_id) !== '';
+    },
+    _sameId: function(a, b) { return String(a).toLowerCase() === String(b).toLowerCase(); },
+    _recordCovers: function(record, featureId) {
+        return record.feature_id != null && this._sameId(record.feature_id, featureId);
+    },
+
+    // Put every folded tap back the way it arrived. Safe to call any number of times.
+    unfoldTaps: function(logs) {
+        for (const log of (logs || [])) {
+            if (!log || !log._tapOriginal) continue;
+            Object.assign(log, log._tapOriginal);
+            delete log._tapOriginal;
+            delete log._foldedInto;
+        }
+    },
+
+    // Apply the rule. `logs` is the Hub's list of app rows; `records` are this load's truck records.
+    // A folded tap stays in the list (nothing is thrown away) but is changed in memory so that
+    // nothing in the Hub counts it: its action becomes FOLDED_ACTION and its product and dose are
+    // blanked. What it held is kept on the tap (_tapOriginal) and on the record (_foldedTaps).
+    // Returns { folded, flags }.
+    //   flags: Truck taps that did NOT fold although hardware was involved that day. For the office.
+    //     reason 'different_truck'   : another truck's hardware sprayed that feature that day
+    //     reason 'no_matching_spray' : this truck's hardware sprayed that day, but not that feature
+    foldTaps: function(logs, records, dayOf) {
+        dayOf = dayOf || ((iso) => this.localDay(iso));
+        const out = { folded: 0, flags: [] };
+        const recs = (records || []).map((record) => ({ record, truck: this.equipmentOf(record.truck_id), day: dayOf(record.timestamp_iso), time: Date.parse(record.timestamp_iso) || 0 }));
+        if (recs.length === 0) return out;
+
+        for (const tap of (logs || [])) {
+            if (!this._isTruckTap(tap)) continue;
+            const truck = this.equipmentOf(tap.truck_id), day = dayOf(tap.timestamp_iso), time = Date.parse(tap.timestamp_iso) || 0;
+            const sameDay = recs.filter((r) => r.day === day);
+            const matches = sameDay.filter((r) => r.truck === truck && this._recordCovers(r.record, tap.feature_id));
+
+            if (matches.length > 0) {
+                // If the truck sprayed this feature more than once that day, the tap goes with the spray nearest in time.
+                matches.sort((a, b) => Math.abs(a.time - time) - Math.abs(b.time - time));
+                const record = matches[0].record;
+                record._foldedTaps.push({
+                    id: tap._originalId, time: tap.timestamp_iso, by: tap.header || '', featureId: tap.feature_id,
+                    chemical: tap.mix || '', doseValue: tap.dose_value, doseUnit: tap.dose_unit, notes: tap.notes || ''
+                });
+                tap._tapOriginal = { action: tap.action, mix: tap.mix, dose_value: tap.dose_value, dose_unit: tap.dose_unit, products_json: tap.products_json, notes: tap.notes };
+                tap._foldedInto = record._originalId;
+                tap.action = this.FOLDED_ACTION;
+                tap.mix = ''; tap.dose_value = null; tap.dose_unit = null; tap.products_json = null;
+                tap.notes = `[Marked in the app. Counted with the truck's own spray record, not as a second treatment.]${tap._tapOriginal.notes ? ' ' + tap._tapOriginal.notes : ''}`;
+                out.folded++;
+            } else if (sameDay.some((r) => r.truck !== truck && this._recordCovers(r.record, tap.feature_id))) {
+                out.flags.push({ reason: 'different_truck', tapId: tap._originalId, time: tap.timestamp_iso, truckId: tap.truck_id, featureId: tap.feature_id });
+            } else if (sameDay.some((r) => r.truck === truck)) {
+                out.flags.push({ reason: 'no_matching_spray', tapId: tap._originalId, time: tap.timestamp_iso, truckId: tap.truck_id, featureId: tap.feature_id });
+            }
+        }
+
+        // Say on each record what was folded into it.
+        for (const { record } of recs) {
+            if (record._foldedTaps.length === 0) continue;
+            const said = record._foldedTaps.map((t) => `${t.by || 'a tech'}${t.notes ? ' ("' + t.notes + '")' : ''}`).join(', ');
+            record.notes = `${record._baseNotes} [also marked in the app by ${said}; counted once]`;
+        }
+        return out;
+    },
+
+    // The whole step for one list of rows: the sprays, what they touched, a record for each
+    // source a tech said Yes to, and the app taps counted with those records.
+    // Returns { viewerLogs, records, folded, flags, results }.
+    //   viewerLogs: the list given, minus last time's truck records, plus this time's.
+    // Running it again on its own output gives the same answer.
+    applyAnswers: function(sprayRows, viewerLogs, map, defaultReachFeet, answers, dayOf) {
+        const logs = (viewerLogs || []).filter((l) => l && !l._syntheticTruck);
+        this.unfoldTaps(logs);
+        const results = this.attributeAll(sprayRows, map, defaultReachFeet);
+        let records = [], fold = { folded: 0, flags: [] };
+        if (this.REVIEW_ANSWERS_ON && Array.isArray(answers) && answers.length > 0) {
+            records = this.buildAnswerRecords(answers, map);
+            fold = this.foldTaps(logs, records, dayOf);
+        }
+        return { viewerLogs: logs.concat(records), records, folded: fold.folded, flags: fold.flags, results };
+    },
+
+    // The same, on the live Hub. Called wherever the Hub rebuilds its DOT records.
+    // If anything goes wrong the Hub's rows are left as they would be with no truck records at all.
+    applyToHub: function() {
+        const result = this._applyTruckToHub();
+        // The DOT's work is worked out wherever the truck's is, so no caller can forget it.
+        // AFTER the truck's, because the truck's rebuild clears every record the Hub made
+        // itself, the DOT's among them; the DOT then puts its own back (js/dotBand.js).
+        // It reads no truck rows and changes none.
+        if (typeof DotBand !== 'undefined' && DotBand && DotBand.applyToHub) DotBand.applyToHub();
+        return result;
+    },
+    _applyTruckToHub: function() {
+        if (typeof App === 'undefined' || !App || !Array.isArray(App.allViewerLogs)) return null;
+        const before = App.allViewerLogs.filter((l) => l && !l._syntheticTruck);
+        try {
+            const map = (typeof Layers !== 'undefined' && Layers) ? { fields: Layers.fields, polylines: Layers.polylines, pointSites: Layers.pointSites } : {};
+            const reach = (typeof CONFIG !== 'undefined' && CONFIG) ? CONFIG.SPRAY_BUFFER_FEET : null;
+            // The Hub guesses nothing. The sprays and what they touched are worked out, for
+            // the strips; the only truck records are the ones a tech said Yes to in the
+            // review after his upload (section 6). With no answers there are no records
+            // and the Hub's rows are exactly what was stored.
+            const result = this.applyAnswers(App.allSprayLogs || [], App.allViewerLogs, map, reach, App.allSprayAnswers);
+            App.allViewerLogs = result.viewerLogs;
+            App._truckTapFlags = result.flags;
+            // What each swath covered, for the map's "touched" strips. Its own try: a problem
+            // here must not take the treatment records down with it.
+            try { this.lastCoverage = this.coverageAll(result.results, map); }
+            catch (err) { console.error('Swath coverage failed; the map carries on without the strips:', err); this.lastCoverage = []; }
+            // The sprays still waiting for the tech's answer, for the count at the top of the Hub. Its own try, for the same reason.
+            try { this.lastWaiting = this.waitingSprays(App.allSprayLogs || [], App.allSprayAnswers, map, reach); }
+            catch (err) { console.error('Counting the waiting sprays failed; the Hub carries on without the count:', err); this.lastWaiting = null; }
+            if (typeof Utils !== 'undefined' && Utils && Utils.log) {
+                Utils.log(`Truck sprays: ${result.results.length} read, ${this.lastCoverage.length} touched a source, ${result.records.length} sources marked treated by a tech's Yes; ${result.folded} app taps counted with their spray`);
+            }
+            return result;
+        } catch (err) {
+            console.error('Truck spray records failed; the Hub carries on without them:', err);
+            this.unfoldTaps(before);
+            App.allViewerLogs = before;
+            App._truckTapFlags = [];
+            this.lastCoverage = [];
+            this.lastWaiting = null;
+            return null;
+        }
+    },
+
+    // ------------------------------------------------------------------
+    // 6. THE REVIEW'S ANSWERS -> TREATMENT RECORDS   (written Nov 19 2026)
+    // ------------------------------------------------------------------
+    //
+    // After an upload the tech is shown each spray and the sources it touched,
+    // and answers Yes or No for each (js/sprayReview.js). The answers are stored
+    // in the table spray_review_answers. Here a YES becomes a treatment record:
+    //   - one record per source he said Yes to, on that source, dated to the spray
+    //   - the whole source turns green and ages like any other treatment
+    //   - a spray with one Yes shows all its gallons on that source; with more
+    //     than one Yes the gallons are shared equally between them
+    //   - a NO makes nothing: the source keeps its "touched" strip and that is all
+    // The record is the same kind of row the Hub makes for a DOT run, so the rest of the Hub (green
+    // fields, popups, reports, "hardware beats an app tap") needs no changes. Like
+    // those, it carries NO dose: the nozzle total is counted from the unit's own rows.
+    //
+    // AN ANSWER IS ENOUGH BY ITSELF. It carries the spray's start and end, its gallons,
+    // which valves were open, and a point on it; the upload function checked all of that
+    // against the unit's own rows when it saved the answer. So the Hub does NOT need the
+    // spray's position rows loaded to mark the source treated: a source stays green for
+    // its whole cycle whether or not the Hub is showing that day's truck paths.
+    // A Yes for a source that is no longer on the map makes nothing.
+    // TWIN: buildAnswerRecords in js/dotBand.js makes the same kind of record for a Yes in the DOT's
+    // review. The two must carry the same fields (BUILD_RULES.md, "Code that exists twice").
+    REVIEW_ANSWERS_ON: true,
+
+    // TWIN (BUILD_RULES.md, "Code that exists twice"): the database works out "the last time a source was
+    // treated" by this same rule, for the field page: field_status in sql/2026-12-07_field_page.sql.
+    // Change which Yes counts here, change it there. tests/db/test_field_page.py holds the two together.
+    buildAnswerRecords: function(answers, map) {
+        const records = [];
+        map = map || {};
+        // The Yeses, grouped by the spray they are for: one unit (or truck), one start time.
+        const yesBySpray = new Map();
+        for (const a of (answers || [])) {
+            if (!a || a.treated !== true || a.source_id == null) continue;
+            const start = Date.parse(a.spray_start);
+            if (!isFinite(start)) continue;
+            const key = String(a.serial != null ? a.serial : a.truck_id).toLowerCase() + '|' + start;
+            if (!yesBySpray.has(key)) yesBySpray.set(key, new Map());
+            yesBySpray.get(key).set(String(a.source_id).toLowerCase(), a);      // the same source answered twice counts once
+        }
+        const find = (list, id) => (list || []).find((x) => x && String(x.id).toLowerCase() === id) || null;
+
+        for (const yes of yesBySpray.values()) {
+            for (const [id, a] of yes) {
+                const type = (a.source_type === 'polyline' || a.source_type === 'ps') ? a.source_type : 'polygon';
+                const known = find(type === 'polygon' ? map.fields : type === 'polyline' ? map.polylines : map.pointSites, id);
+                if (!known) continue;                 // the source is not on the Hub's map any more (deleted since): nothing to turn green
+                // Where to hang the record: the point the answer was saved with, or failing that the source itself.
+                let lat = Number(a.lat), lon = Number(a.lon);
+                if (!isFinite(lat) || !isFinite(lon) || (lat === 0 && lon === 0)) {
+                    const p = Array.isArray(known.points) && known.points[0] ? known.points[0] : [Number(known.lat), Number(known.lon)];
+                    lat = Number(p[0]); lon = Number(p[1]);
+                }
+                const valves = String(a.valves || '1');
+                const chemical = this._chemicalFor([...(valves.includes('1') ? [1] : []), ...(valves.includes('2') ? [2] : [])], a.serial, a.spray_start);
+                const whole = Number(a.gallons) || 0, share = whole / yes.size;
+                const ended = a.spray_end || a.spray_start;
+                const gallonsText = yes.size === 1
+                    ? `${whole.toFixed(2)} gal`
+                    : `${share.toFixed(2)} gal, an equal share of a ${whole.toFixed(2)} gal spray the tech said went on ${yes.size} sources`;
+                const notes = [`[truck spray: ${gallonsText}${a.estimate === true ? ' (estimate, power was lost)' : ''}]`, '[marked treated by the tech in the review after upload]'];
+                records.push({
+                    _originalId: `truck-review-${a.serial != null ? a.serial : a.truck_id}-${a.spray_start}-${known.id}`,
+                    _syntheticTruck: true,             // the Hub made this record from a tech's Yes; rebuilt on every refresh
+                    _reviewAnswer: true,               // this record exists because a person said Yes
+                    _reviewSharedBy: yes.size,
+                    _sprayStart: a.spray_start,
+                    _sprayGallons: share,
+                    _sprayEstimate: a.estimate === true,
+                    _bandSure: true,                   // a person answered: nothing left to be unsure about
+                    _bandReasons: [],
+                    _foldedTaps: [],
+                    _baseNotes: notes.join(' '),
+                    timestamp_iso: ended,
+                    header: '',
+                    subheader: '',
+                    action: `FIELD_TREAT family=FIELD chem=${chemical} status=TREATED lat=${lat} lon=${lon}`,
+                    gallons: 0,
+                    ounces: 0,
+                    psi: 0,
+                    mix: chemical,
+                    dose_value: null,
+                    dose_unit: null,
+                    products_json: null,
+                    relays: '',
+                    lat: lat,
+                    lon: lon,
+                    truck_id: a.truck_id != null ? a.truck_id : null,
+                    device_id: null,
+                    feature_id: known.id,
+                    feature_type: type,
+                    _featureName: known.name || known.id,
+                    application_method: 'truck',
+                    battery_pct: null,
+                    notes: notes.join(' '),
+                    weather_json: null
+                });
+            }
+        }
+        records.sort((p, q) => (Date.parse(p.timestamp_iso) - Date.parse(q.timestamp_iso)) || String(p.feature_id).localeCompare(String(q.feature_id)));
+        return records;
+    },
+
+    // ------------------------------------------------------------------
+    // 7. WHAT A SWATH COVERED ("TOUCHED")
+    // ------------------------------------------------------------------
+    //
+    // The truck's hardware knows where the swath was. It does not know which
+    // source the tech was aiming at. So the Hub shows exactly what it knows: the
+    // PART of each source that lay under the swath. A pond sprayed along one bank
+    // gets a strip along that bank, not a whole green pond.
+    //
+    // This is "touched", not "treated". A source becomes treated when a person
+    // says so (the review after upload, an app tap, a DOT).
+    //
+    // coverage() cuts one band to the shape of each source it touched:
+    //   polygon  -> rings : the parts of the polygon under the band, each [[lat, lon], ...]
+    //   polyline -> lines : the stretches of the line under the band, each [[lat, lon], [lat, lon]]
+    //   ps       -> point : [lat, lon] (a point is under the band or it is not)
+    // Returns [{ id, type, name, rings, lines, point, coveredSqFt, coveredFeet }], one per source.
+    lastCoverage: [],
+
+    coverage: function(band, touched, map) {
+        const out = [];
+        if (!band || !band.pieces || band.pieces.length === 0) return out;
+        map = map || {};
+        const origin = band.origin;
+        const find = (list, id) => (list || []).find((f) => f && f.id === id);
+        const toFeet = (pt) => this._toFeet(Number(pt[0]), Number(pt[1]), origin);
+        const back = (p) => this._toLatLon(p, origin);
+
+        for (const t of (touched || [])) {
+            const part = { id: t.id, type: t.type, name: t.name, rings: [], lines: [], point: null, coveredSqFt: 0, coveredFeet: 0 };
+            if (t.type === 'polygon') {
+                const f = find(map.fields, t.id);
+                if (!f || !Array.isArray(f.points) || f.points.length < 3) continue;
+                let shape = f.points.map(toFeet);
+                if (this._signedArea(shape) < 0) shape = shape.slice().reverse();
+                for (const piece of band.pieces) {
+                    const cut = this._clipToPiece(shape, piece.feet);
+                    const area = cut.length >= 3 ? this._signedArea(cut) : 0;
+                    if (Math.abs(area) < 0.01) continue;                    // under a hundredth of a square foot: nothing to draw
+                    part.rings.push((area < 0 ? cut.slice().reverse() : cut).map(back));
+                }
+                // Pieces overlap at corners, so their areas cannot simply be added up. The figure
+                // given is the largest any honest reading allows: the sum, capped at the polygon's own area.
+                part.coveredSqFt = Math.min(Math.abs(this._signedArea(shape)), part.rings.reduce((sum, ring) => sum + Math.abs(this._signedArea(ring.map(toFeet))), 0));
+                if (part.rings.length === 0) continue;
+            } else if (t.type === 'polyline') {
+                const f = find(map.polylines, t.id);
+                if (!f || !Array.isArray(f.points) || f.points.length < 2) continue;
+                const line = f.points.map(toFeet);
+                for (let i = 0; i + 1 < line.length; i++) {
+                    // Each stretch of the line is cut by every piece; overlapping answers are merged
+                    // so a stretch under two pieces is drawn, and measured, once.
+                    const spans = [];
+                    for (const piece of band.pieces) {
+                        const span = this._clipSegmentToPiece(line[i], line[i + 1], piece.feet);
+                        if (span) spans.push(span);
+                    }
+                    spans.sort((a, b) => a[0] - b[0]);
+                    const merged = [];
+                    for (const span of spans) {
+                        const last = merged[merged.length - 1];
+                        if (last && span[0] <= last[1] + 1e-9) last[1] = Math.max(last[1], span[1]); else merged.push(span.slice());
+                    }
+                    const dx = line[i + 1][0] - line[i][0], dy = line[i + 1][1] - line[i][1], length = Math.hypot(dx, dy);
+                    for (const [t0, t1] of merged) {
+                        if ((t1 - t0) * length < 0.05) continue;            // under an inch: nothing to draw
+                        part.lines.push([back([line[i][0] + t0 * dx, line[i][1] + t0 * dy]), back([line[i][0] + t1 * dx, line[i][1] + t1 * dy])]);
+                        part.coveredFeet += (t1 - t0) * length;
+                    }
+                }
+                if (part.lines.length === 0) continue;
+            } else if (t.type === 'ps') {
+                const f = find(map.pointSites, t.id);
+                if (!f || !isFinite(Number(f.lat)) || !isFinite(Number(f.lon))) continue;
+                part.point = [Number(f.lat), Number(f.lon)];
+            } else {
+                continue;
+            }
+            out.push(part);
+        }
+        return out;
+    },
+
+    // Coverage for every spray. `results` is what attributeAll() returns.
+    // Returns [{ spray, band, parts }] for the sprays that covered something, oldest first.
+    coverageAll: function(results, map) {
+        const out = [];
+        for (const r of (results || [])) {
+            if (!r || !r.band || !r.touched || r.touched.length === 0) continue;
+            if (!this.isRealSpray(r.spray)) continue;                       // nothing came out: nothing was touched
+            const parts = this.coverage(r.band, r.touched, map);
+            if (parts.length > 0) out.push({ spray: r.spray, band: r.band, parts });
+        }
+        out.sort((a, b) => String(a.spray.endTime || a.spray.startTime).localeCompare(String(b.spray.endTime || b.spray.startTime)));
+        return out;
+    },
+
+    _signedArea: function(shape) {
+        let area = 0;
+        for (let i = 0; i < shape.length; i++) { const p = shape[i], q = shape[(i + 1) % shape.length]; area += p[0] * q[1] - q[0] * p[1]; }
+        return area / 2;
+    },
+    // The part of `shape` inside `piece`. `piece` is one band piece: convex and wound
+    // anticlockwise (_piece() guarantees it). `shape` may be any simple polygon.
+    // (Sutherland-Hodgman. Where the true answer is two separate parts they come back
+    // as one shape joined by a hairline along the piece's edge, which draws correctly.)
+    _clipToPiece: function(shape, piece) {
+        let out = shape;
+        for (let i = 0; i < piece.length && out.length > 0; i++) {
+            const a = piece[i], b = piece[(i + 1) % piece.length];
+            const side = (p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);      // > 0: on the inside of this edge
+            const input = out; out = [];
+            for (let j = 0; j < input.length; j++) {
+                const cur = input[j], prev = input[(j + input.length - 1) % input.length];
+                const sc = side(cur), sp = side(prev);
+                if (sc >= 0) {
+                    if (sp < 0) out.push(this._crossing(prev, cur, sp, sc));
+                    out.push(cur);
+                } else if (sp >= 0) {
+                    out.push(this._crossing(prev, cur, sp, sc));
+                }
+            }
+        }
+        return out;
+    },
+    _crossing: function(p, q, sp, sq) {
+        const t = sp / (sp - sq);
+        return [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+    },
+    // The stretch of the segment p -> q inside `piece`, as [t0, t1] (0 = p, 1 = q), or null.
+    _clipSegmentToPiece: function(p, q, piece) {
+        let t0 = 0, t1 = 1;
+        const dx = q[0] - p[0], dy = q[1] - p[1];
+        for (let i = 0; i < piece.length; i++) {
+            const a = piece[i], b = piece[(i + 1) % piece.length];
+            const ex = b[0] - a[0], ey = b[1] - a[1];
+            const start = ex * (p[1] - a[1]) - ey * (p[0] - a[0]);        // > 0: p is inside this edge
+            const change = ex * dy - ey * dx;
+            if (Math.abs(change) < 1e-12) { if (start < 0) return null; continue; }
+            const t = -start / change;
+            if (change > 0) { if (t > t0) t0 = t; } else { if (t < t1) t1 = t; }
+            if (t0 > t1) return null;
+        }
+        return [t0, t1];
+    },
+
+    // ------------------------------------------------------------------
+    // GEOMETRY (flat feet)
+    // ------------------------------------------------------------------
+
+    _toFeet: function(lat, lon, origin) {
+        return [(lon - origin.lon) * this.feetPerDegreeLon(origin.lat), (lat - origin.lat) * this.FEET_PER_DEGREE_LAT];
+    },
+    _toLatLon: function(p, origin) {
+        return [origin.lat + p[1] / this.FEET_PER_DEGREE_LAT, origin.lon + p[0] / this.feetPerDegreeLon(origin.lat)];
+    },
+    _piece: function(feet, origin, sprayType) {
+        // Every piece is wound the same way round (anticlockwise), so the map can draw
+        // overlapping pieces as one even patch of colour.
+        let area = 0;
+        for (let i = 0; i < feet.length; i++) { const p = feet[i], q = feet[(i + 1) % feet.length]; area += p[0] * q[1] - q[0] * p[1]; }
+        if (area < 0) feet = feet.slice().reverse();
+        return { feet, latlon: feet.map((p) => this._toLatLon(p, origin)), sprayType: sprayType || 'BTI' };
+    },
+    // The Hub's names for what is coming out: valve 1 alone, valve 2 alone, or both.
+    _sprayType: function(valve1, valve2) {
+        if (valve1 && valve2) return 'BTI_OIL';
+        if (valve1) return 'BTI';
+        if (valve2) return 'OIL';
+        return null;
+    },
+    // Turn from angle a to angle b (radians in), in degrees, between -180 and +180. + is to the left.
+    _signedAngle: function(a, b) {
+        let d = (b - a) * 180 / Math.PI;
+        while (d > 180) d -= 360;
+        while (d < -180) d += 360;
+        return d;
+    },
+    _angleBetween: function(a, b) { return Math.abs(this._signedAngle(a, b)); },
+
+    // Is point p inside (or on the edge of) a closed shape?
+    _pointInShape: function(p, shape) {
+        let inside = false;
+        for (let i = 0, j = shape.length - 1; i < shape.length; j = i++) {
+            const a = shape[i], b = shape[j];
+            if (this._onSegment(p, a, b)) return true;
+            if (((a[1] > p[1]) !== (b[1] > p[1])) && (p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0])) inside = !inside;
+        }
+        return inside;
+    },
+    _cross: function(o, a, b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); },
+    _onSegment: function(p, a, b) {
+        if (Math.abs(this._cross(a, b, p)) > 1e-7) return false;
+        return p[0] >= Math.min(a[0], b[0]) - 1e-7 && p[0] <= Math.max(a[0], b[0]) + 1e-7 &&
+               p[1] >= Math.min(a[1], b[1]) - 1e-7 && p[1] <= Math.max(a[1], b[1]) + 1e-7;
+    },
+    // Do segments a-b and c-d cross or touch?
+    _segmentsTouch: function(a, b, c, d) {
+        const d1 = this._cross(c, d, a), d2 = this._cross(c, d, b), d3 = this._cross(a, b, c), d4 = this._cross(a, b, d);
+        if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+        return this._onSegment(a, c, d) || this._onSegment(b, c, d) || this._onSegment(c, a, b) || this._onSegment(d, a, b);
+    },
+    // Does a band piece (a closed shape) touch another shape?
+    //   otherClosed true  : the other shape is a closed polygon (a field)
+    //   otherClosed false : the other shape is an open line (a ditch)
+    _shapesTouch: function(piece, other, otherClosed) {
+        const n = piece.length, m = other.length;
+        const lastOther = otherClosed ? m : m - 1;
+        for (let i = 0; i < n; i++) {
+            const a = piece[i], b = piece[(i + 1) % n];
+            for (let k = 0; k < lastOther; k++) {
+                if (this._segmentsTouch(a, b, other[k], other[(k + 1) % m])) return true;
+            }
+        }
+        // No edges cross: one may still be wholly inside the other.
+        if (this._pointInShape(other[0], piece)) return true;
+        if (otherClosed && this._pointInShape(piece[0], other)) return true;
+        return false;
+    }
+};

@@ -1,0 +1,36 @@
+// ============================================================
+// MADxSync - the bridge to the Hub's rule file
+// ============================================================
+// THE RULES ARE NOT HERE. What a spray touched is worked out by the Hub's own file,
+// truckBand.js, which the app carries as an exact copy (Rules/truckBand.js.txt, with
+// Rules/unitLines.js.txt, which it reads product names from). This file only carries
+// the question in and the answer out, as text, because text is what crosses between
+// the app's own code and these files.
+//
+// One rulebook: if the app ever disagrees with the Hub about what a spray touched,
+// the copy is out of date. Nothing in this file should ever decide anything.
+//
+// This file runs with no page, no window and no network: only the language itself.
+
+var MADxRules = {
+    // The unit's rows in, each spray and what it touched out.
+    //   rowsText: the unit's rows, as the upload page reads them (a JSON list)
+    //   mapText:  the sources on the iPad: { fields, polylines, pointSites } (JSON)
+    //   reachFeet: the reach to use for a row that logged none
+    // Returns JSON: [{ start, end, serial, gallons, side, reachFeet, real, parts: [{ id, type, name, coveredSqFt, coveredFeet }] }]
+    //   parts is empty when the spray touched no source: there is nothing to ask.
+    touched: function(rowsText, mapText, reachFeet) {
+        var rows = JSON.parse(rowsText), map = JSON.parse(mapText);
+        var sprays = TruckBand.buildSprays(rows), out = [];
+        for (var i = 0; i < sprays.length; i++) {
+            var spray = sprays[i], asked = TruckBand.askAbout(spray, map, reachFeet), parts = [];
+            for (var j = 0; j < asked.parts.length; j++) {
+                var p = asked.parts[j];
+                parts.push({ id: p.id, type: p.type, name: p.name, coveredSqFt: p.coveredSqFt, coveredFeet: p.coveredFeet });
+            }
+            out.push({ start: spray.startTime, end: spray.endTime, serial: spray.serial, gallons: spray.gallons,
+                       side: spray.side, reachFeet: spray.reachFeet, real: TruckBand.isRealSpray(spray), parts: parts });
+        }
+        return JSON.stringify(out);
+    }
+};

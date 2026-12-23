@@ -1,0 +1,114 @@
+// ============================================================================
+// MADx Hub - what product is on each line of a truck unit
+// ============================================================================
+//
+// A truck unit (HEN, FLO) records what came out, in numbers:
+//   * a SPRAY row: gallons through the nozzle, and ounces of chemical line 1
+//   * the valve-1 OFF row: ounces of chemical line 2 and 3 (oz2=, oz3=) when in use
+//   * the valve-2 (oil pump) OFF row: how long the pump ran (dur_ms=). No amount:
+//     the oil pump has no meter.
+// The unit does NOT know product names, on purpose. The office names each line
+// of each unit on the Units screen (table unit_lines). A naming starts on a day;
+// a spray counts under the product its line had on the day of the spray.
+//
+// This file turns those rows into "this much of this product", for the totals
+// box and the report. It decides nothing about sources or treatments.
+//
+// Nothing here touches the map or the network. App hands it the namings
+// (UnitLines.set) each time the Hub loads or refreshes its data.
+//
+// Depends on: nothing.
+
+const UnitLines = {
+
+    LABELS: { chem1: 'Chem 1', chem2: 'Chem 2', chem3: 'Chem 3', oil: 'Oil pump' },
+    OIL_UNIT: 'min pump on',      // how oil is counted: time with the pump on
+
+    _by: {},        // SERIAL -> line -> its namings, oldest first: [{ product, starts_on }]
+    _unitName: {},  // SERIAL -> the unit's name, for a line nobody has named yet
+
+    // rows: the unit_lines rows for this district. units: [{ serial, name }].
+    set: function(rows, units) {
+        const by = {};
+        (rows || []).forEach((r) => {
+            if (!r || !r.serial || !r.line || !r.starts_on) return;
+            const s = String(r.serial).toUpperCase();
+            ((by[s] = by[s] || {})[r.line] = by[s][r.line] || []).push({ product: r.product || '', starts_on: String(r.starts_on).slice(0, 10) });
+        });
+        Object.values(by).forEach((lines) => Object.values(lines).forEach((list) => list.sort((a, b) => a.starts_on.localeCompare(b.starts_on))));
+        this._by = by;
+        const names = {};
+        (units || []).forEach((u) => { if (u && u.serial) names[String(u.serial).toUpperCase()] = u.name || ''; });
+        this._unitName = names;
+    },
+
+    // The name the office gave a unit (Units screen), or '' if it has none. Any unit: a truck's or a DOT.
+    unitName: function(serial) { return this._unitName[String(serial == null ? '' : serial).toUpperCase()] || ''; },
+
+    // The calendar day of a moment, on this computer's clock: 'YYYY-MM-DD'.
+    _day: function(when) {
+        const d = new Date(when);
+        if (isNaN(d)) return '';
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    },
+
+    // The product the office named for this line of this unit on the day of `when`.
+    // '' when the line was not named for that day.
+    productOn: function(serial, line, when) {
+        const list = ((this._by[String(serial || '').toUpperCase()] || {})[line]) || [];
+        const day = this._day(when);
+        let found = '';
+        for (const n of list) { if (day && n.starts_on <= day) found = n.product; }
+        return found;
+    },
+
+    // The name to count a line under. A line nobody has named still gets a name of
+    // its own ("HEN alpha, Chem 1 (not named)"), so its amount never vanishes.
+    nameFor: function(serial, line, when) {
+        const product = this.productOn(serial, line, when);
+        if (product) return product;
+        const unit = this._unitName[String(serial || '').toUpperCase()] || (serial ? 'Unit ' + serial : 'Truck unit');
+        return `${unit}, ${this.LABELS[line] || line} (not named)`;
+    },
+
+    // What ONE upload-page row adds to the totals. [] for every other row.
+    // Each entry: { chemical, display, dose_value, dose_unit, sprayed_gal, estimate }
+    //   chemical    the product name (or the "not named" name)
+    //   dose_value  ounces of product; or gallons when the unit had no mix rate; or minutes for oil
+    //   sprayed_gal gallons through the nozzle that carried it (chemical line 1 only)
+    rowProducts: function(log) {
+        if (!log || log._sourceTable !== 'unit_rows') return [];
+        const action = String(log.action || '');
+        const serial = log.serial, when = log.timestamp_iso;
+        const out = [];
+        const add = (line, value, unit, sprayed) => {
+            if (!(value > 0)) return;
+            const name = this.nameFor(serial, line, when);
+            out.push({ chemical: name, display: name, dose_value: value, dose_unit: unit, sprayed_gal: sprayed > 0 ? sprayed : 0, estimate: log.estimate === true });
+        };
+        const num = (text, word) => { const m = String(text || '').match(new RegExp('\\b' + word + '=([0-9.]+)')); return m ? Number(m[1]) : 0; };
+
+        if (action === 'SPRAY') {
+            const gallons = Number(log.gallons) || 0, ounces = Number(log.ounces) || 0;
+            if (ounces > 0) add('chem1', ounces, 'oz', gallons);
+            else add('chem1', gallons, 'gal', gallons);        // no mix rate on the unit (a pre-mixed tank): the gallons are what is known
+            // A spray cut off by power loss has no OFF row; its last 5-second row carries lines 2 and 3.
+            if (log.estimate === true) { add('chem2', num(log.raw_line, 'oz2'), 'oz', 0); add('chem3', num(log.raw_line, 'oz3'), 'oz', 0); }
+        } else if (/^RELAY_TOGGLE\b/.test(action) && /\bstate=OFF\b/.test(action)) {
+            if (/\brelay=1\b/.test(action)) { add('chem2', num(action, 'oz2'), 'oz', 0); add('chem3', num(action, 'oz3'), 'oz', 0); }
+            else if (/\brelay=2\b/.test(action)) add('oil', num(action, 'dur_ms') / 60000, this.OIL_UNIT, 0);
+        }
+        return out;
+    },
+
+    // The words for a spray's popup or record: what was on the valves that were open.
+    // valves: [1], [2] or [1, 2].
+    sprayLabel: function(serial, valves, when) {
+        const v = valves || [];
+        const short = (line) => this.productOn(serial, line, when) || `${this.LABELS[line]} (not named)`;
+        const parts = [];
+        if (v.includes(1) || !v.includes(2)) parts.push(short('chem1'));
+        if (v.includes(2)) parts.push(short('oil'));
+        return parts.join(' + ');
+    }
+};

@@ -14,6 +14,9 @@
 //
 //  UPDATED: 2026-02-11 — Banner logic for FLO WiFi + LTE coexistence.
 //
+//  UPDATED: 2026-12-22 — The rule check: started with -ruleCheck, the app shows
+//  one screen that runs the Hub's own rule file (Rules/). Nothing else changed.
+//
 
 import SwiftUI
 import UIKit
@@ -41,12 +44,18 @@ struct MADxSyncApp: App {
     
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environmentObject(authService)
-                .environmentObject(truckService)
-                .environmentObject(equipmentService)
-                .environmentObject(positionService)
-                .environmentObject(networkMonitor)
+            if ProcessInfo.processInfo.arguments.contains("-ruleCheck") {
+                // The rule check (Rules/RuleProofView.swift). Only when the app is started from Xcode
+                // with the scheme "MADxSync Rule Check". A tech never sees it.
+                RuleProofView()
+            } else {
+                RootView()
+                    .environmentObject(authService)
+                    .environmentObject(truckService)
+                    .environmentObject(equipmentService)
+                    .environmentObject(positionService)
+                    .environmentObject(networkMonitor)
+            }
         }
         .onChange(of: scenePhase) { oldPhase, newPhase in
             handleScenePhaseChange(from: oldPhase, to: newPhase)
