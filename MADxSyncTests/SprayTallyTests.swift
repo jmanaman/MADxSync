@@ -242,10 +242,10 @@ final class SprayTallyTests: XCTestCase {
         let unit = UnitIdentity(serial: "A0B1C2D3E4F5", name: "HEN made up", version: "")
         XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 0, toGo: 0), "HEN made up \u{00B7} counting as you work. Tap a line to answer.")
         XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 4, toGo: 0), "HEN made up \u{00B7} counting as you work. Take the log to send your answers.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 0, toGo: 33), "HEN made up \u{00B7} counting as you work. Your answers go to the Hub by themselves, within 5 minutes.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 0, toGo: 33), "HEN made up \u{00B7} counting as you work. Your answers go to the Hub by themselves, in a moment.")
         XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 0, toGo: 0), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was.")
         XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 4, toGo: 0), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Your answers go after its next log.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 0, toGo: 2), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Your answers go to the Hub by themselves, within 5 minutes.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 0, toGo: 2), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Your answers go to the Hub by themselves, in a moment.")
         XCTAssertEqual(UnitStrip.watchWords(nil, inReach: false, needLog: 0, toGo: 0), "")
     }
 

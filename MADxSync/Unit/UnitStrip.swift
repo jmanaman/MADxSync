@@ -186,7 +186,7 @@ struct UnitStrip: View {
     /// holds those sprays).
     static func watchWords(_ unit: UnitIdentity?, inReach: Bool, needLog: Int, toGo: Int) -> String {
         guard let unit = unit else { return "" }
-        let going = toGo > 0 ? " Your answers go to the Hub by themselves, within 5 minutes." : ""
+        let going = toGo > 0 ? " Your answers go to the Hub by themselves, in a moment." : ""
         if inReach { return unit.name + " \u{00B7} counting as you work. " + (needLog > 0 ? "Take the log to send your answers." : toGo > 0 ? going.trimmingCharacters(in: .whitespaces) : "Tap a line to answer.") }
         return unit.name + " \u{00B7} not in reach now. This is the count up to when it last was." + (needLog > 0 ? " Your answers go after its next log." : going)
     }

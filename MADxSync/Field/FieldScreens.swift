@@ -216,11 +216,12 @@ struct FieldMapScreen: View {
         .onChange(of: units.watchedRows) { _, _ in count() }
         // The Hub took a log: ask it at once what it makes of his answers (Field/HubReview.swift).
         .onChange(of: units.delivered) { _, _ in Task { await store.logDelivered() } }
-        // And every half minute while the map is up, in case there is something to send or a try failed.
+        // And every ten seconds while the map is up, in case there is something to send or a try failed.
+        // (Nothing is asked of the Hub unless there is a reason: HubRound.due.)
         .task {
             while !Task.isCancelled {
                 await store.roundIfDue()
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
         }
     }

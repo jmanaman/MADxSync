@@ -126,6 +126,8 @@ final class FieldStore: ObservableObject {
     private let review = HubReview()
     private var rounding = false
     private var roundTried: Date?
+    private var roundTimes: [Date] = []          // when the Hub was asked for the upload in hand (HubRound.due)
+    private var roundUpload = ""
     private var roundHold: Date?
     private var hubSaidAt: Date?
 
@@ -385,16 +387,19 @@ final class FieldStore: ObservableObject {
 
     // MARK: - The Hub takes what he said (App 7, HubReview.swift)
 
-    /// Asked every half minute while the map is on the screen, and straight after a log is delivered. Does
+    /// Asked every ten seconds while the map is on the screen, and straight after a log is delivered. Does
     /// nothing unless there is a reason to ask the Hub (HubRound.due). It needs no one: the tech never sees it
     /// but for the count changing and one line of words.
     func roundIfDue(now: Date = Date()) async {
         if let at = hubSaidAt, now.timeIntervalSince(at) >= 120 { hubSaid = ""; hubSaidAt = nil }
         guard !rounding, picture != nil, let serial = counted?.serial else { return }
         let view = views.load(serial)
-        guard HubRound.due(pass: passes.load(serial), view: view, answers: ready(answerBook.load(serial), (view?.clean ?? []) + (view?.mixed ?? [])), lastTry: roundTried, holdUntil: roundHold, now: now),
-              let pass = passes.load(serial) else { return }
-        rounding = true; roundTried = now
+        guard let pass = passes.load(serial) else { return }
+        if pass.upload != roundUpload { roundUpload = pass.upload; roundTimes = [] }       // a new log: a new upload, with a brake of its own
+        roundTimes = roundTimes.filter { now.timeIntervalSince($0) < 3600 }
+        guard HubRound.due(pass: pass, view: view, answers: ready(answerBook.load(serial), (view?.clean ?? []) + (view?.mixed ?? [])), recent: roundTimes,
+                           lastTry: roundTried, holdUntil: roundHold, now: now) else { return }
+        rounding = true; roundTried = now; roundTimes.append(now)
         defer { rounding = false }
         await hubRound(serial: serial, pass: pass)
         // (The unit being counted is still that one: show what the round came to. If he has moved to another

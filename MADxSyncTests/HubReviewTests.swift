@@ -419,12 +419,32 @@ final class HubReviewTests: XCTestCase {
         XCTAssertFalse(HubRound.due(pass: pass(), view: made, answers: [said("2026-12-23T18:40:00Z", [("F", "polygon", true)])], lastTry: nil, holdUntil: nil, now: now))
     }
 
-    func testAnswersForSpraysTheHubHoldsGoWithoutANewLogButNotMoreThanOnceInFiveMinutes() throws {
+    func testAnswersForSpraysTheHubHoldsGoAMomentAfterHisLastOne() throws {
+        let made = try view(to: "2026-12-23T18:06:08Z")
+        func answered(_ secondsAgo: TimeInterval) -> [SprayAnswer] {
+            [SprayAnswer(start: "2026-12-23T18:06:00+00:00", end: "", gallons: 0, said: [SaidSource(id: "F", type: "polygon", name: "", treated: true)], at: now.timeIntervalSince1970 - secondsAgo)]
+        }
+        // Not while he may still be answering: 20 seconds after his last answer, so a run of answers goes together.
+        XCTAssertFalse(HubRound.due(pass: pass(), view: made, answers: answered(19), lastTry: nil, holdUntil: nil, now: now))
+        XCTAssertTrue(HubRound.due(pass: pass(), view: made, answers: answered(20), lastTry: nil, holdUntil: nil, now: now))
+        // And not on the heels of the last try.
+        XCTAssertFalse(HubRound.due(pass: pass(), view: made, answers: answered(60), lastTry: now.addingTimeInterval(-19), holdUntil: nil, now: now))
+        XCTAssertTrue(HubRound.due(pass: pass(), view: made, answers: answered(60), lastTry: now.addingTimeInterval(-20), holdUntil: nil, now: now))
+    }
+
+    func testAfterSixRoundsInAnHourTheyAreTenMinutesApart() throws {
+        // The Hub's brake is 300 an hour for one upload and a round costs about 22: six quick ones and then one every
+        // ten minutes is at most twelve in any hour.
         let made = try view(to: "2026-12-23T18:06:08Z")
         let answer = [said("2026-12-23T18:06:00+00:00", [("F", "polygon", true)])]
-        XCTAssertTrue(HubRound.due(pass: pass(), view: made, answers: answer, lastTry: nil, holdUntil: nil, now: now))
-        XCTAssertFalse(HubRound.due(pass: pass(), view: made, answers: answer, lastTry: now.addingTimeInterval(-299), holdUntil: nil, now: now))
-        XCTAssertTrue(HubRound.due(pass: pass(), view: made, answers: answer, lastTry: now.addingTimeInterval(-300), holdUntil: nil, now: now))
+        func ago(_ minutes: [Double]) -> [Date] { minutes.map { now.addingTimeInterval(-$0 * 60) } }
+        XCTAssertTrue(HubRound.due(pass: pass(), view: made, answers: answer, recent: ago([1, 2, 3, 4, 5]), lastTry: now.addingTimeInterval(-60), holdUntil: nil, now: now), "the sixth still goes quickly")
+        XCTAssertFalse(HubRound.due(pass: pass(), view: made, answers: answer, recent: ago([1, 2, 3, 4, 5, 6]), lastTry: now.addingTimeInterval(-60), holdUntil: nil, now: now))
+        XCTAssertFalse(HubRound.due(pass: pass(), view: made, answers: answer, recent: ago([9.9, 12, 13, 14, 15, 16]), lastTry: now.addingTimeInterval(-9.9 * 60), holdUntil: nil, now: now))
+        XCTAssertTrue(HubRound.due(pass: pass(), view: made, answers: answer, recent: ago([10, 12, 13, 14, 15, 16]), lastTry: now.addingTimeInterval(-600), holdUntil: nil, now: now))
+        // Rounds from more than an hour ago are not counted.
+        XCTAssertTrue(HubRound.due(pass: pass(), view: made, answers: answer, recent: ago([1, 61, 62, 63, 64, 65]), lastTry: now.addingTimeInterval(-60), holdUntil: nil, now: now))
+        XCTAssertEqual(HubRound.quickRounds * 22 + Int(3600 / HubRound.between) * 22, 264, "a whole hour stays under the Hub's 300")
     }
 
     func testTheHubsBrakeIsObeyed() throws {

@@ -31,8 +31,14 @@
 //  the doors the upload page uses, with the pass the upload page would be handed.
 //  It has no door of its own into the Hub.
 //
-//  Nothing here needs the tech. It runs after a log is delivered, and now and
-//  then while answers for sprays the Hub holds are waiting on the iPad.
+//  Nothing here needs the tech. It runs after a log is delivered, and a few
+//  seconds after he answers a spray the Hub already holds.
+//
+//  HOW OFTEN (HubRound.due). The Hub has a brake on how much one upload may be
+//  asked in an hour. A round goes about 20 seconds after his last answer, so a
+//  run of answers goes together; after six rounds in an hour they are spaced ten
+//  minutes apart, which keeps a whole hour under the brake. A new log is a new
+//  upload, with a brake of its own, and is always asked about at once.
 //
 //  Added Dec 23 2026 with App 7.
 //
@@ -163,21 +169,29 @@ enum HubRound {
     static let sprayLimit = 150          // the Hub takes 200 sprays and 600 answers in one request
     static let answerLimit = 500
     static let afterNewLog: TimeInterval = 60          // a failed try after a new log waits this long
-    static let between: TimeInterval = 300             // answers for sprays the Hub holds go no more often than this
+    static let settle: TimeInterval = 20               // answers go this long after his last one, so a run of them goes together
+    static let quickRounds = 6                         // this many rounds in an hour go that quickly ...
+    static let between: TimeInterval = 600             // ... and after that they are this far apart (the Hub's brake: 300 an hour, a round costs about 22)
     static let afterTooMany: TimeInterval = 3600
 
     /// Should the app ask the Hub now? `answers`: the ones ready to go (not one still waiting on "What was it at?").
+    /// `recent`: when the app asked for this upload before.
     ///   - a log was delivered since the view was made: yes (a failed try waits a minute)
-    ///   - he has answered sprays the Hub holds, or the Hub handed over only part of a long history with
-    ///     nothing left to ask in that part: yes, but not more than once in five minutes
-    static func due(pass: KeptPass?, view: HubView?, answers: [SprayAnswer], lastTry: Date?, holdUntil: Date?, now: Date) -> Bool {
+    ///   - he has answered sprays the Hub holds: yes, 20 seconds after his last answer; once six rounds have gone
+    ///     in the past hour, ten minutes apart
+    ///   - the Hub handed over only part of a long history, with nothing left to ask in that part: yes, ten minutes apart
+    static func due(pass: KeptPass?, view: HubView?, answers: [SprayAnswer], recent: [Date] = [], lastTry: Date?, holdUntil: Date?, now: Date) -> Bool {
         guard let pass = pass, pass.open(now: now) else { return false }
         if let hold = holdUntil, now < hold { return false }
         let waited = lastTry.map { now.timeIntervalSince($0) } ?? .infinity
         guard let view = view, view.upload == pass.upload else { return waited >= afterNewLog }
-        let toSend = answers.contains { answer in Answers.ms(answer.start).map { $0 <= view.toMs } ?? false }
         let nextPart = view.more && view.clean.isEmpty && view.mixed.isEmpty && (view.none ?? []).isEmpty
-        return (toSend || nextPart) && waited >= between
+        if nextPart && waited >= between { return true }
+        let toSend = within(answers, toMs: view.toMs)
+        guard let last = toSend.map({ $0.at }).max() else { return false }
+        let quiet = now.timeIntervalSince1970 - last >= settle
+        let inHour = recent.filter { now.timeIntervalSince($0) < 3600 }.count
+        return quiet && waited >= (inHour < quickRounds ? settle : between)
     }
 
     /// The answers the Hub's view is to be asked about: every one for a spray that began at or before the
