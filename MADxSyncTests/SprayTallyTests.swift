@@ -219,8 +219,8 @@ final class SprayTallyTests: XCTestCase {
         XCTAssertEqual(UnitStrip.names(["Field 11", "Field 12", "North ditch", "Pump", "Field 9"]), "Field 11, Field 12 and 3 more")
         XCTAssertEqual(UnitStrip.names([]), "")
         let unit = UnitIdentity(serial: "A0B1C2D3E4F5", name: "HEN made up", version: "")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true), "HEN made up \u{00B7} counting as you work. Nothing is answered or sent yet.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Nothing is answered or sent yet.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true), "HEN made up \u{00B7} counting as you work. Tap a line to answer. Nothing is sent yet.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Tap a line to answer. Nothing is sent yet.")
         XCTAssertEqual(UnitStrip.watchWords(nil, inReach: false), "")
     }
 

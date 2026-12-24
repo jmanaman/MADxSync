@@ -19,7 +19,9 @@ import SwiftUI
 struct UnitStrip: View {
     @ObservedObject var units: UnitStore
     let mine: [String]          // the serials of the units he picked for today
-    let tally: SprayTally       // the running count of the watched unit's sprays
+    let tally: SprayTally       // the running count of the watched unit's sprays he has not answered yet
+    let answered: Int           // how many sprays he has answered and not yet sent
+    let open: (AnswerSheet) -> Void      // he tapped a line of the count
 
     private let amber = Color(red: 0xf5 / 255, green: 0x9e / 255, blue: 0x0b / 255)
     private let onAmber = Color(red: 0x41 / 255, green: 0x24 / 255, blue: 0x02 / 255)
@@ -42,19 +44,36 @@ struct UnitStrip: View {
         .accessibilityIdentifier("unit-strip")
     }
 
-    /// The running count: one line for each kind of spray that has any. It only counts. It never asks.
+    /// The running count: one line for each kind of spray that has any. It only counts and waits: tapping a
+    /// line opens its answer screen (Field/AnswerScreens.swift). It never asks by itself.
     @ViewBuilder
     private var tallyLines: some View {
-        if !tally.isEmpty {
+        if !tally.isEmpty || answered > 0 {
             VStack(alignment: .leading, spacing: 6) {
                 if !tally.clean.isEmpty {
-                    tallyLine(tally.clean.count, UnitStrip.cleanWords(tally.clean.count), UnitStrip.names(tally.cleanNames))
+                    Button(action: { open(.clean) }) {
+                        tallyLine(tally.clean.count, UnitStrip.cleanWords(tally.clean.count), UnitStrip.names(tally.cleanNames), tap: true)
+                    }
+                    .accessibilityIdentifier("tally-clean")
                 }
                 if !tally.mixed.isEmpty {
-                    tallyLine(tally.mixed.count, UnitStrip.mixedWords(tally.mixed.count), "")
+                    Button(action: { open(.mixed) }) {
+                        tallyLine(tally.mixed.count, UnitStrip.mixedWords(tally.mixed.count), "", tap: true)
+                    }
+                    .accessibilityIdentifier("tally-mixed")
                 }
                 if tally.noSource > 0 {
-                    tallyLine(tally.noSource, UnitStrip.noSourceWords(tally.noSource), "")
+                    tallyLine(tally.noSource, UnitStrip.noSourceWords(tally.noSource), "answered on the upload page", tap: false)
+                }
+                if answered > 0 {
+                    Button(action: { open(.answered) }) {
+                        HStack {
+                            Text(Answers.answeredWords(answered)).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.on)
+                            Spacer(minLength: 8)
+                            Text("look, or take one back").font(.system(size: 14)).underline().foregroundColor(FieldLook.quiet)
+                        }
+                    }
+                    .accessibilityIdentifier("tally-answered")
                 }
                 Text(UnitStrip.watchWords(units.watched, inReach: units.unit != nil)).font(.system(size: 13)).foregroundColor(FieldLook.quiet)
             }
@@ -62,14 +81,16 @@ struct UnitStrip: View {
         }
     }
 
-    private func tallyLine(_ count: Int, _ words: String, _ detail: String) -> some View {
+    private func tallyLine(_ count: Int, _ words: String, _ detail: String, tap: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(count)").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.onGo)
-                .frame(minWidth: 30).padding(.horizontal, 6).padding(.vertical, 2).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 6))
+            Text("\(count)").font(.system(size: 16, weight: .bold)).foregroundColor(tap ? FieldLook.onGo : FieldLook.text)
+                .frame(minWidth: 30).padding(.horizontal, 6).padding(.vertical, 2).background(tap ? FieldLook.go : FieldLook.line).clipShape(RoundedRectangle(cornerRadius: 6))
             Text(words).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
             Spacer(minLength: 8)
             Text(detail).font(.system(size: 14)).foregroundColor(FieldLook.quiet).lineLimit(1)
+            if tap { Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.go) }
         }
+        .padding(.vertical, tap ? 4 : 0)
     }
 
     private var takingLine: some View {
@@ -142,7 +163,7 @@ struct UnitStrip: View {
     /// Under the count: whose sprays these are, and whether the app is still reading them.
     static func watchWords(_ unit: UnitIdentity?, inReach: Bool) -> String {
         guard let unit = unit else { return "" }
-        return unit.name + " \u{00B7} " + (inReach ? "counting as you work." : "not in reach now. This is the count up to when it last was.") + " Nothing is answered or sent yet."
+        return unit.name + " \u{00B7} " + (inReach ? "counting as you work." : "not in reach now. This is the count up to when it last was.") + " Tap a line to answer. Nothing is sent yet."
     }
 
     static func unitDetail(_ unit: UnitIdentity, mine: [String], lastTaken: Double?, now: Date) -> String {

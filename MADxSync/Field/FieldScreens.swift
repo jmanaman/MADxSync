@@ -8,8 +8,9 @@
 //  js/fieldPage.js), so a tech who has used the field page on his phone reads
 //  the same thing here.
 //
-//  The map is to LOOK at. There are no taps to mark a source, no chat, no flags and
-//  no review on these screens yet. Under the map is the strip for the unit in
+//  The map is to LOOK at. There are no taps to mark a source, no chat and no flags
+//  on these screens yet. Tapping a line of the spray count opens its answer screen
+//  over the map (App 6, Field/AnswerScreens.swift). Under the map is the strip for the unit in
 //  reach and its log (App 4, Unit/UnitStrip.swift).
 //
 //  Added Dec 23 2026 with App 3.
@@ -155,6 +156,7 @@ struct FieldMapScreen: View {
     @State private var toMe = 0
     @State private var zoom = 0.0
     @State private var signOutArmed = false
+    @State private var sheet: AnswerSheet?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -186,6 +188,12 @@ struct FieldMapScreen: View {
                     .padding(.horizontal, 12)
                     if store.showUnits {
                         FieldUnitsSheet(store: store)
+                    } else if sheet == .clean && !store.toAnswer.clean.isEmpty {
+                        CleanAnswerSheet(store: store, close: { sheet = nil })
+                    } else if sheet == .mixed && !store.toAnswer.mixed.isEmpty {
+                        MixedAnswerSheet(store: store, close: { sheet = nil })
+                    } else if sheet == .answered && !store.answers.isEmpty {
+                        AnsweredSheet(store: store, close: { sheet = nil })
                     } else if !store.card.isEmpty {
                         SourceCard(lines: store.card, close: { store.picked = nil })
                     }
@@ -193,7 +201,8 @@ struct FieldMapScreen: View {
                 .padding(.bottom, 10)
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
-            UnitStrip(units: units, mine: store.myUnits ?? [], tally: store.tally)
+            UnitStrip(units: units, mine: store.myUnits ?? [], tally: store.toAnswer, answered: store.answers.count,
+                      open: { which in store.picked = nil; sheet = (sheet == which ? nil : which) })
         }
         .onAppear { units.start(); count() }
         .onDisappear { units.stop() }

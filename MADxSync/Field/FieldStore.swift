@@ -98,6 +98,10 @@ final class FieldStore: ObservableObject {
     @Published private(set) var trouble = ""             // a failure of the app's own, in words
     /// The running count of the watched unit's sprays (App 5). Empty until a unit has been read.
     @Published private(set) var tally = SprayTally()
+    /// The count of what he has NOT answered yet: what the strip shows (App 6).
+    @Published private(set) var toAnswer = SprayTally()
+    /// What he has said about that unit's sprays, kept on this iPad. Not sent anywhere yet.
+    @Published private(set) var answers: [SprayAnswer] = []
 
     private let door: FieldDoor
     private let keep: FieldKeep
@@ -110,6 +114,7 @@ final class FieldStore: ObservableObject {
     private var day = ""
     private var ticker: Timer?
     private var counted: (texts: [String], serial: String, name: String)?
+    private let answerBook = AnswerBook(shelf: HubChoice.shelf)
 
     init(door: FieldDoor = FieldDoor(), keep: FieldKeep = FieldKeep(shelf: HubChoice.shelf)) {
         self.door = door
@@ -137,7 +142,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); counted = nil
+        picture = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -317,15 +322,47 @@ final class FieldStore: ObservableObject {
     }
 
     private func recount() {
-        guard let what = counted, picture != nil, let book = book else { tally = SprayTally(); return }
+        guard let what = counted, picture != nil, let book = book else { tally = SprayTally(); toAnswer = SprayTally(); answers = []; return }
         do {
             let now = try book.tally(texts: what.texts, serial: what.serial, name: what.name)
             if now != tally { tally = now }
+            settle(answerBook.load(what.serial))
         } catch let failure as RuleBook.Failure {
             trouble = failure.words
         } catch {
             trouble = "The sprays could not be counted."
         }
+    }
+
+    // MARK: - What he said about his sprays (App 6)
+
+    /// Sort the count against the answers: what is still open, and which answers still stand. An answer that
+    /// no longer fits its spray (the sources changed under it) is dropped, and the file is written again.
+    private func settle(_ kept: [SprayAnswer]) {
+        let sorted = Answers.sort(tally, kept)
+        if sorted.open != toAnswer { toAnswer = sorted.open }
+        if sorted.stand != answers { answers = sorted.stand }
+        if sorted.stand != kept, let serial = counted?.serial { _ = answerBook.save(serial, sorted.stand) }
+    }
+
+    /// He answered some sprays. Kept on this iPad at once. Returns false if this iPad would not keep them
+    /// (then nothing changes on the screen: he is not shown an answer that was not kept).
+    func say(_ new: [SprayAnswer]) -> Bool {
+        guard let serial = counted?.serial, !new.isEmpty else { return false }
+        let starts = Set(new.map { $0.start })
+        let all = answers.filter { !starts.contains($0.start) } + new
+        guard answerBook.save(serial, all) else { return false }
+        settle(all)
+        return true
+    }
+
+    /// He took back what he said about one spray. It goes back into the count.
+    func takeBack(_ start: String) -> Bool {
+        guard let serial = counted?.serial else { return false }
+        let all = answers.filter { $0.start != start }
+        guard answerBook.save(serial, all) else { return false }
+        settle(all)
+        return true
     }
 
     /// A new day began while the app was open: the colours are worked out again.
