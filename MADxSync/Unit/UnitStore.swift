@@ -43,6 +43,12 @@ final class UnitStore: ObservableObject {
     @Published private(set) var watched: UnitIdentity?
     @Published private(set) var watchedRows = 0              // goes up whenever more of that unit's rows were read
     @Published private(set) var valveOpen = false            // the unit in reach says a valve is open: it will not hand its log over
+    @Published private(set) var totals: UnitTotals?          // the unit's flow estimate, for the strip
+    @Published private(set) var beforeReset: UnitTotals?     // what it read when he last reset it from the app: kept in view, in case he reset a moment too soon
+    @Published private(set) var resetting = false
+    /// The unit's own page is on the screen (Unit/UnitPage.swift). While it is, the app asks the unit nothing:
+    /// the unit answers one thing at a time, and its page asks plenty.
+    @Published var pageOpen = false
     @Published private(set) var delivered = 0                // goes up whenever the Hub took a log and handed back a review pass
 
     private let link: UnitLink
@@ -96,8 +102,10 @@ final class UnitStore: ObservableObject {
 
     private func tick() async {
         if let at = saidAt, Date().timeIntervalSince(at) >= UnitStore.saidFor, !taking { said = ""; saidColor = ""; saidAt = nil }
-        await seek()
-        await readNewRows()
+        if !pageOpen {
+            await seek()
+            await readNewRows()
+        }
         if !waiting.isEmpty, !taking, !sending {
             if let last = lastSend, Date().timeIntervalSince(last) < UnitStore.sendEvery { return }
             await sendWaiting()
@@ -111,11 +119,26 @@ final class UnitStore: ObservableObject {
         defer { seeking = false }
         let found = await link.identity()
         if taking { return }
-        if found != unit { unit = found; lastTaken = nil; valveOpen = false }
+        if found?.serial != unit?.serial { beforeReset = nil }       // another unit's numbers are not this one's
+        if found != unit { unit = found; lastTaken = nil; valveOpen = false; totals = nil }
         if found != nil, let info = await link.info() {
             lastTaken = info.lastTaken ?? lastTaken
             if info.valveOpen != valveOpen { valveOpen = info.valveOpen }
         }
+        if found != nil, !taking, !pageOpen, let now = await link.totals(), now != totals { totals = now }
+    }
+
+    // MARK: - The flow estimate
+
+    /// He reset the flow estimate from the strip (two taps). The unit is told what its own "Reset Totals" button
+    /// tells it. The numbers from before stay in view until the next reset.
+    func resetTotals() async {
+        guard unit != nil, !taking, !resetting, let before = totals else { return }
+        resetting = true
+        defer { resetting = false }
+        guard await link.resetTotals() else { say("The unit did not reset. Try again.", "red"); return }
+        beforeReset = before
+        if let now = await link.totals() { totals = now }
     }
 
     // MARK: - Reading the unit's new rows as the truck works

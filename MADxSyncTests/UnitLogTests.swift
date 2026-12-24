@@ -127,6 +127,53 @@ final class UnitLogTests: XCTestCase {
         XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done.", pass: nil))
     }
 
+    func testTheUnitsFlowEstimateIsReadAsTheUnitWritesIt() {
+        // Gallons and the first product come from one page; the second and third, and the names, from another.
+        let one = Data("gallons=12.44&chemical=38.04".utf8)
+        XCTAssertEqual(UnitLink.totals(from: one, ext: nil), UnitTotals(gallons: 12.44, products: [UnitProduct(line: 1, name: "", ounces: 38.04)]))
+        let named = Data(#"{"cal":0,"mix2":0.000,"mix3":0.000,"oz1":38.04,"oz2":0.00,"oz3":0.00,"n1":"BTI","n2":"","n3":""}"#.utf8)
+        XCTAssertEqual(UnitLink.totals(from: one, ext: named), UnitTotals(gallons: 12.44, products: [UnitProduct(line: 1, name: "BTI", ounces: 38.04)]),
+                       "a product with no mix set is not shown, as on the unit's own card")
+        let three = Data(#"{"mix2":0.500,"mix3":0.250,"oz1":38.04,"oz2":6.22,"oz3":3.11,"n1":"BTI","n2":"Altosid","n3":""}"#.utf8)
+        XCTAssertEqual(UnitLink.totals(from: one, ext: three),
+                       UnitTotals(gallons: 12.44, products: [UnitProduct(line: 1, name: "BTI", ounces: 38.04), UnitProduct(line: 2, name: "Altosid", ounces: 6.22), UnitProduct(line: 3, name: "", ounces: 3.11)]))
+        let third = Data(#"{"mix2":0,"mix3":0.250,"oz2":9.99,"oz3":3.11,"n1":"","n2":"x","n3":"Oil"}"#.utf8)
+        XCTAssertEqual(UnitLink.totals(from: one, ext: third)?.products.map { $0.line }, [1, 3], "the third without the second")
+        XCTAssertEqual(UnitLink.totals(from: Data("gallons=0.00&chemical=0.00\n".utf8), ext: nil)?.gallons, 0, "just reset")
+        XCTAssertEqual(UnitLink.totals(from: one, ext: Data("<html>".utf8))?.products.count, 1, "the second page unreadable: gallons and the first product still show")
+        // Not that: nothing is shown, rather than a made-up number.
+        XCTAssertNil(UnitLink.totals(from: Data("gallons=12.34".utf8), ext: three))
+        XCTAssertNil(UnitLink.totals(from: Data("gallons=abc&chemical=5".utf8), ext: nil))
+        XCTAssertNil(UnitLink.totals(from: Data("gallons=-1&chemical=5".utf8), ext: nil))
+        XCTAssertNil(UnitLink.totals(from: Data("gallons=nan&chemical=5".utf8), ext: nil))
+        XCTAssertNil(UnitLink.totals(from: Data("<html>".utf8), ext: nil))
+    }
+
+    func testTheFlowEstimateReadsAsOnTheUnitsOwnCard() throws {
+        // A tech copies these numbers into another system: the same words and the same two decimals as the unit shows.
+        let totals = try XCTUnwrap(UnitLink.totals(from: Data("gallons=12.44&chemical=38.04".utf8),
+                                                   ext: Data(#"{"mix2":0.5,"mix3":0,"oz2":6.2,"n1":"BTI","n2":""}"#.utf8)))
+        XCTAssertEqual(UnitStrip.totalsLines(totals).map { $0.label + " " + $0.amount }, ["Gallons 12.44", "Chem 1 (BTI) 38.04 oz", "Chem 2 6.20 oz"])
+        XCTAssertEqual(UnitStrip.totalsWords(totals), "12.44 gal \u{00B7} Chem 1 (BTI) 38.04 oz \u{00B7} Chem 2 6.20 oz")
+        XCTAssertEqual(UnitStrip.totalsWords(UnitTotals(gallons: 0, products: [UnitProduct(line: 1, name: "", ounces: 0)])), "0.00 gal \u{00B7} Chem 1 0.00 oz")
+    }
+
+    func testTheOnlyThingTheAppTellsAUnitIsToResetItsCounter() {
+        XCTAssertEqual(UnitLink.resetCommand, "RESET_TOTALS", "the unit's own Reset Totals button sends exactly this")
+    }
+
+    func testTheUnitsPageOnlyEverShowsTheUnit() {
+        let unit = "http://192.168.4.1"
+        XCTAssertTrue(UnitWeb.isUnits(URL(string: "http://192.168.4.1/"), unit: unit))
+        XCTAssertTrue(UnitWeb.isUnits(URL(string: "http://192.168.4.1/cmd?relay=1"), unit: unit))
+        XCTAssertTrue(UnitWeb.isUnits(URL(string: "http://192.168.4.1:80/get_totals"), unit: unit))
+        XCTAssertFalse(UnitWeb.isUnits(URL(string: "https://192.168.4.1/"), unit: unit))
+        XCTAssertFalse(UnitWeb.isUnits(URL(string: "http://192.168.4.2/"), unit: unit))
+        XCTAssertFalse(UnitWeb.isUnits(URL(string: "http://example.com/"), unit: unit))
+        XCTAssertFalse(UnitWeb.isUnits(URL(string: "http://192.168.4.1:8080/"), unit: unit))
+        XCTAssertFalse(UnitWeb.isUnits(nil, unit: unit))
+    }
+
     func testTheUnitSaysWhenAValveIsOpen() {
         XCTAssertTrue(UnitLink.valveOpen(from: Data(#"{"days":3,"busy":1,"last":0}"#.utf8)))
         XCTAssertFalse(UnitLink.valveOpen(from: Data(#"{"days":3,"busy":0,"last":0}"#.utf8)))

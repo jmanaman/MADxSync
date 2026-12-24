@@ -13,8 +13,13 @@
 //     /track       the new part of today's log, from wherever the reader left off
 //                  (UnitWatch.swift; built for the unit's own Spray Map)
 //
-//  It only reads. Nothing here changes, marks or removes anything on a unit,
-//  and nothing here drives a valve or a nozzle.
+//     /get_totals  /get_flow_ext   your flow estimate: gallons, and each product
+//
+//  IT READS, WITH ONE EXCEPTION (Dec 24 2026). resetTotals() tells the unit to set
+//  its flow estimate back to zero: the one command its own "Reset Totals" button
+//  sends. A tech reads those numbers off the app during the day and must be able
+//  to zero them there. Nothing else here changes, marks or removes anything on a
+//  unit, and nothing here can drive a valve or a nozzle.
 //
 //  THE WI-FI PIN. An iPad on a unit's Wi-Fi has no internet through it, so iPadOS
 //  sends ordinary traffic over cellular, where the unit cannot be reached. These
@@ -34,6 +39,20 @@ struct UnitIdentity: Equatable {
     let version: String
     /// The serial's last four, as on the unit's own pages.
     var lastFour: String { String(serial.suffix(4)) }
+}
+
+/// One product line of the unit's flow estimate.
+struct UnitProduct: Equatable {
+    let line: Int            // 1, 2 or 3
+    let name: String         // the name typed on the unit, or empty
+    let ounces: Double
+}
+
+/// The unit's flow estimate: what it reckons has gone out since it was last reset. Gallons of water, and the
+/// ounces of each product that is set up on the unit (the first always; the second and third when they have a mix).
+struct UnitTotals: Equatable {
+    let gallons: Double
+    let products: [UnitProduct]
 }
 
 /// What came of asking a unit for its log.
@@ -92,6 +111,46 @@ final class UnitLink {
     static func valveOpen(from data: Data) -> Bool {
         guard let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
         return ((top["busy"] as? NSNumber)?.intValue ?? 0) != 0
+    }
+
+    /// Read the unit's flow estimate, from the two pages its own Flow card reads:
+    ///   /get_totals     "gallons=12.34&chemical=5.60" (gallons of water, ounces of the first product)
+    ///   /get_flow_ext   { mix2, mix3, oz2, oz3, n1, n2, n3, ... } (the second and third product, and the names)
+    /// The second and third product are shown only when a mix is set for them, as on the unit's own card.
+    /// Nothing when the first page is not what it should be. With no second page: gallons and the first product.
+    static func totals(from data: Data, ext: Data?) -> UnitTotals? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        var found: [String: Double] = [:]
+        for part in text.split(separator: "&") {
+            let pair = part.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2, let value = Double(pair[1].trimmingCharacters(in: .whitespacesAndNewlines)), value.isFinite, value >= 0 else { continue }
+            found[String(pair[0]).trimmingCharacters(in: .whitespacesAndNewlines)] = value
+        }
+        guard let gallons = found["gallons"], let first = found["chemical"] else { return nil }
+        let more = ext.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+        func name(_ n: Int) -> String { ((more["n\(n)"] as? String) ?? "").trimmingCharacters(in: .whitespaces) }
+        var products = [UnitProduct(line: 1, name: name(1), ounces: first)]
+        for n in [2, 3] {
+            guard let mix = (more["mix\(n)"] as? NSNumber)?.doubleValue, mix > 0 else { continue }
+            let ounces = (more["oz\(n)"] as? NSNumber)?.doubleValue ?? 0
+            products.append(UnitProduct(line: n, name: name(n), ounces: ounces.isFinite && ounces >= 0 ? ounces : 0))
+        }
+        return UnitTotals(gallons: gallons, products: products)
+    }
+
+    func totals() async -> UnitTotals? {
+        guard let got = await get("/get_totals", on: quick), got.status == 200 else { return nil }
+        let ext = await get("/get_flow_ext", on: quick)
+        return UnitLink.totals(from: got.data, ext: ext?.status == 200 ? ext?.data : nil)
+    }
+
+    /// Set the unit's flow estimate back to zero: the one command the unit's own "Reset Totals" button sends.
+    /// THE ONLY THING THIS APP EVER TELLS A UNIT TO DO. It is a counter: nothing here can open or close a valve.
+    static let resetCommand = "RESET_TOTALS"
+
+    func resetTotals() async -> Bool {
+        guard let got = await get("/cmd?data=" + UnitLink.resetCommand, on: quick) else { return false }
+        return got.status == 200
     }
 
     func info() async -> (lastTaken: Double?, valveOpen: Bool)? {

@@ -208,11 +208,16 @@ struct FieldMapScreen: View {
             // (An answer still waiting on "What was it at?" is in the count, not among the answered.)
             UnitStrip(units: units, mine: store.myUnits ?? [], tally: store.toAnswer, answered: store.answers.count - store.answersHeld,
                       needLog: store.answersNeedLog, toGo: store.answers.count - store.answersHeld - store.answersNeedLog, hubSaid: store.hubSaid,
-                      open: { which in store.picked = nil; sheet = (sheet == which ? nil : which) })
+                      open: { which in store.picked = nil; sheet = (sheet == which ? nil : which) },
+                      openPage: { units.pageOpen = true })
         }
         .onAppear { units.start(); count() }
         .onDisappear { units.stop() }
         // More of the unit's rows were read (or another unit is in reach): count its sprays again.
+        // The unit's own page, over everything, until he goes back to the map.
+        .fullScreenCover(isPresented: $units.pageOpen) {
+            UnitPage(name: units.unit?.name ?? "", close: { units.pageOpen = false })
+        }
         .onChange(of: units.watchedRows) { _, _ in count() }
         // The Hub took a log: ask it at once what it makes of his answers (Field/HubReview.swift).
         .onChange(of: units.delivered) { _, _ in Task { await store.logDelivered() } }
