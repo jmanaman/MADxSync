@@ -96,6 +96,8 @@ final class FieldStore: ObservableObject {
     @Published var picked: Int? { didSet { if picked != oldValue { writeCard() } } }
     @Published private(set) var card: [CardLine] = []
     @Published private(set) var trouble = ""             // a failure of the app's own, in words
+    /// The running count of the watched unit's sprays (App 5). Empty until a unit has been read.
+    @Published private(set) var tally = SprayTally()
 
     private let door: FieldDoor
     private let keep: FieldKeep
@@ -107,6 +109,7 @@ final class FieldStore: ObservableObject {
     private var busy = false
     private var day = ""
     private var ticker: Timer?
+    private var counted: (texts: [String], serial: String, name: String)?
 
     init(door: FieldDoor = FieldDoor(), keep: FieldKeep = FieldKeep(shelf: HubChoice.shelf)) {
         self.door = door
@@ -134,7 +137,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; picked = nil; card = []; units = []; unitsAnswered = false
+        picture = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -285,6 +288,7 @@ final class FieldStore: ObservableObject {
             if let kindsData = kindsData, let kindsText = String(data: kindsData, encoding: .utf8) {
                 picked = nil
                 picture = try book.put(statusText: statusText, kindsText: kindsText)
+                recount()
             } else if var now = picture {
                 let top = (try? JSONSerialization.jsonObject(with: statusData)) as? [String: Any] ?? [:]
                 let lastData = try JSONSerialization.data(withJSONObject: (top["last"] as? [Any]) ?? [])
@@ -300,6 +304,27 @@ final class FieldStore: ObservableObject {
             trouble = failure.words
         } catch {
             trouble = "The map could not be drawn."
+        }
+    }
+
+    // MARK: - Counting the sprays (App 5)
+
+    /// Count the unit's sprays from the rows the iPad read off it. Asked again whenever more rows were read, and
+    /// whenever the district's sources change (the same sprays can touch something else then).
+    func count(texts: [String], serial: String, name: String) {
+        counted = (texts, serial, name)
+        recount()
+    }
+
+    private func recount() {
+        guard let what = counted, picture != nil, let book = book else { tally = SprayTally(); return }
+        do {
+            let now = try book.tally(texts: what.texts, serial: what.serial, name: what.name)
+            if now != tally { tally = now }
+        } catch let failure as RuleBook.Failure {
+            trouble = failure.words
+        } catch {
+            trouble = "The sprays could not be counted."
         }
     }
 

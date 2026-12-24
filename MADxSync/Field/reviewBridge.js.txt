@@ -1,0 +1,145 @@
+// MADxSync - THE BRIDGE BETWEEN THE APP AND THE HUB'S SPRAY REVIEW (Field/reviewBridge.js.txt)
+// Written Dec 23 2026 for App 5 (the app watches the unit and counts as the truck works).
+//
+// Which sprays there are, what each one touched, and how each is to be asked about are worked
+// out by the Hub's own files, run here inside the iPad:
+//     unitLines.js  truckBand.js   what a spray touched (the same two the rule check runs)
+//     dotReach.js                  how far a source is from a piece of work
+//     sprayReview.js               the review's plan: one source each / more than one / none
+// This file only carries the unit's rows and the iPad's sources in, and the count out.
+// It is the app's own file. It decides nothing.
+//
+// THE HUB CHECKS LATER. What is counted here is counted from the rows the iPad read off the unit
+// and the sources the iPad holds. When the log reaches the Hub, the Hub works the same sprays out
+// again from its own rows and its own sources, and an answer given on the iPad is only sent where
+// the two agree. So the two small readers below can at worst make the app ask about LESS than the
+// Hub would; they cannot put anything in the Hub.
+//
+// TWINS (the Hub's BUILD_RULES.md, "Code that exists twice"):
+//   splitLine()    the function of the same name in the Hub's upload function (one line into its fields)
+//   shapePoints()  the function of the same name there (a stored shape into a list of [lat, lon])
+//   readRows()     the Hub's view unit_rows_as_logs and the upload function's SPRAY_WORDS: which rows
+//                  the review is handed, and that a tick row carries no amount
+//
+// It keeps to plain old JavaScript on purpose (no "?." and no "??").
+var MADxReview = (function () {
+    var SPRAY_WORDS = ['RELAY_TOGGLE', 'SPRAY', 'SPRAY5_TICK', 'SPRAY5_STOP'];
+    var map = { fields: [], polylines: [], pointSites: [] };
+
+    // One line of a unit's file into its fields. null if the quote marks do not pair up.
+    function splitLine(line) {
+        var out = [], cur = '', inQuotes = false;
+        for (var i = 0; i < line.length; i++) {
+            var ch = line[i];
+            if (inQuotes) {
+                if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else inQuotes = false; }
+                else cur += ch;
+            } else if (ch === '"') {
+                if (cur.length !== 0) return null;
+                inQuotes = true;
+            } else if (ch === ',') { out.push(cur); cur = ''; }
+            else cur += ch;
+        }
+        if (inQuotes) return null;
+        out.push(cur);
+        return out;
+    }
+
+    // Stored shape (GeoJSON, [lon, lat]) -> a list of [lat, lon]. The reading the Hub's review uses.
+    function shapePoints(g) {
+        if (!g || !g.coordinates) return [];
+        var list = [], c = g.coordinates;
+        if (g.type === 'Point') list = [c];
+        else if (g.type === 'MultiPoint' || g.type === 'LineString') list = c;
+        else if (g.type === 'MultiLineString') list = [].concat.apply([], c);
+        else if (g.type === 'Polygon') list = c[0] || [];
+        else if (g.type === 'MultiPolygon') list = (c[0] && c[0][0]) || [];
+        else return [];
+        return list.filter(function (p) { return Array.isArray(p) && p.length >= 2; })
+            .map(function (p) { return [Number(p[1]), Number(p[0])]; })
+            .filter(function (p) { return isFinite(p[0]) && isFinite(p[1]); });
+    }
+
+    // The rows of a unit's day files that the review is handed, oldest first.
+    // Left out, as the Hub leaves them out: a row with no row ID, a row logged before the unit knew
+    // the time (the Hub works its real time out later; the app does not guess it), a row with no
+    // position, a torn or damaged line, and every row that is not part of a spray.
+    function readRows(texts, serial, truck) {
+        var rows = [];
+        (Array.isArray(texts) ? texts : []).forEach(function (text) {
+            String(text || '').split('\n').forEach(function (raw) {
+                var line = raw.replace(/\r$/, '');
+                if (!line || line.indexOf('timestamp_iso,') === 0) return;
+                var f = splitLine(line);
+                if (!f || f.length !== 11) return;
+                if (!/^\d{1,9}$/.test(f[1].trim()) || !/^\d{1,9}$/.test(f[2].trim())) return;
+                var at = Date.parse(f[0]);
+                if (!isFinite(at) || at < Date.UTC(2024, 0, 1)) return;
+                var lat = Number(f[9]), lon = Number(f[10]);
+                if (!isFinite(lat) || !isFinite(lon) || (lat === 0 && lon === 0)) return;
+                var word = f[3].split(' ')[0];
+                if (SPRAY_WORDS.indexOf(word) < 0) return;
+                var tick = word === 'SPRAY5_TICK';
+                var powerUp = parseInt(f[1].trim(), 10), rowNo = parseInt(f[2].trim(), 10);
+                rows.push({ id: serial + ':' + powerUp + ':' + rowNo, truck_id: truck, timestamp_iso: f[0], action: f[3],
+                            gallons: tick ? 0 : (Number(f[4]) || 0), ounces: tick ? 0 : (Number(f[5]) || 0),
+                            lat: lat, lon: lon, power_up: powerUp, row_no: rowNo, estimate: false });
+            });
+        });
+        // One row is one row, however many times its day was read.
+        var seen = {}, once = [];
+        rows.forEach(function (r) { if (!seen[r.id]) { seen[r.id] = true; once.push(r); } });
+        once.sort(function (a, b) { return Date.parse(a.timestamp_iso) - Date.parse(b.timestamp_iso) || a.power_up - b.power_up || a.row_no - b.row_no; });
+        return once;
+    }
+
+    function source(s) { return { id: s.id, type: s.type, name: s.name, barely: s.barely === true, letter: s.letter, color: s.color }; }
+    function item(i) { return { start: i.start, end: i.end, gallons: i.gallons, sources: i.sources.map(source) }; }
+
+    return {
+        // The sources the rules read, made from the ones the iPad holds (MADxField.put took them in).
+        // Trucks are never offered the second kind of point, so those are left out, as on the Hub.
+        useSources: function () {
+            map = { fields: [], polylines: [], pointSites: [] };
+            MADxField._items().forEach(function (it) {
+                var s = it.source, name = SourceWords.nameOf(it.kind, s.name, s.id);
+                if (it.kind === 'polygon') { var p = shapePoints(s.g); if (p.length >= 3) map.fields.push({ id: s.id, name: name, points: p }); }
+                else if (it.kind === 'polyline') { var l = shapePoints(s.g); if (l.length >= 2) map.polylines.push({ id: s.id, name: name, points: l }); }
+                else if (it.kind === 'ps') {
+                    var at = (s.lat != null && s.lon != null && isFinite(Number(s.lat)) && isFinite(Number(s.lon))) ? [Number(s.lat), Number(s.lon)] : (shapePoints(s.g)[0] || null);
+                    if (at) map.pointSites.push({ id: s.id, name: name, lat: at[0], lon: at[1] });
+                }
+            });
+            return JSON.stringify({ fields: map.fields.length, polylines: map.polylines.length, pointSites: map.pointSites.length });
+        },
+
+        // textsText: the unit's day files as the iPad read them, oldest first (a JSON list of texts).
+        // Gives back the sprays sorted the way the Hub's review sorts them, and each spray's swath to draw.
+        tally: function (textsText, serial, truck) {
+            var rows = readRows(JSON.parse(textsText), String(serial), String(truck));
+            var out = { rows: rows.length, clean: [], mixed: [], noSource: 0, dry: 0, swaths: [] };
+            if (rows.length === 0) return JSON.stringify(out);
+            var data = { rows: rows, sources: map, answers: [], taps: [], source_pick_feet: 0,
+                         new_from: rows[0].timestamp_iso, new_to: rows[rows.length - 1].timestamp_iso };
+            var plan = SprayReview.plan(data, TruckBand, DotReach);
+            out.clean = plan.clean.map(item);
+            out.mixed = plan.mixed.map(item);
+            out.noSource = plan.none.length + plan.touchedNothing;
+            out.dry = plan.nothingCameOut;
+            var kind = {};
+            plan.clean.forEach(function (i) { kind[i.start] = 'clean'; });
+            plan.mixed.forEach(function (i) { kind[i.start] = 'mixed'; });
+            // Every real spray's swath, for the map: the ones that touched nothing too.
+            TruckBand.buildSprays(rows).forEach(function (spray) {
+                if (TruckBand.isRealSpray && !TruckBand.isRealSpray(spray)) return;
+                var band = TruckBand.askAbout(spray, map).band;
+                // Each piece in the Hub's own colour for the valves that were open over that stretch (js/config.js
+                // SPRAY_COLORS: valve 1, valve 2, or both), as the Hub's map draws a spray.
+                var pieces = ((band && band.pieces) || []).filter(function (p) { return Array.isArray(p.latlon) && p.latlon.length >= 3; })
+                    .map(function (p) { return { type: p.sprayType || 'BTI', color: CONFIG.SPRAY_COLORS[p.sprayType] || CONFIG.SPRAY_COLORS.BTI, points: p.latlon }; });
+                if (pieces.length) out.swaths.push({ start: spray.startTime, kind: kind[spray.startTime] || 'none', pieces: pieces });
+            });
+            return JSON.stringify(out);
+        }
+    };
+})();

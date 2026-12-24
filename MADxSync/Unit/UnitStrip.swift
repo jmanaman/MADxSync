@@ -19,6 +19,7 @@ import SwiftUI
 struct UnitStrip: View {
     @ObservedObject var units: UnitStore
     let mine: [String]          // the serials of the units he picked for today
+    let tally: SprayTally       // the running count of the watched unit's sprays
 
     private let amber = Color(red: 0xf5 / 255, green: 0x9e / 255, blue: 0x0b / 255)
     private let onAmber = Color(red: 0x41 / 255, green: 0x24 / 255, blue: 0x02 / 255)
@@ -29,6 +30,7 @@ struct UnitStrip: View {
             if units.taking {
                 takingLine
             } else {
+                tallyLines
                 if !units.said.isEmpty { saidLine }
                 if !units.waiting.isEmpty { waitingLine }
                 unitLine
@@ -38,6 +40,36 @@ struct UnitStrip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(FieldLook.back.ignoresSafeArea(edges: .bottom))
         .accessibilityIdentifier("unit-strip")
+    }
+
+    /// The running count: one line for each kind of spray that has any. It only counts. It never asks.
+    @ViewBuilder
+    private var tallyLines: some View {
+        if !tally.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if !tally.clean.isEmpty {
+                    tallyLine(tally.clean.count, UnitStrip.cleanWords(tally.clean.count), UnitStrip.names(tally.cleanNames))
+                }
+                if !tally.mixed.isEmpty {
+                    tallyLine(tally.mixed.count, UnitStrip.mixedWords(tally.mixed.count), "")
+                }
+                if tally.noSource > 0 {
+                    tallyLine(tally.noSource, UnitStrip.noSourceWords(tally.noSource), "")
+                }
+                Text(UnitStrip.watchWords(units.watched, inReach: units.unit != nil)).font(.system(size: 13)).foregroundColor(FieldLook.quiet)
+            }
+            .accessibilityIdentifier("unit-tally")
+        }
+    }
+
+    private func tallyLine(_ count: Int, _ words: String, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(count)").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.onGo)
+                .frame(minWidth: 30).padding(.horizontal, 6).padding(.vertical, 2).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 6))
+            Text(words).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
+            Spacer(minLength: 8)
+            Text(detail).font(.system(size: 14)).foregroundColor(FieldLook.quiet).lineLimit(1)
+        }
     }
 
     private var takingLine: some View {
@@ -96,6 +128,22 @@ struct UnitStrip: View {
     }
 
     // The words, kept apart from the screen so a test can read them.
+
+    static func cleanWords(_ count: Int) -> String { count == 1 ? "spray touched one source" : "sprays, one source each" }
+    static func mixedWords(_ count: Int) -> String { count == 1 ? "spray touched more than one source" : "sprays touched more than one source" }
+    static func noSourceWords(_ count: Int) -> String { count == 1 ? "spray touched no source" : "sprays touched no source" }
+
+    /// "Field 11, Field 12, North ditch", or "Field 11, Field 12 and 3 more" when there are more than three.
+    static func names(_ all: [String]) -> String {
+        if all.count <= 3 { return all.joined(separator: ", ") }
+        return all.prefix(2).joined(separator: ", ") + " and \(all.count - 2) more"
+    }
+
+    /// Under the count: whose sprays these are, and whether the app is still reading them.
+    static func watchWords(_ unit: UnitIdentity?, inReach: Bool) -> String {
+        guard let unit = unit else { return "" }
+        return unit.name + " \u{00B7} " + (inReach ? "counting as you work." : "not in reach now. This is the count up to when it last was.") + " Nothing is answered or sent yet."
+    }
 
     static func unitDetail(_ unit: UnitIdentity, mine: [String], lastTaken: Double?, now: Date) -> String {
         var parts = [UnitStore.isMine(unit, mine: mine) ? "one of your units" : "NOT one of your units today"]

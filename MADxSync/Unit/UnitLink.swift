@@ -10,6 +10,8 @@
 //     /identity    who are you: serial, name, firmware
 //     /logs/info   when was your log last taken, and is the valve open
 //     /logs/all    your whole log, as one checked file (the Download logs file)
+//     /track       the new part of today's log, from wherever the reader left off
+//                  (UnitWatch.swift; built for the unit's own Spray Map)
 //
 //  It only reads. Nothing here changes, marks or removes anything on a unit,
 //  and nothing here drives a valve or a nozzle.
@@ -97,6 +99,22 @@ final class UnitLink {
         if got.status == 409 { return .valveOpen }
         if got.status != 200 { return .noAnswer }
         return .file(got.data)
+    }
+
+    /// The new part of today's log, from `from` characters in. The unit sends at most 8 KB at a time.
+    func track(from: Int) async -> TrackPiece? {
+        guard let url = URL(string: UnitLink.address + "/track?from=" + String(max(0, from))) else { return nil }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        do {
+            let (data, response) = try await quick.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            var headers: [String: String] = [:]
+            for (key, value) in http.allHeaderFields { headers[String(describing: key)] = String(describing: value) }
+            return UnitWatch.piece(headers: headers, data: data)
+        } catch {
+            return nil
+        }
     }
 
     private func get(_ path: String, on web: URLSession) async -> (status: Int, data: Data)? {

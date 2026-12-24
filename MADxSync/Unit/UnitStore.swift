@@ -38,20 +38,37 @@ final class UnitStore: ObservableObject {
     @Published private(set) var sending = false
     @Published private(set) var said = ""                    // the last thing to tell the tech
     @Published private(set) var saidColor = ""               // green, amber or red
+    /// The unit whose sprays are being counted: the one in reach, or the last one that was (kept across closing the app).
+    @Published private(set) var watched: UnitIdentity?
+    @Published private(set) var watchedRows = 0              // goes up whenever more of that unit's rows were read
 
     private let link: UnitLink
     private let outbox: Outbox
     private let hub: HubUpload
+    private let watch: UnitWatch
+    private var watching = false
     private var seeker: Timer?
     private var seeking = false
     private var lastSend: Date?
     private var saidAt: Date?
 
-    init(link: UnitLink = UnitLink(), outbox: Outbox = Outbox(shelf: HubChoice.shelf), hub: HubUpload = HubUpload()) {
+    init(link: UnitLink = UnitLink(), outbox: Outbox = Outbox(shelf: HubChoice.shelf), hub: HubUpload = HubUpload(), watch: UnitWatch = UnitWatch(shelf: HubChoice.shelf)) {
         self.link = link
         self.outbox = outbox
         self.hub = hub
+        self.watch = watch
         waiting = outbox.list()
+        // The unit that was being counted when the app was last open.
+        let kept = UserDefaults.standard.string(forKey: watchedKey) ?? ""
+        if kept.count == 12, let mark = watch.mark(kept) { watched = UnitIdentity(serial: kept, name: mark.name, version: "") }
+    }
+
+    private var watchedKey: String { "madx.unit.watched." + HubChoice.shelf }
+
+    /// That unit's days as the iPad read them, oldest first. Empty when no unit has been counted.
+    func watchedTexts() -> [String] {
+        guard let unit = watched else { return [] }
+        return watch.texts(unit.serial)
     }
 
     // MARK: - While the map is on the screen
@@ -76,6 +93,7 @@ final class UnitStore: ObservableObject {
     private func tick() async {
         if let at = saidAt, Date().timeIntervalSince(at) >= UnitStore.saidFor, !taking { said = ""; saidColor = ""; saidAt = nil }
         await seek()
+        await readNewRows()
         if !waiting.isEmpty, !taking, !sending {
             if let last = lastSend, Date().timeIntervalSince(last) < UnitStore.sendEvery { return }
             await sendWaiting()
@@ -91,6 +109,41 @@ final class UnitStore: ObservableObject {
         if taking { return }
         if found != unit { unit = found; lastTaken = nil }
         if found != nil { lastTaken = await link.lastTaken() ?? lastTaken }
+    }
+
+    // MARK: - Reading the unit's new rows as the truck works
+
+    /// Read whatever the unit has logged since the last read. A few hundred characters after a spray; nothing
+    /// at all when nothing happened. Not done while a whole log is being taken: the unit answers one thing at a time.
+    private func readNewRows() async {
+        guard let unit = unit, !taking, !watching else { return }
+        watching = true
+        defer { watching = false }
+        var got = false
+        // (At most this many pieces in one go: a unit that has logged for hours with no reader is caught up over a few ticks.)
+        for _ in 0..<12 {
+            let mark = watch.mark(unit.serial)
+            let asked = mark?.offset ?? 0
+            guard let piece = await link.track(from: asked), !taking, self.unit == unit else { break }
+            // (A unit asked from somewhere other than the top on a new day answers from the top by itself only when
+            // the reader was past the end. So on a new day the iPad asks again from the top.)
+            if let was = mark, was.day != piece.day, asked != 0 {
+                guard watch.keep(unit.serial, name: unit.name, day: piece.day, lines: Data(), fresh: true, next: 0) else { break }
+                got = true
+                continue
+            }
+            let step = UnitWatch.step(mark: mark, piece: piece, asked: asked)
+            if step.keep.isEmpty && !step.fresh { break }
+            guard watch.keep(unit.serial, name: unit.name, day: piece.day, lines: step.keep, fresh: step.fresh, next: step.next) else { break }
+            got = got || !step.keep.isEmpty || (step.fresh && mark != nil)
+            if step.next >= piece.size || step.keep.isEmpty { break }
+        }
+        if watched != unit {
+            watched = unit
+            UserDefaults.standard.set(unit.serial, forKey: watchedKey)
+            got = true
+        }
+        if got { watchedRows += 1 }
     }
 
     // MARK: - Taking a unit's log

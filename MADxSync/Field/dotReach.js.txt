@@ -1,0 +1,141 @@
+// =============================================================================
+// MADx Hub - the DOT's reach (which sources a DOT's work touched)
+// Written Nov 25 2026 (DOT step H2c).
+//
+// WHAT THIS IS FOR
+//   A DOT's work is a PRESS (one spot) or a BREADCRUMB (a path). The DOT's reach
+//   is one distance, the same all the way around the tech: a full circle around
+//   a press, and the same distance on both sides of a breadcrumb's path.
+//   A source is TOUCHED when any part of it is within that reach:
+//     a field ....... the path is inside it, or within reach of its edge
+//     a ditch ....... the path is within reach of the line
+//     a point site .. the path is within reach of the point
+//   The straight lines between a breadcrumb's points count, not only the points.
+//
+//   This is the ONE place that rule lives in the Hub's pages. The DOT review on
+//   the upload page uses it, and so does the map (js/dotBand.js), so the review
+//   and the map can never disagree.
+//
+// WHAT THIS IS NOT
+//   The upload function has a rougher, wider test of its own (500 ft) to choose
+//   which sources to hand a phone. That one only narrows the list. This one decides.
+//
+// Needs nothing else loaded. Sizes are in feet. Positions are [latitude, longitude].
+// =============================================================================
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 23 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page and no network, to count a truck's
+// sprays as it works: which touched one source, which touched more than one, which touched none. So:
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - It must still LOAD in a bare engine: nothing outside a function may ask for a page, a map or the network.
+//   - SprayReview.plan() and SprayReview.answersFor() are what the app calls. They must go on needing no screen.
+
+const DotReach = {
+    DEFAULT_REACH_FEET: 25,             // a DOT row with no reach on it (the DOT's own default)
+                                        // TWIN: DOT_DEFAULT_REACH_FEET in supabase/functions/unit-upload/index.ts. Change one, change the other.
+    FEET_PER_DEG_LAT: 364000,           // TWIN: FEET_PER_DEGREE_LAT in js/truckBand.js (BUILD_RULES.md, "Code that exists twice")
+
+    // Flat ground around one spot: x is feet east of it, y is feet north of it.
+    toFeet: function(lat, lon, origin) {
+        const k = 365228 * Math.cos(origin[0] * Math.PI / 180);
+        return [(Number(lon) - origin[1]) * k, (Number(lat) - origin[0]) * this.FEET_PER_DEG_LAT];
+    },
+
+    // ---- distances on flat ground ------------------------------------------
+    _pointToSegment: function(p, a, b) {
+        const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+        let t = len2 === 0 ? 0 : ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+    },
+    _cross: function(a, b, c, d) {
+        const side = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+        const d1 = side(c, d, a), d2 = side(c, d, b), d3 = side(a, b, c), d4 = side(a, b, d);
+        return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+    },
+    // Two straight lines: 0 when they cross, else the closest any end comes to the other line.
+    _segmentToSegment: function(a, b, c, d) {
+        if (this._cross(a, b, c, d)) return 0;
+        return Math.min(this._pointToSegment(a, c, d), this._pointToSegment(b, c, d), this._pointToSegment(c, a, b), this._pointToSegment(d, a, b));
+    },
+    _inside: function(p, shape) {
+        let inside = false;
+        for (let i = 0, j = shape.length - 1; i < shape.length; j = i++) {
+            const a = shape[i], b = shape[j];
+            if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
+        }
+        return inside;
+    },
+    // A list of points as its straight lines. One point is one line of no length.
+    _lines: function(points, closed) {
+        if (points.length === 1) return [[points[0], points[0]]];
+        const out = [];
+        for (let i = 0; i + 1 < points.length; i++) out.push([points[i], points[i + 1]]);
+        if (closed && points.length >= 3) out.push([points[points.length - 1], points[0]]);
+        return out;
+    },
+
+    // How far a path is from a shape, in feet. 0 when the path crosses it or (a field) is inside it.
+    // path, shape: lists of [x, y] in feet. closed: the shape is a field.
+    // Stops early once it knows the answer is within `enough` feet (the reach).
+    feetApart: function(path, shape, closed, enough) {
+        if (!path.length || !shape.length) return Infinity;
+        if (closed && shape.length >= 3 && path.some((p) => this._inside(p, shape))) return 0;
+        const edges = this._lines(shape, closed), steps = this._lines(path, false);
+        let sx0 = Infinity, sx1 = -Infinity, sy0 = Infinity, sy1 = -Infinity;
+        for (const q of shape) { if (q[0] < sx0) sx0 = q[0]; if (q[0] > sx1) sx1 = q[0]; if (q[1] < sy0) sy0 = q[1]; if (q[1] > sy1) sy1 = q[1]; }
+        let best = Infinity;
+        for (const [a, b] of steps) {
+            // A step of the path that is farther from the whole shape's box than the best so far cannot do better.
+            const gapX = Math.max(sx0 - Math.max(a[0], b[0]), Math.min(a[0], b[0]) - sx1, 0), gapY = Math.max(sy0 - Math.max(a[1], b[1]), Math.min(a[1], b[1]) - sy1, 0);
+            if (Math.hypot(gapX, gapY) >= best) continue;
+            for (const [c, d] of edges) {
+                const far = this._segmentToSegment(a, b, c, d);
+                if (far < best) { best = far; if (best <= (enough || 0)) return best; }
+            }
+        }
+        return best;
+    },
+
+    // ---- the one question: what did this piece of work touch? ---------------
+    // work:    { points: [[lat, lon], ...], reachFeet }   one point for a press, the path for a breadcrumb
+    // sources: { fields: [{ id, name, points }], polylines: [{ id, name, points }], pointSites: [{ id, name, lat, lon }],
+    //            drains: [{ id, name, lat, lon }] }      drains: the district's second kind of point, kind 'sd'
+    // Returns [{ id, type: 'polygon' | 'polyline' | 'ps' | 'sd', name, feet }], nearest first. feet: how far from the path (0 = on it).
+    touched: function(work, sources) { return this._within(work, sources, this.reachOf(work), false); },
+
+    // Everything within `feet` of a piece of work, each with its TRUE distance (touched() stops measuring a
+    // source as soon as it knows it is in reach; this does not). For "What was it at?": the sources close by
+    // a piece of work that touched the wrong one, or none. Same shapes in, same shape out, nearest first.
+    around: function(work, sources, feet) { return feet > 0 ? this._within(work, sources, Number(feet), true) : []; },
+
+    // exact: measure all the way (the true distance), not just "is it within reach".
+    _within: function(work, sources, reach, exact) {
+        const points = ((work && work.points) || []).filter((p) => Array.isArray(p) && isFinite(Number(p[0])) && isFinite(Number(p[1])));
+        if (points.length === 0) return [];
+        const origin = [Number(points[0][0]), Number(points[0][1])];
+        const xy = (p) => this.toFeet(p[0], p[1], origin);
+        const path = points.map(xy), out = [];
+        const look = (list, type, closed, least) => {
+            for (const s of (list || [])) {
+                const shape = (type === 'ps' || type === 'sd') ? [[s.lat, s.lon]] : s.points;
+                if (!Array.isArray(shape) || shape.length < least) continue;
+                const feet = this.feetApart(path, shape.map(xy), closed, exact ? 0 : reach);
+                if (feet <= reach) out.push({ id: s.id, type, name: s.name, feet });
+            }
+        };
+        sources = sources || {};
+        look(sources.fields, 'polygon', true, 3);
+        look(sources.polylines, 'polyline', false, 2);
+        look(sources.pointSites, 'ps', false, 1);
+        look(sources.drains, 'sd', false, 1);          // the district's second kind of point (its storm_drains table)
+        return out.sort((a, b) => a.feet - b.feet || String(a.name).localeCompare(String(b.name)));
+    },
+
+    // The reach of a piece of work: the number the DOT wrote on its row, or the DOT's default.
+    reachOf: function(work) {
+        const r = Number(work && work.reachFeet);
+        return isFinite(r) && r > 0 ? r : this.DEFAULT_REACH_FEET;
+    }
+};
+
+if (typeof module !== 'undefined') module.exports = DotReach;

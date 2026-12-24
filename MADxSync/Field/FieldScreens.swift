@@ -160,7 +160,7 @@ struct FieldMapScreen: View {
         VStack(spacing: 0) {
             top
             ZStack(alignment: .bottom) {
-                SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, onZoom: { now in
+                SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, swaths: store.tally.swaths, onZoom: { now in
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
                 })
@@ -193,10 +193,12 @@ struct FieldMapScreen: View {
                 .padding(.bottom, 10)
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
-            UnitStrip(units: units, mine: store.myUnits ?? [])
+            UnitStrip(units: units, mine: store.myUnits ?? [], tally: store.tally)
         }
-        .onAppear { units.start() }
+        .onAppear { units.start(); count() }
         .onDisappear { units.stop() }
+        // More of the unit's rows were read (or another unit is in reach): count its sprays again.
+        .onChange(of: units.watchedRows) { _, _ in count() }
     }
 
     private var top: some View {
@@ -226,6 +228,12 @@ struct FieldMapScreen: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(FieldLook.back)
+    }
+
+    /// Hand the watched unit's rows to the Hub's own review file to be counted (FieldStore.count).
+    private func count() {
+        guard let unit = units.watched else { return }
+        store.count(texts: units.watchedTexts(), serial: unit.serial, name: unit.name)
     }
 
     /// Points are only drawn close in. Say so while some are not, in the district's own words.

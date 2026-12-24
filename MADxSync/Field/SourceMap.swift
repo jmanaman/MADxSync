@@ -210,6 +210,7 @@ struct SourceMap: UIViewRepresentable {
     let drawn: Int                  // goes up when the picture or a colour changed
     @Binding var picked: Int?
     let toMe: Int                   // goes up when he asks to go back to where he is
+    let swaths: [MapSwath]          // the sprays the app has counted, to draw (App 5)
     let onZoom: (Double) -> Void    // tells the screen how close in the map is
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -235,6 +236,9 @@ struct SourceMap: UIViewRepresentable {
             c.drawn = drawn
             c.draw(picture, on: map)
         }
+        if c.swathsDrawn != swaths {
+            c.drawSwaths(swaths, on: map)
+        }
         if c.ringed != picked {
             c.ring(picked, on: map)
         }
@@ -254,6 +258,8 @@ struct SourceMap: UIViewRepresentable {
         private var picture: MapPicture?
         private var sourceOverlays: [MKOverlay] = []
         private var ringOverlays: [MKOverlay] = []
+        private var swathOverlays: [MKMultiPolygon] = []
+        var swathsDrawn: [MapSwath] = []
         private var dotOverlays: [SourceDotsOverlay] = []      // one for each kind of point; on the map only from close in
         private var dotsShown: Set<String> = []
         private var ringPin: MKPointAnnotation?
@@ -326,6 +332,11 @@ struct SourceMap: UIViewRepresentable {
             map.addOverlays(sourceOverlays)
             for (kind, list) in dots.sorted(by: { $0.key < $1.key }) { dotOverlays.append(SourceDotsOverlay(dots: list, kind: kind)) }
 
+            // The sprays go back over the sources.
+            let again = swathsDrawn
+            swathsDrawn = []
+            drawSwaths(again, on: map)
+
             // The ring goes back on top (or comes off, if that source is gone).
             let keep = ringed
             ringed = nil
@@ -367,6 +378,36 @@ struct SourceMap: UIViewRepresentable {
                 if show && dotsShown.contains(piece.kind) && moved { map.renderer(for: piece)?.setNeedsDisplay() }
                 if show == dotsShown.contains(piece.kind) { continue }
                 if show { map.addOverlay(piece); dotsShown.insert(piece.kind) } else { map.removeOverlay(piece); dotsShown.remove(piece.kind) }
+            }
+        }
+
+        /// The sprays the app has counted: each stretch in the Hub's own colour for the valves that were open
+        /// (its js/config.js SPRAY_COLORS), over the sources and under the points.
+        func drawSwaths(_ now: [MapSwath], on map: MKMapView) {
+            map.removeOverlays(swathOverlays)
+            swathOverlays = []
+            swathsDrawn = now
+            // THE NEWEST SPRAY IS ALWAYS ON TOP. The sprays come oldest first, and are put on the map in that order.
+            // A run of sprays of one colour goes on as one piece of the map; a change of colour starts the next piece.
+            // (A morning of valve-1 sprays is one piece. Sprays parked on one spot stack in the order they were made.)
+            var runs: [(color: String, pieces: [MKPolygon])] = []
+            for swath in now {
+                for piece in swath.pieces where piece.points.count >= 3 {
+                    let shape = MKPolygon(coordinates: piece.points, count: piece.points.count)
+                    if let last = runs.indices.last, runs[last].color == piece.color { runs[last].pieces.append(shape) }
+                    else { runs.append((piece.color, [shape])) }
+                }
+            }
+            // Under the points and the ring if they are on the map now, else on top of what is there.
+            var under: MKOverlay? = ringOverlays.first
+            if under == nil {
+                for piece in dotOverlays where dotsShown.contains(piece.kind) { under = piece; break }
+            }
+            for run in runs {
+                let made = MKMultiPolygon(run.pieces)
+                made.title = "swath"; made.subtitle = run.color
+                swathOverlays.append(made)
+                if let under = under { map.insertOverlay(made, below: under) } else { map.addOverlay(made) }
             }
         }
 
@@ -425,6 +466,12 @@ struct SourceMap: UIViewRepresentable {
             if let dots = overlay as? SourceDotsOverlay { return SourceDotsRenderer(overlay: dots) }
             if let piece = overlay as? MKMultiPolygon {
                 let r = MKMultiPolygonRenderer(multiPolygon: piece)
+                if piece.title == "swath" {
+                    r.fillColor = HubColor.ui(piece.subtitle ?? "#ffff00", alpha: 0.5)
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffff00", alpha: 0.9)
+                    r.lineWidth = 1
+                    return r
+                }
                 r.fillColor = HubColor.ui(piece.subtitle ?? "", alpha: CGFloat(picture?.fillOpacity ?? 0.5))
                 r.strokeColor = HubColor.ui(picture?.fieldOutline ?? "#ffffff", alpha: 0.8)
                 r.lineWidth = 1

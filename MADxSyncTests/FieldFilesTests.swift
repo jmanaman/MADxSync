@@ -28,8 +28,8 @@ final class FieldFilesTests: XCTestCase {
         }
     }
 
-    func testTheHubsFiveFilesAreExactlyTheOnesTheHubHolds() {
-        XCTAssertEqual(FieldBook.hubFingerprints.keys.sorted(), ["config.js", "fieldMap.js", "sourceNotes.js", "sourceWords.js", "utils.js"])
+    func testTheHubsFilesAreExactlyTheOnesTheHubHolds() {
+        XCTAssertEqual(FieldBook.hubFingerprints.keys.sorted(), ["config.js", "dotReach.js", "fieldMap.js", "sourceNotes.js", "sourceWords.js", "sprayReview.js", "utils.js"])
         for (name, known) in FieldBook.hubFingerprints {
             XCTAssertEqual(RuleBook.fingerprint(ofFile: name), known,
                            "\(name).txt is not the file the Hub holds. Copy the Hub's js/\(name) into MADxSync/Field again, or, if the Hub's file changed on purpose, change the fingerprint in FieldBook.swift to the one the Hub's check prints.")
@@ -44,8 +44,14 @@ final class FieldFilesTests: XCTestCase {
         }
     }
 
-    func testTheTwoBooksCarryNoFileOfTheSameName() {
-        // Both sets of files sit in one app. Two files of one name would be one file, and one book would run the other's.
-        XCTAssertTrue(Set(FieldBook.fileNames).isDisjoint(with: Set(RuleBook.fileNames)))
+    func testEveryHubFileTheAppRunsIsHeldToAFingerprint() {
+        // The field book runs the rule check's two Hub files as well (one copy of each in the app, not two).
+        // Every file either book runs is the app's own bridge, or a Hub file held to a fingerprint by one of them.
+        let own: Set<String> = ["fieldBridge.js", "reviewBridge.js", "ruleBridge.js"]
+        let held = Set(FieldBook.hubFingerprints.keys).union(RuleBook.hubFingerprints.keys)
+        for name in FieldBook.fileNames + RuleBook.fileNames {
+            XCTAssertTrue(own.contains(name) || held.contains(name), "\(name) is run inside the app but nothing holds it to the Hub's copy.")
+        }
+        XCTAssertTrue(Set(FieldBook.hubFingerprints.keys).isDisjoint(with: Set(RuleBook.hubFingerprints.keys)), "a file held twice could be held to two different fingerprints")
     }
 }

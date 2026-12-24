@@ -1,0 +1,1152 @@
+// =============================================================================
+// MADx Hub - the spray review (the questions a tech answers after an upload)
+// Written Nov 19 2026.
+//
+// WHAT THIS IS FOR
+//   A truck's hardware knows where the swath was. It does not know which source
+//   the tech was aiming at. So right after a green receipt the upload page asks
+//   him: "this spray touched these sources - which did you treat?" His Yes turns
+//   "touched" into "treated". No app, no sign-in: the upload is the sign-in.
+//
+// HOW IT WORKS
+//   1. The upload function hands this page the unit's spray rows and the sources
+//      near them (see supabase/functions/unit-upload/index.ts, "THE SPRAY REVIEW").
+//   2. The SAME engine the Hub's map uses (js/truckBand.js) works out each spray,
+//      its swath, and what the swath touched. So the review and the map agree.
+//   3. Sprays that touched ONE source are shown together, already ticked.
+//      Sprays that touched MORE than one are asked one at a time, on a small
+//      drawing, with Yes / No for each source. A source the swath barely touched
+//      starts on No.
+//   4. Answers are sent as the tech goes. If there is no signal they are kept on
+//      the phone and sent the next time the upload page is opened.
+//
+// THE UPLOAD PAGE LOADS THIS FILE ONLY AFTER A GREEN RECEIPT. Nothing here can
+// get in the way of an upload. Skipping the review breaks nothing.
+//
+// Needs js/truckBand.js loaded first. Loads nothing else.
+//
+// THE DOT'S REVIEW (js/dotReview.js) wears this file's look: it uses STYLE, COLORS,
+// LETTERS, band, _esc and _post from here. Change one of those and both reviews change.
+// =============================================================================
+// ------------------------------------------------------------------
+// THE WAY BACK IN, for both reviews (ReviewLast). TEST: tests/logic/23_field_map.test.mjs, 26_one_review.test.mjs
+// ------------------------------------------------------------------
+// The upload whose work is still waiting for answers is remembered on this phone, so opening the upload page
+// again with no new file offers the same work again. Each review keeps its own (key: its name on the phone).
+// TWIN (BUILD_RULES.md, "Code that exists twice"): `waiting` in js/fieldPage.js reads both names, this shape and
+// these days, for the field page's orange box. Change one here, change it there.
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 23 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page and no network, to count a truck's
+// sprays as it works: which touched one source, which touched more than one, which touched none. So:
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - It must still LOAD in a bare engine: nothing outside a function may ask for a page, a map or the network.
+//   - SprayReview.plan() and SprayReview.answersFor() are what the app calls. They must go on needing no screen.
+
+const ReviewLast = {
+    DAYS: 14,                               // the upload function keeps a review open this long
+    // The words on the button that opens a review: the SAME words on every screen that has that button.
+    GO: { truck: 'Finish truck sprays', dot: 'Finish DOT work' },
+    // name: the unit's name, to say WHOSE work it is when two reviews are waiting.
+    remember: function(key, opts, name) { try { localStorage.setItem(key, JSON.stringify({ upload: opts.upload, key: opts.key, at: Date.now(), name })); } catch (e) {} },
+    forget: function(key) { try { localStorage.removeItem(key); } catch (e) {} },
+    // { upload, key, name } of the remembered upload, or null (none, damaged, or too old to open).
+    open: function(key) {
+        try {
+            const x = JSON.parse(localStorage.getItem(key) || 'null');
+            if (!x || typeof x.upload !== 'string' || typeof x.key !== 'string' || !(Date.now() - Number(x.at) < this.DAYS * 86400000)) { this.forget(key); return null; }
+            return { upload: x.upload, key: x.key, name: typeof x.name === 'string' ? x.name : '' };
+        } catch (e) { return null; }
+    },
+    // A truck review AND a DOT review are both unfinished on this phone: both are offered, neither is hidden.
+    // Nothing is fetched to show this. It says in plain words that there are TWO things, numbers them, names
+    // each unit, and each button says what it opens. truck / dot: what open() gave. onTruck / onDot: the taps.
+    both: function(mount, truck, dot, onTruck, onDot) {
+        SprayReview._styles();
+        const esc = SprayReview._esc, who = (x, what) => `${x.name ? esc(x.name) + ' \u00b7 ' : ''}${what}`;
+        mount.className = 'rv';
+        mount.innerHTML = `
+          <h2 id="rv-both">You have 2 things to finish</h2>
+          <p class="ln" style="margin:0 0 14px">Tap one. Do the other one after.</p>
+          <div class="card todo" id="rv-both-truck"><p><b>1. Truck sprays</b></p><p class="ln">${who(truck, 'sprays need your answers')}</p>
+            <button class="big" id="rv-both-truck-go" type="button">${this.GO.truck}</button></div>
+          <div class="card todo" id="rv-both-dot"><p><b>2. DOT work</b></p><p class="ln">${who(dot, 'work needs your answers')}</p>
+            <button class="big" id="rv-both-dot-go" type="button">${this.GO.dot}</button></div>
+          <p class="or" id="rv-both-or"><span>Or send a new log file</span></p>`;
+        mount.querySelector('#rv-both-truck-go').onclick = onTruck;
+        mount.querySelector('#rv-both-dot-go').onclick = onDot;
+    }
+};
+
+// ------------------------------------------------------------------
+// THE WAY BACK (Nov 30 2026), the same for both reviews (this one and js/dotReview.js).
+// Every screen of a review has a Back button at the top, and the phone's own back arrow does the same.
+//
+// What decides WHICH screen is next is the review's "flow": the answers he has given and how far the lists
+// have got. Each time a screen is about to be shown the flow is written down (st.steps). Back puts the flow
+// before the last answer in place again, so the screen before is shown again. Nothing he went back past counts
+// until he gives it again; the review may keep it aside to SHOW what he said before.
+//
+// A review hands itself in (r). It must have:
+//   _state { mount, steps: [], inner: null }     BACK_ID           the id of its Back button
+//   _flow()        the flow as text              _restore(flow)    put a flow in place again
+//   _leave()       he is going back: keep aside what is to be shown again
+//   _next()        show the next screen          _showWaiting()    the review's door ("... waiting", "Check my ...")
+// ------------------------------------------------------------------
+const ReviewBack = {
+    now: null,                  // the review the phone's back arrow belongs to, while he is in it
+    // "Check my ...": the review takes the screen over, and from here the phone's back arrow goes one screen back.
+    start: function(r) {
+        document.body.classList.add('reviewing');
+        this.arm(r);
+        r._next();
+    },
+    // One entry in the phone's own history stands for "in the review". The back arrow takes it away (popstate),
+    // the review goes one screen back, and the entry is put there again.
+    arm: function(r) {
+        if (typeof window === 'undefined' || !window.history || !window.history.pushState) return;
+        if (!this._wired) { this._wired = true; window.addEventListener('popstate', () => this.phoneBack()); }
+        if (!this.now) { try { window.history.pushState({ madxReview: true }, ''); } catch (e) { return; } }
+        this.now = r;
+    },
+    phoneBack: function() {
+        const r = this.now, st = r && r._state;
+        this.now = null;
+        if (!st || !document.body.classList.contains('reviewing') || !st.mount.isConnected) return;      // not in a review: he is leaving the page, as he asked
+        const look = document.querySelector('#dr-look-back'), sheets = document.querySelectorAll('.rv-over'), map = st.mount.querySelector('#dr-map-back'), back = st.mount.querySelector('#' + r.BACK_ID);
+        if (look) look.click();                                 // what is on top closes first
+        else if (sheets.length) sheets[sheets.length - 1].remove();
+        else if (map) map.click();
+        else if (back) back.click();
+        if (document.body.classList.contains('reviewing')) this.arm(r);      // still in the review: the arrow is its again
+    },
+    // The review is over (saved, he went back out of it, or he picked another file): the phone's history entry is taken away again.
+    disarm: function() {
+        if (!this.now) return;
+        this.now = null;
+        try { window.history.back(); } catch (e) {}
+    },
+    // The flow is written down as a screen is about to be shown (a screen that only draws itself again writes nothing new).
+    // key: WHICH question is about to be shown (null: not a question). The same key on two screens is one question
+    // (a list drawn again with more rows, or a map opened from it). Kept beside the steps, for the count.
+    step: function(r, key) {
+        const st = r._state, flow = r._flow();
+        if (st.steps[st.steps.length - 1] !== flow) st.steps.push(flow);
+        st.keys = (st.keys || []).slice(0, st.steps.length - 1);
+        st.keys.push(key || null);
+    },
+    // "Question 2 of 7": so that one question after another about work that looks alike never reads as the same
+    // screen stuck in a loop. at: how many different questions he has reached. of: those plus the ones the review
+    // can see are still to come (r._left(): how many are left, this one included). A No can add a question
+    // ("What was it at?"), so "of" can grow by one on the way; it is never less than "at".
+    count: function(r) {
+        const keys = (r._state.keys || []).filter(Boolean);
+        if (!keys.length || !r._state.keys[r._state.keys.length - 1]) return null;
+        const at = new Set(keys).size;
+        return { at, of: Math.max(at, at - 1 + r._left()) };
+    },
+    // The minutes that hold more than one piece of work: there the time is written with its seconds, so that
+    // two headings in a row are never the same words. times: ISO texts.
+    busy: function(times) {
+        const seen = new Map(), minute = (t) => Math.floor(Date.parse(t) / 60000);
+        for (const t of times) if (isFinite(minute(t))) seen.set(minute(t), (seen.get(minute(t)) || 0) + 1);
+        return { has: (t) => (seen.get(minute(t)) || 0) > 1 };
+    },
+    // The Back button at the top of a screen. inner: what Back does on a screen INSIDE a question (a list reached
+    // from it, "Fix something"); without it, Back goes to the question before.
+    add: function(r, inner) {
+        const st = r._state;
+        st.inner = inner || null; st.hasBack = true;
+        const old = st.mount.querySelector('#' + r.BACK_ID);
+        if (old) old.remove();                                  // (a screen that draws itself again puts its own back)
+        // (The only screens that put their Back on twice, "Fix something" and its like, are not questions: no strip there.)
+        const c = this.count(r), left = c ? c.of - c.at : 0;
+        const strip = c ? `<div class="count" id="rv-count" role="status"><div class="q"><b>Question ${c.at} of ${c.of}</b><span>${left === 0 ? 'Last one' : left + ' left after this'}</span></div><div class="bar" aria-hidden="true"><i style="width:${Math.round(100 * c.at / c.of)}%"></i></div></div>` : '';
+        // The one page for one piece of work (ReviewAt.what) carries the count INSIDE its own header, and its
+        // header changes colour from one question to the next: two in a row never look the same.
+        const slot = st.mount.querySelector('#dr-count');
+        if (slot) { slot.outerHTML = strip; if (c) st.mount.querySelector('#dr-kind').classList.add(c.at % 2 ? 'tone-a' : 'tone-b'); }
+        st.mount.insertAdjacentHTML('afterbegin', `<button class="link back" id="${r.BACK_ID}" type="button"><span aria-hidden="true">\u2039</span> Back</button>${slot ? '' : strip}`);
+        st.mount.querySelector('#' + r.BACK_ID).onclick = () => this.back(r);
+    },
+    back: function(r) {
+        const st = r._state;
+        if (st.inner) return st.inner();
+        r._leave();
+        st.steps.pop();                                         // the screen he is on
+        const before = st.steps.pop();                          // the one before it (step() writes it down again)
+        if (before === undefined) {                             // he was on the first screen: out of the review, to its door
+            st.steps = [];
+            document.body.classList.remove('reviewing');
+            r._showWaiting();
+            this.disarm();
+            return window.scrollTo(0, 0);
+        }
+        r._restore(JSON.parse(before));
+        r._next();
+    },
+    // Marks the answer he gave before on a screen he has come back to.
+    mark: function(button) { if (button) { button.classList.add('was'); button.insertAdjacentHTML('beforeend', '<small class="was-note">Your answer before</small>'); } }
+};
+
+// ------------------------------------------------------------------
+// "SHOW ME THE MAP" (Nov 29-30 2026), the same for both reviews.
+// Under every drawing there is a button that shows the same thing on the aerial photo, OVER the question.
+// The map is for looking only: nothing on it can be tapped, and closing it leaves every answer as it was.
+// It asks the Hub for nothing: it draws what the phone was already handed for the drawing. The map's own
+// code (Leaflet, js/fieldMap.js) is fetched only when a map is first asked for.
+//
+// A review hands itself in (r). It must have:
+//   _pictures: []            the drawings on the screen now (emptied as each new screen is shown)
+//   _mapScene(picture)       what FieldMap.look draws for that drawing: { work, asked, faint }
+//   _mapKey(picture)         the words above the map (what the colours mean)
+// ------------------------------------------------------------------
+const ReviewMap = {
+    NEEDS: [['/vendor/leaflet.js', () => typeof L !== 'undefined'], ['/js/config.js', () => typeof CONFIG !== 'undefined'], ['/js/fieldMap.js', () => typeof FieldMap !== 'undefined']],
+    load: function() {
+        if (!document.getElementById('dr-map-css')) { const css = document.createElement('link'); css.id = 'dr-map-css'; css.rel = 'stylesheet'; css.href = '/vendor/leaflet.css'; document.head.appendChild(css); }
+        const one = (src) => new Promise((ok, no) => { const el = document.createElement('script'); el.src = src; el.onload = ok; el.onerror = () => { el.remove(); no(new Error('not loaded: ' + src)); }; document.head.appendChild(el); });
+        return this.NEEDS.reduce((chain, [src, have]) => chain.then(() => (have() ? null : one(src))), Promise.resolve());
+    },
+    // A drawing (svg, as text) with the button under it. Where there is nothing to draw there is no button.
+    button: function(r, picture, svg) {
+        if (!svg) return '<div class="draw"></div>';
+        r._pictures.push(picture);
+        return `<div class="draw">${svg}</div><button class="link map-see" type="button" data-picture="${r._pictures.length - 1}">Show me the map</button>`;
+    },
+    // A tap somewhere in the review (or in a sheet laid over it): if it was on a "Show me the map" button, the map for its drawing.
+    see: function(r, e) {
+        const b = e.target.closest ? e.target.closest('button.map-see') : null, pic = b && r._pictures ? r._pictures[Number(b.dataset.picture)] : null;
+        if (pic) this.look(r, pic);
+    },
+    // The map goes OVER the question, not in place of it.
+    look: function(r, picture) {
+        const over = document.createElement('div');
+        over.id = 'dr-look'; over.className = 'rv look';
+        over.innerHTML = `<p class="key" id="dr-look-key">${r._mapKey(picture)}</p>
+          <div class="box amber" id="dr-look-wait">Getting the map…</div><div class="map" id="dr-look-map" hidden></div>
+          <button class="big" id="dr-look-back" type="button">Back to the question</button>`;
+        document.body.appendChild(over);
+        over.querySelector('#dr-look-back').onclick = () => { over.remove(); r._look = null; };
+        this.load().then(() => {
+            if (!over.isConnected) return;
+            over.querySelector('#dr-look-wait').hidden = true;
+            const here = over.querySelector('#dr-look-map'); here.hidden = false;
+            r._look = FieldMap.look(here, r._mapScene(picture));        // (kept so a test can read what was drawn)
+        }).catch(() => { if (over.isConnected) over.querySelector('#dr-look-wait').textContent = 'The map could not be loaded. It needs signal. Go back and use the drawing.'; });
+    }
+};
+
+// ------------------------------------------------------------------
+// "WHAT WAS IT AT?" (Nov 30 2026; one page since Dec 1 2026), the same for both reviews.
+// Work can land a little off: the GPS drifts, a shape is drawn out of place, he presses or sprays a little
+// away from the source. Work that touched NOTHING, or where he said NO to everything it touched, is put in
+// front of him on ONE page (ReviewAt.what, below) with every source close by, and he says which it was at.
+// Nothing is guessed: he taps, or says "Not at a source".
+//   Work at ONE place (a press) is at one source: a tap on its row is his answer.
+//   Work along a PATH (a breadcrumb, a truck's spray) can be at several: he ticks each and taps one button.
+//
+// item: { near: [the second kind of point close by, or none], around: { polygon, ps, polyline, count } (see lists),
+//         afterNo: he said No to all it touched }
+// A review hands itself in (r). It must have:
+//   _atKinds(item)     the kinds it can be at, in order      _atSeveral(item)   may it be at more than one source?
+//   _atTitle(item)     what the work is, as HTML            _atName(item)      'spot treatment' | 'breadcrumb' | 'spray'
+//   _atFrom(item)      "from where you pressed" ...         _atWord(kind, n, lower)   the district's word for a kind
+//   _atKey(item, kind, n)   the key under the drawing       _draw(picture)     a drawing with its map button
+//   _atMap(item)       { title, small, open(again) } when a map of the second kind of point can be offered, else null
+//   _atWas(item)       what he said here before he went back ([source ids], 'none', or nothing)
+//   _atSay(item, picks)   his answer: the sources he said it was at (none: not at a source)
+//   _atTapped(item, source)   did he tap this source on the field map for this work? Such a row is listed FIRST and
+//                      marked. That is all: nothing is ever picked for him (field map rule 10, Hub 394)
+//   _addBack(inner)    the Back button (ReviewBack)
+// ------------------------------------------------------------------
+const ReviewAt = {
+    SHOWN: 8,                                           // at most this many sources of one kind are listed, nearest first
+    ORDER: ['polygon', 'ps', 'sd', 'polyline'],         // the kinds, in the order shown
+    NOTHING: { polygon: [], ps: [], polyline: [], count: 0 },
+    // hits: [{ id, type, name, feet }], nearest first. skip: ids he has already answered for.
+    // Returns { polygon: [...], ps: [...], polyline: [...], count } with each one { id, type, name, feet, letter, color }.
+    lists: function(hits, skip) {
+        const out = { polygon: [], ps: [], polyline: [], count: 0 }, letters = SprayReview.LETTERS, colors = SprayReview.COLORS;
+        for (const h of hits) {
+            const list = out[h.type];
+            if (!list || skip.has(h.id) || list.length >= this.SHOWN) continue;
+            list.push({ id: h.id, type: h.type, name: h.name, feet: h.feet, letter: letters[list.length % letters.length], color: colors[list.length % colors.length] });
+            out.count++;
+        }
+        return out;
+    },
+    // What a kind of source is called: the DISTRICT'S OWN word, one or many, handed over by the upload function
+    // (data.kinds, data.kinds_many). No word handed over: "source", or "drain" for the second kind of point.
+    // lower: for the middle of a sentence, unless the word is written in capitals ("BMPs").
+    word: function(data, kind, count, lower) {
+        const many = count !== 1, word = ((many ? (data || {}).kinds_many : (data || {}).kinds) || {})[kind];
+        const w = typeof word === 'string' && word ? word : (kind === 'sd' ? 'drain' : 'source') + (many ? 's' : '');
+        return lower && !/^.[A-Z]/.test(w) ? w.charAt(0).toLowerCase() + w.slice(1) : w;
+    },
+    FIRST: 8,                                           // the page lists this many, nearest first; "Show N more" lists the rest
+    // Every source close by, of every kind this work can be at, in ONE list: nearest first, lettered A B C...
+    // (Drains a little past a press's reach are item.near; the other kinds are item.around.)
+    // A SOURCE HE TAPPED on the field page for this work comes FIRST, and its row says so (Hub 394; BUILD_RULES.md,
+    // "The field map build", rule 10: the Hub offers, and never picks). Which tap is about which work is each review's
+    // own r._atTapped(item, source), the same test the rest of the review uses.
+    TAPPED_WORDS: 'You tapped it on the map',
+    all: function(r, item) {
+        const rows = [];
+        for (const k of r._atKinds(item)) for (const d of (k === 'sd' ? item.near : item.around[k])) rows.push({ id: d.id, type: k, name: d.name, feet: d.feet, tapped: r._atTapped(item, { id: d.id, type: k }) === true });
+        rows.sort((a, b) => (b.tapped - a.tapped) || a.feet - b.feet || String(a.name).localeCompare(String(b.name)));
+        const letters = SprayReview.LETTERS, colors = SprayReview.COLORS;
+        return rows.map((d, i) => Object.assign(d, { letter: letters[i % letters.length], color: colors[i % colors.length] }));
+    },
+    // THE ONE PAGE FOR ONE PIECE OF WORK (Dec 1 2026, after a field test with 78 presses that touched nothing:
+    // "you have no clue which press this is", "you pick a kind just to look at it"). Before this he had to pick a
+    // KIND before he was shown the ground. Now the first thing he sees is the ground:
+    //   * a header that no other screen has, in a colour that changes from one piece of work to the next, with
+    //     which question this is, what the work was and when
+    //   * ONE drawing with every source close by, of every kind, each with its letter
+    //   * ONE list of them, nearest first. A press is at one source: a tap on a row is his answer. Work along
+    //     a path can be at several: he ticks each one and taps one button. There is no "Anything else?" screen.
+    //   * "Not at a source" on the same page
+    // ticked / more: what he had ticked and whether the whole list is shown, when the page draws itself again.
+    what: function(r, item, ticked, more) {
+        const mount = r._state.mount, esc = SprayReview._esc, several = r._atSeveral(item), all = this.all(r, item);
+        const shown = more ? all : all.slice(0, this.FIRST), rest = all.length - shown.length, map = r._atMap(item), was = r._atWas(item);
+        const on = new Set(ticked || (several && Array.isArray(was) ? was : []));
+        const picture = Object.assign({}, item, { sources: shown, listed: true, viewFeet: shown.length ? Math.max(...shown.map((d) => d.feet)) : undefined });
+        const again = (keep, whole) => { this.what(r, item, keep, whole); r._addBack(); };
+        // (A source with no name of its own is called by its kind and a tag, "Storm drain 3F2A": the kind is already on the row.)
+        const own = (d) => { const word = r._atWord(d.type, 1) + ' '; return String(d.name).toLowerCase().startsWith(word.toLowerCase()) ? String(d.name).slice(word.length) : d.name; };
+        mount.innerHTML = `
+          <div class="newq" id="dr-kind"><p class="new" id="dr-new">New ${esc(r._atName(item))}</p><div id="dr-count"></div>${r._atTitle(item)}
+            <p class="why" id="dr-why">${item.afterNo ? 'You said No for what it touched.' : 'It touched no source.'}${all.length ? ` ${all.length} ${all.length === 1 ? 'source is' : 'sources are'} close by.` : ''}</p></div>
+          <div id="dr-prods"></div>
+          ${r._draw(picture)}
+          ${r._atKey(item, shown.some((d) => d.type === 'sd') ? 'sd' : null, shown.length)}
+          <div class="card pick" role="group" aria-label="What was it at?"><p><b>What was it at?</b> ${shown.length === 0 ? '' : several ? 'Tap every one it was at.' : 'Tap one.'}</p>
+            ${shown.map((d) => `<button type="button" class="near${on.has(d.id) ? ' on' : ''}${d.tapped ? ' tapped' : ''}" data-id="${esc(d.id)}"${several ? ` aria-pressed="${on.has(d.id)}"` : ''}><b>${esc(d.letter)} · ${esc(r._atWord(d.type, 1))}</b><small>${esc(own(d))} · ${Math.round(d.feet)} ft ${r._atFrom(item)}</small>${d.tapped ? `<small class="tap-note"><i class="tap-dot"></i>${this.TAPPED_WORDS}</small>` : ''}</button>`).join('')}
+            ${rest > 0 ? `<button type="button" class="link" id="dr-at-more">Show ${rest} more</button>` : ''}
+            ${map ? `<button type="button" class="map-go" id="dr-map-go"><b>${esc(map.title)}</b><small>${esc(map.small)}</small></button>` : ''}
+            ${several ? '<button type="button" class="big" id="dr-at-put" hidden></button>' : ''}
+            <button type="button" id="dr-at-none"><b>Not at a source</b><small>${item.afterNo ? 'Your No answers stand.' : 'Kept as work not on a source.'}</small></button></div>`;
+        const rows = [...mount.querySelectorAll('button.near')], put = mount.querySelector('#dr-at-put');
+        const say = (ids) => r._atSay(item, all.filter((d) => ids.has(d.id)));
+        const count = () => { if (put) { put.hidden = on.size === 0; put.textContent = on.size === 1 ? 'Put it on this 1 source' : `Put it on these ${on.size} sources`; } };
+        rows.forEach((b) => { b.onclick = () => {
+            if (!several) return say(new Set([b.dataset.id]));
+            if (on.has(b.dataset.id)) on.delete(b.dataset.id); else on.add(b.dataset.id);
+            b.classList.toggle('on', on.has(b.dataset.id)); b.setAttribute('aria-pressed', String(on.has(b.dataset.id))); count();
+        }; });
+        count();
+        if (put) put.onclick = () => say(on);
+        mount.querySelector('#dr-at-none').onclick = () => say(new Set());
+        if (rest > 0) mount.querySelector('#dr-at-more').onclick = () => again([...on], true);
+        if (map) mount.querySelector('#dr-map-go').onclick = () => map.open(() => again([...on], more));
+        if (r._atProducts) r._atProducts(item, mount.querySelector('#dr-prods'));      // the work's products, and "Add a product"
+        if (was === 'none') ReviewBack.mark(mount.querySelector('#dr-at-none'));
+        else if (Array.isArray(was)) rows.filter((b) => was.includes(b.dataset.id)).forEach((b) => ReviewBack.mark(b));
+        window.scrollTo(0, 0);
+    }
+};
+
+const SprayReview = {
+
+    // A source is "barely touched" when the swath covered less than this share of
+    // what it covered on the most-covered source of the same spray. It starts on No.
+    BARELY_SHARE: 0.10,
+
+    // One colour and one letter per source in a drawing (letters, so colour is never the only clue).
+    COLORS: ['#1565c0', '#d84315', '#6a1b9a', '#00796b', '#ad1457', '#5d4037'],
+    LETTERS: 'ABCDEFGHJKLMNPQRSTUVWXYZ',
+
+    QUEUE_KEY: 'madx_review_answers_waiting',
+    LAST_KEY: 'madx_review_last',           // the last upload with sprays still waiting: the way back in (section 4)
+    BATCH: 150,                       // answers sent in one request (the Hub takes at most 200 sprays' worth at a time)
+    WAIT_MS: 30000,
+
+    // ------------------------------------------------------------------
+    // 1. THE PLAN: which sprays to ask about, and how  (no screen needed)
+    // ------------------------------------------------------------------
+
+    // WHAT HE TAPPED ON THE FIELD PAGE (BUILD_RULES.md, "The field map build", rules 6 to 9). data.taps:
+    // [{ kind, id, tap: 'treated' | 'observed', at }], this unit's taps that stand. The phone says WHICH source;
+    // the truck still says what and how much. For one spray:
+    //   * it touched a source he tapped Treated (within TAP_HOURS of the spray): that source is a Yes ALREADY PICKED,
+    //     every other source that spray touched is a No, and the spray is not asked about (plan().tapped).
+    //     He sees what his taps answered on the last screen, can change any of it there, and nothing is saved until he saves.
+    //   * he tapped Observed on a source the truck sprayed over: the two do not agree, so nothing is picked for him.
+    //     The spray is asked as before, and the question says so (item.observedTap).
+    //   * no tap on anything it touched: asked exactly as before.
+    TAP_HOURS: 12,          // the same number the Hub uses to mark a tap used (field_tap_hours, sql/2026-12-15_field_taps_used.sql)
+    // The tap that stands on one source for one piece of work, or null. type: the review's kind ('polygon', 'polyline', 'ps').
+    tapOn: function(data, type, id, start, end) {
+        const taps = (data && Array.isArray(data.taps)) ? data.taps : [], key = String(id).toLowerCase(), slack = this.TAP_HOURS * 3600000;
+        let best = null;
+        for (const t of taps) {
+            if (!t || t.kind !== type || String(t.id).toLowerCase() !== key || (t.tap !== 'treated' && t.tap !== 'observed')) continue;
+            const at = Date.parse(t.at);
+            if (!isFinite(at) || at < start - slack || at > end + slack) continue;
+            if (!best || at > Date.parse(best.at)) best = t;            // tapped more than once: what he said last
+        }
+        return best;
+    },
+
+    // data: what the upload function handed over ({ rows, sources, answers, new_from, new_to, taps }).
+    // Returns { clean: [item], mixed: [item], none: [item], tapped: [item], touchedNothing, alreadyAnswered, nothingCameOut }.
+    //   tapped: sprays his taps answered: item.tapped = { source id: true | false }, and they are not asked about.
+    //   none: sprays that touched NOTHING but have sources close by: asked "What was it at?" (see around() below).
+    //   touchedNothing: the ones with nothing close by either. They are not asked about.
+    //   item: { spray, band, start, end, gallons, sources: [{ id, type, name, part, barely, letter, color }] }
+    // measure: how far a source is from a piece of work (js/dotReach.js).
+    plan: function(data, engine, measure) {
+        engine = engine || TruckBand;
+        measure = measure || (typeof DotReach !== 'undefined' ? DotReach : null);
+        const out = { clean: [], mixed: [], none: [], tapped: [], touchedNothing: 0, alreadyAnswered: 0, nothingCameOut: 0 };
+        const pickFeet = this.pickFeet(data);
+        if (!data || !Array.isArray(data.rows) || data.rows.length === 0 || !data.new_from || !data.new_to) return out;
+        const newFrom = Date.parse(data.new_from), newTo = Date.parse(data.new_to);
+        const answered = new Set((data.answers || []).map((a) => Date.parse(a.spray_start)));
+        const map = data.sources || {};
+
+        const sprays = engine.buildSprays(data.rows)
+            .sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime));
+        for (const spray of sprays) {
+            const start = Date.parse(spray.startTime), end = Date.parse(spray.endTime);
+            if (!isFinite(start) || !isFinite(end)) continue;
+            if (end < newFrom || start > newTo) continue;                   // not part of this upload's new rows
+            if (engine.isRealSpray && !engine.isRealSpray(spray)) { out.nothingCameOut++; continue; }   // a dry click of the switch: not a spray
+            if (answered.has(start)) { out.alreadyAnswered++; continue; }
+            const result = engine.askAbout(spray, map);                    // the one test the Hub's count and the report use too
+            const parts = result.parts;
+            if (parts.length === 0) {
+                const bare = { spray, band: result.band, start: spray.startTime, end: spray.endTime, gallons: Number(spray.gallons) || 0, sources: [] };
+                if (measure && this.around(bare, map, pickFeet, measure, new Set()).count > 0) out.none.push(bare); else out.touchedNothing++;
+                continue;
+            }
+
+            // How much of the swath's work landed on each source, in one comparable number.
+            const reach = result.band.reachFeet || engine.DEFAULT_REACH_FEET;
+            // A point site is under the swath or it is not, so it is never "barely" touched.
+            const size = (p) => p.type === 'polygon' ? p.coveredSqFt : p.type === 'polyline' ? p.coveredFeet * reach : Infinity;
+            const most = Math.max(0, ...parts.filter((p) => p.type !== 'ps').map(size));
+            const rank = (p) => p.type === 'ps' ? -1 : size(p);                // biggest first, point sites last
+            parts.sort((a, b) => rank(b) - rank(a) || String(a.name).localeCompare(String(b.name)));
+            const sources = parts.map((p, i) => ({
+                id: p.id, type: p.type, name: p.name, part: p,
+                barely: parts.length > 1 && size(p) < this.BARELY_SHARE * most,
+                letter: this.LETTERS[i % this.LETTERS.length], color: this.COLORS[i % this.COLORS.length]
+            }));
+            const item = { spray, band: result.band, start: spray.startTime, end: spray.endTime, gallons: Number(spray.gallons) || 0, sources };
+            const taps = sources.map((s) => this.tapOn(data, s.type, s.id, start, end));
+            const observed = sources.filter((s, i) => taps[i] && taps[i].tap === 'observed').map((s) => s.id);
+            if (observed.length) item.observedTap = observed;                  // his tap and his truck do not agree: asked, and told why
+            else if (taps.some(Boolean)) {
+                item.tapped = {}; sources.forEach((s, i) => { item.tapped[s.id] = !!taps[i]; });
+                out.tapped.push(item); continue;
+            }
+            (sources.length === 1 ? out.clean : out.mixed).push(item);
+        }
+        return out;
+    },
+
+    // The answers for one spray, in the shape the upload function saves.
+    answersFor: function(item, treatedById) { return item.sources.map((s) => this._answer(item, s, treatedById[s.id] === true, false)); },
+    // One answer. picked: the spray did not touch this source; he was shown it close by ("What was it at?").
+    _answer: function(item, source, treated, picked) {
+        const relays = (item.spray && item.spray.relays) || [];
+        const valves = relays.includes(1) && relays.includes(2) ? '12' : relays.includes(2) ? '2' : '1';
+        const out = { spray_start: item.start, spray_end: item.end, source_id: source.id, source_type: source.type, treated, valves };
+        if (picked) out.picked = true;
+        return out;
+    },
+
+    // "WHAT WAS IT AT?" for a spray (the screens are ReviewAt's, above). A spray that touched NOTHING, or where
+    // he said NO to everything it touched, with sources close by: he picks what he treated. A spray runs along
+    // a path, so it can be at several: his picks are kept in st.at:
+    //     { '<spray start>': { picks: [{ id, type, name, feet }], done: true | false } }
+    // How far "close by" reaches is the district's own number (data.source_pick_feet; 0: never asked), measured
+    // from the SWATH, not from the truck. Trucks are never offered the second kind of point.
+    pickFeet: function(data) { const f = Number((data || {}).source_pick_feet); return isFinite(f) && f > 0 ? f : 0; },
+    // The sources within pickFeet of a spray's swath, nearest first, lettered (ReviewAt.lists).
+    // skip: ids he has already answered for (what it touched, what he has picked).
+    around: function(item, map, pickFeet, reach, skip) {
+        const kept = this._measured.get(item);
+        if (kept && kept.map === map && kept.pickFeet === pickFeet) return ReviewAt.lists(kept.hits, skip);
+        const good = (p) => Array.isArray(p) && isFinite(Number(p[0])) && isFinite(Number(p[1]));
+        let shapes = ((item.band || {}).pieces || []).map((piece) => (piece.latlon || []).filter(good)).filter((ring) => ring.length >= 3).map((ring) => ring.concat([ring[0]]));
+        if (shapes.length === 0) shapes = [(((item.spray || {}).points) || []).map((p) => [p.lat, p.lon]).filter(good)];      // no swath to measure from: the truck's own path
+        // Only the sources whose own box comes within pickFeet of the spray's box are measured (a district has thousands).
+        const all = shapes.flat(), lats = all.map((p) => Number(p[0])), lons = all.map((p) => Number(p[1]));
+        const dLat = pickFeet / 364000, dLon = dLat / Math.max(0.2, Math.cos(Math.min(...lats.map(Math.abs)) * Math.PI / 180));
+        const box = [Math.min(...lats) - dLat, Math.max(...lats) + dLat, Math.min(...lons) - dLon, Math.max(...lons) + dLon];
+        const inBox = (pts) => { let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity; for (const q of pts) { if (!good(q)) continue; a = Math.min(a, q[0]); b = Math.max(b, q[0]); c = Math.min(c, q[1]); d = Math.max(d, q[1]); } return b >= box[0] && a <= box[1] && d >= box[2] && c <= box[3]; };
+        const m = map || {}, close = (list, pts) => (list || []).filter((x) => inBox(pts(x)));
+        const sources = all.length === 0 ? {} : { fields: close(m.fields, (f) => f.points || []), polylines: close(m.polylines, (l) => l.points || []), pointSites: close(m.pointSites, (x) => [[x.lat, x.lon]]) };
+        const best = new Map();
+        for (const points of shapes) for (const h of reach.around({ points }, sources, pickFeet)) { const was = best.get(h.id); if (!was || h.feet < was.feet) best.set(h.id, h); }
+        const hits = [...best.values()].sort((a, b) => a.feet - b.feet || String(a.name).localeCompare(String(b.name)));
+        this._measured.set(item, { map, pickFeet, hits });
+        return ReviewAt.lists(hits, skip);
+    },
+    _measured: new WeakMap(),           // spray -> what was measured around it (the same spray is asked about on many screens)
+    // Who is asked, and where each stands. Returns, oldest spray first:
+    //   [{ item, around, picks, answered }]   answered: he is done with it, or nothing is left to offer.
+    whatAt: function(data, plan, yes, at, reach) {
+        reach = reach || (typeof DotReach !== 'undefined' ? DotReach : null);
+        const out = [], pickFeet = this.pickFeet(data), map = (data || {}).sources;
+        if (!reach) return out;
+        for (const item of [...plan.none, ...plan.clean, ...plan.mixed]) {
+            if (item.sources.length > 0) {                          // it touched something: only after No to all of it
+                const said = (yes || {})[item.start];
+                if (!said || !item.sources.every((s) => said[s.id] === false)) continue;
+            }
+            const state = (at || {})[item.start] || {}, picks = Array.isArray(state.picks) ? state.picks : [];
+            const skip = new Set([...item.sources, ...picks].map((s) => s.id));
+            const around = state.done === true ? ReviewAt.NOTHING : this.around(item, map, pickFeet, reach, skip);
+            if (around.count === 0 && picks.length === 0 && state.done !== true) continue;      // nothing close by: not asked
+            out.push({ item, around, picks, answered: around.count === 0 });
+        }
+        return out.sort((a, b) => Date.parse(a.item.start) - Date.parse(b.item.start));
+    },
+
+    // ------------------------------------------------------------------
+    // 2. THE DRAWING: one spray and the sources around it, as a picture
+    // ------------------------------------------------------------------
+
+    // Returns the text of an SVG picture. North is up. Sizes are in feet.
+    drawing: function(item, map, engine) {
+        engine = engine || TruckBand;
+        map = map || {};
+        const origin = item.band.origin;
+        const xy = (lat, lon) => { const p = engine._toFeet(Number(lat), Number(lon), origin); return [p[0], -p[1]]; };   // screen y grows downward
+        const pts = (list) => list.map((p) => xy(p[0], p[1]));
+        const str = (list) => list.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+
+        // The view: the swath and the truck's path, with room around them.
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        const grow = (p) => { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; };
+        for (const piece of item.band.pieces) pts(piece.latlon).forEach(grow);
+        const path = (item.spray.points || []).map((p) => xy(p.lat, p.lon));
+        path.forEach(grow);
+        // item.viewFeet: show at least this far around the spray (for sources close by that it did not touch).
+        const pad = Math.max(45, 0.22 * Math.max(x1 - x0, y1 - y0), Number(item.viewFeet) || 0);
+        x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
+        let w = x1 - x0, h = y1 - y0;
+        const want = 1;                                                     // every drawing is the same shape on the phone: square
+        if (w / h < want) { const add = h * want - w; x0 -= add / 2; w += add; } else { const add = w / want - h; y0 -= add / 2; h += add; }
+        const inView = (list) => { let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity; for (const p of list) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c) c = p[1]; if (p[1] > d) d = p[1]; } return !(b < x0 || a > x0 + w || d < y0 || c > y0 + h); };
+        const px = w / 360;                                                 // one screen pixel, in feet, on a phone-wide drawing
+
+        const mine = new Map(item.sources.map((s) => [s.id, s]));
+        const svg = [];
+        svg.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x0.toFixed(1)} ${y0.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}" role="img" aria-label="Drawing of the spray and the sources it touched">`);
+        svg.push(`<rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="#eef1ea"/>`);
+
+        // Sources this spray did not touch: grey, so the tech can tell where he is.
+        for (const f of (map.fields || [])) { if (mine.has(f.id) || !Array.isArray(f.points)) continue; const s = pts(f.points); if (inView(s)) svg.push(`<polygon points="${str(s)}" fill="#d5dae0" stroke="#9aa3ae" stroke-width="${(1.5 * px).toFixed(2)}"/>`); }
+        for (const f of (map.polylines || [])) { if (mine.has(f.id) || !Array.isArray(f.points)) continue; const s = pts(f.points); if (inView(s)) svg.push(`<polyline points="${str(s)}" fill="none" stroke="#9aa3ae" stroke-width="${(3 * px).toFixed(2)}" stroke-linecap="round"/>`); }
+        for (const f of (map.pointSites || [])) { if (mine.has(f.id)) continue; const p = xy(f.lat, f.lon); if (inView([p])) svg.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${(5 * px).toFixed(2)}" fill="#9aa3ae"/>`); }
+
+        // The sources it touched: whole shape faint, in that source's colour.
+        for (const s of item.sources) {
+            if (s.type === 'polygon') { const f = (map.fields || []).find((x) => x.id === s.id); if (f) svg.push(`<polygon points="${str(pts(f.points))}" fill="${s.color}" fill-opacity="0.16" stroke="${s.color}" stroke-width="${(2.5 * px).toFixed(2)}"/>`); }
+            if (s.type === 'polyline') { const f = (map.polylines || []).find((x) => x.id === s.id); if (f) svg.push(`<polyline points="${str(pts(f.points))}" fill="none" stroke="${s.color}" stroke-opacity="0.45" stroke-width="${(4 * px).toFixed(2)}" stroke-linecap="round"/>`); }
+        }
+        // The swath.
+        for (const piece of item.band.pieces) svg.push(`<polygon points="${str(pts(piece.latlon))}" fill="#ffd400" fill-opacity="0.6" stroke="#b89600" stroke-width="${(1 * px).toFixed(2)}"/>`);
+        // The part of each touched source that lay under the swath: strong, in its colour.
+        const badges = [];
+        for (const s of item.sources) {
+            let at = null;
+            if (!s.part) {                                  // a source close by that the spray did not touch: the letter goes on the source itself
+                const f = s.type === 'polygon' ? (map.fields || []).find((x) => x.id === s.id) : s.type === 'polyline' ? (map.polylines || []).find((x) => x.id === s.id) : (map.pointSites || []).find((x) => x.id === s.id);
+                if (f && s.type === 'ps') { const p = xy(f.lat, f.lon); svg.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${(8 * px).toFixed(2)}" fill="${s.color}" stroke="#fff" stroke-width="${(2 * px).toFixed(2)}"/>`); at = [p[0] + 16 * px, p[1] - 16 * px]; }
+                else if (f && Array.isArray(f.points) && f.points.length) { const r = pts(f.points); at = s.type === 'polygon' ? [r.reduce((t, p) => t + p[0], 0) / r.length, r.reduce((t, p) => t + p[1], 0) / r.length] : r[Math.floor(r.length / 2)]; }
+                if (at) badges.push({ at, s });
+                continue;
+            }
+            for (const ring of s.part.rings) { const r = pts(ring); svg.push(`<polygon points="${str(r)}" fill="${s.color}" fill-opacity="0.75"/>`); if (!at) at = [r.reduce((t, p) => t + p[0], 0) / r.length, r.reduce((t, p) => t + p[1], 0) / r.length]; }
+            for (const line of s.part.lines) { const l = pts(line); svg.push(`<polyline points="${str(l)}" fill="none" stroke="${s.color}" stroke-width="${(8 * px).toFixed(2)}" stroke-linecap="round"/>`); }
+            if (s.part.lines.length) { const mid = pts(s.part.lines[Math.floor(s.part.lines.length / 2)]); at = [(mid[0][0] + mid[1][0]) / 2, (mid[0][1] + mid[1][1]) / 2]; }
+            if (s.part.point) { const p = xy(s.part.point[0], s.part.point[1]); svg.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${(8 * px).toFixed(2)}" fill="${s.color}" stroke="#fff" stroke-width="${(2 * px).toFixed(2)}"/>`); at = [p[0] + 16 * px, p[1] - 16 * px]; }
+            if (at) badges.push({ at, s });
+        }
+        // The truck's path, with a dot where the spray began and an arrow where it ended.
+        if (path.length >= 2) {
+            svg.push(`<polyline points="${str(path)}" fill="none" stroke="#14181f" stroke-width="${(2.5 * px).toFixed(2)}" stroke-dasharray="${(7 * px).toFixed(1)} ${(5 * px).toFixed(1)}" stroke-linejoin="round"/>`);
+            const a = path[path.length - 2], b = path[path.length - 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+            const ux = (b[0] - a[0]) / len, uy = (b[1] - a[1]) / len, t = 11 * px;
+            svg.push(`<polygon points="${str([[b[0] + ux * t, b[1] + uy * t], [b[0] - uy * t * 0.7, b[1] + ux * t * 0.7], [b[0] + uy * t * 0.7, b[1] - ux * t * 0.7]])}" fill="#14181f"/>`);
+        }
+        if (path.length >= 1) svg.push(`<circle cx="${path[0][0].toFixed(1)}" cy="${path[0][1].toFixed(1)}" r="${(5 * px).toFixed(2)}" fill="#fff" stroke="#14181f" stroke-width="${(2.5 * px).toFixed(2)}"/>`);
+        // A letter on each touched source, matching the letter beside its Yes / No.
+        for (const b of badges) {
+            const cx = Math.min(x0 + w - 14 * px, Math.max(x0 + 14 * px, b.at[0])), cy = Math.min(y0 + h - 14 * px, Math.max(y0 + 14 * px, b.at[1]));
+            svg.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(12 * px).toFixed(2)}" fill="#fff" stroke="${b.s.color}" stroke-width="${(3 * px).toFixed(2)}"/>`);
+            svg.push(`<text x="${cx.toFixed(1)}" y="${(cy + 5 * px).toFixed(1)}" font-size="${(15 * px).toFixed(1)}" font-weight="800" text-anchor="middle" fill="${b.s.color}" font-family="-apple-system,Segoe UI,Roboto,Arial,sans-serif">${b.s.letter}</text>`);
+        }
+        // A scale bar and a north mark.
+        const nice = [25, 50, 100, 200, 500, 1000, 2000, 5000], bar = nice.find((n) => n >= w / 5) || 5000;
+        const bx = x0 + 12 * px, by = y0 + h - 14 * px;
+        svg.push(`<rect x="${(bx - 4 * px).toFixed(1)}" y="${(by - 20 * px).toFixed(1)}" width="${(bar + 8 * px).toFixed(1)}" height="${(28 * px).toFixed(1)}" fill="#fff" fill-opacity="0.8" rx="${(4 * px).toFixed(1)}"/>`);
+        svg.push(`<line x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${(bx + bar).toFixed(1)}" y2="${by.toFixed(1)}" stroke="#14181f" stroke-width="${(3 * px).toFixed(2)}"/>`);
+        svg.push(`<text x="${bx.toFixed(1)}" y="${(by - 6 * px).toFixed(1)}" font-size="${(12 * px).toFixed(1)}" font-weight="700" fill="#14181f" font-family="-apple-system,Segoe UI,Roboto,Arial,sans-serif">${bar.toLocaleString('en-US')} ft</text>`);
+        const nx = x0 + w - 20 * px, ny = y0 + 34 * px;
+        svg.push(`<polygon points="${str([[nx, ny - 22 * px], [nx - 7 * px, ny - 6 * px], [nx + 7 * px, ny - 6 * px]])}" fill="#14181f"/>`);
+        svg.push(`<text x="${nx.toFixed(1)}" y="${(ny + 8 * px).toFixed(1)}" font-size="${(13 * px).toFixed(1)}" font-weight="800" text-anchor="middle" fill="#14181f" font-family="-apple-system,Segoe UI,Roboto,Arial,sans-serif">N</text>`);
+        svg.push('</svg>');
+        return svg.join('');
+    },
+
+    // ------------------------------------------------------------------
+    // 3. SENDING, AND KEEPING ANSWERS WHEN THERE IS NO SIGNAL
+    // ------------------------------------------------------------------
+
+    _readQueue: function() { try { const q = JSON.parse(localStorage.getItem(this.QUEUE_KEY) || '[]'); return Array.isArray(q) ? q : []; } catch (e) { return []; } },
+    _writeQueue: function(q) { try { if (q.length) localStorage.setItem(this.QUEUE_KEY, JSON.stringify(q)); else localStorage.removeItem(this.QUEUE_KEY); return true; } catch (e) { return false; } },
+    // TWIN (BUILD_RULES.md, "Code that exists twice"): `waiting` in js/fieldPage.js reads this list for the field
+    // page's orange box. Change its name or shape here, change it there. tests/logic/23_field_map.test.mjs section 5.
+    waitingCount: function() { return this._readQueue().reduce((n, e) => n + ((e.answers || []).length), 0); },
+
+    _post: function(address, body) {
+        const stop = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const timer = setTimeout(() => { if (stop) stop.abort(); }, this.WAIT_MS);
+        return fetch(address, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store', signal: stop ? stop.signal : undefined })
+            .then((res) => res.json())
+            .then((j) => { clearTimeout(timer); return j; }, (e) => { clearTimeout(timer); throw e; });
+    },
+
+    // Put answers on the waiting list (on the phone), then try to send everything waiting.
+    // Returns a promise of { sent, waiting, tooLate }: how many answers went, how many are
+    // still on the phone, and how many the Hub will no longer take (a review open 14 days).
+    save: function(address, upload, key, answers) {
+        if (answers && answers.length) {
+            const q = this._readQueue(), fresh = [];
+            for (let i = 0; i < answers.length; i += this.BATCH) fresh.push({ address, upload, key, answers: answers.slice(i, i + this.BATCH) });
+            q.push(...fresh);
+            if (!this._writeQueue(q)) this._inMemory = (this._inMemory || []).concat(fresh);   // a phone that will not store: keep them for this page at least
+        }
+        return this.sendWaiting();
+    },
+
+    sendWaiting: function() {
+        const stored = this._readQueue(), extra = this._inMemory || [];
+        const all = stored.concat(extra);
+        const tally = { sent: 0, waiting: 0, tooLate: 0, busy: false };
+        const keep = [];
+        let chain = Promise.resolve();
+        all.forEach((entry) => {
+            chain = chain.then(() => this._post(entry.address, { action: 'review_answers', upload: entry.upload, key: entry.key, answers: entry.answers })
+                .then((j) => {
+                    if (j && j.ok === true) tally.sent += Number(j.saved) || 0;
+                    else if (j && j.code === 'no_review') tally.tooLate += entry.answers.length;     // the Hub will never take these: do not keep asking
+                    else { keep.push(entry); tally.waiting += entry.answers.length; if (j && j.code === 'too_many') tally.busy = true; }
+                }, () => { keep.push(entry); tally.waiting += entry.answers.length; }));
+        });
+        return chain.then(() => {
+            if (this._writeQueue(keep)) this._inMemory = []; else this._inMemory = keep;
+            return tally;
+        });
+    },
+
+    // ------------------------------------------------------------------
+    // 4. THE SCREENS
+    // ------------------------------------------------------------------
+
+    _esc: function(text) { return String(text == null ? '' : text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); },
+    // (_busy: the minutes with more than one spray in them; there the seconds are written too. ReviewBack.busy.)
+    _time: function(iso) { const d = new Date(iso); if (isNaN(d.getTime())) return ''; const more = this._busy && this._busy.has(iso) ? { second: '2-digit' } : {}; try { return d.toLocaleString([], Object.assign({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }, more)); } catch (e) { return d.toString(); } },
+    _gallons: function(g) { return g > 0 ? (g >= 10 ? g.toFixed(0) : g.toFixed(1)) + ' gal' : ''; },
+    // What this kind of source is called: the DISTRICT'S OWN word, handed over by the upload function with
+    // the sources (data.kinds). No word is typed here (BUILD_RULES.md, Rule 8). Not handed over: no word.
+    _kind: function(type, data) { const word = data && data.kinds ? data.kinds[type] : null; return typeof word === 'string' ? word : ''; },
+    _when: function(item) { return [this._time(item.start), this._gallons(item.gallons)].filter(Boolean).join(' · '); },
+
+    // The look is put on the page once (the DOT's review adds its own to it).
+    _styles: function() { if (!document.getElementById('rv-style')) { const st = document.createElement('style'); st.id = 'rv-style'; st.textContent = this.STYLE; document.head.appendChild(st); } },
+    STYLE: `
+      .rv { margin: 0 0 18px; }
+      .rv h2 { font-size: 24px; margin: 0 0 6px; }
+      .rv p { font-size: 19px; line-height: 1.35; margin: 0 0 14px; }
+      .rv .card { background: #fff; border-radius: 16px; padding: 16px; margin: 0 0 14px; box-shadow: 0 1px 0 rgba(0,0,0,.08); }
+      .rv .ln { font-size: 18px; line-height: 1.35; margin: 0 0 8px; }
+      .rv .ln:last-child { margin-bottom: 0; }
+      .rv .card.taps { border: 3px solid #ff40ff; }
+      .rv .card.taps .link { text-align: left; padding: 8px 0 0; }
+      .rv .tap-dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: #ff40ff; margin-right: 8px; vertical-align: -1px; }
+      .rv .tap-note { display: block; color: #9a1a9a; font-weight: 700; }
+      .rv button.near.tapped { border-color: #ff40ff; border-width: 3px; }
+      .rv .link.tap-draw { display: inline; width: auto; padding: 0 0 0 8px; font-size: 16px; }
+      .rv .map { height: 58vh; min-height: 300px; border-radius: 12px; overflow: hidden; background: #0f0f1c; margin: 10px 0; }
+      .rv .link.map-see { display: block; width: 100%; min-height: 44px; text-align: center; padding: 10px 0; font-weight: 800; }
+      .rv.look { position: fixed; inset: 0; margin: 0; z-index: 2000; background: #f2f4f7; display: flex; flex-direction: column; padding: calc(10px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom)); box-sizing: border-box; }
+      .rv.look .map { flex: 1; height: auto; min-height: 0; margin: 8px 0 12px; }
+      .rv.look .key { margin: 0; }
+      .rv.look .big { flex: none; margin: 0; }
+      .rv .kind.drains { background: #00796b; }
+      .rv .kind.drains .n { color: #00796b; width: auto; min-width: 58px; padding: 0 8px; box-sizing: border-box; }
+      .rv .pick button { display: block; width: 100%; margin-top: 10px; padding: 12px 14px; text-align: left; border-radius: 12px; border: 3px solid #8a94a3; background: #fff; font: inherit; color: #3a4350; cursor: pointer; }
+      .rv .pick button b { display: block; font-size: 20px; font-weight: 800; }
+      .rv .pick button small { display: block; font-size: 16px; line-height: 1.3; color: #5a6472; margin-top: 2px; }
+      .rv .seg { display: flex; gap: 8px; margin-top: 10px; }
+      .rv .seg button { flex: 1; height: 54px; border-radius: 12px; border: 3px solid #8a94a3; background: #fff; font: inherit; font-size: 19px; font-weight: 800; color: #3a4350; cursor: pointer; }
+      .rv .seg button[aria-pressed=true] { background: var(--sticker-color); border-color: var(--sticker-color); color: #fff; }
+      .rv .pick button.was { border-color: var(--sticker-color); }
+      .rv .pick button .was-note { color: var(--sticker-color); font-weight: 700; }
+      .rv .link.back { width: auto; min-height: 44px; padding: 8px 14px 8px 0; margin: 0 0 6px; text-align: left; font-weight: 800; }
+      .rv .link.back span { font-size: 26px; line-height: 0; vertical-align: -2px; }
+      .rv .count { background: #fff; border: 3px solid var(--sticker-color, #1565c0); border-radius: 14px; padding: 10px 14px 12px; margin: 0 0 12px; }
+      .rv .count .q { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 0 0 8px; }
+      .rv .count b { font-size: 22px; font-weight: 800; }
+      .rv .count span { font-size: 15px; color: #4b5563; white-space: nowrap; }
+      .rv .count .bar { height: 10px; border-radius: 5px; background: #d5dae0; overflow: hidden; }
+      .rv .count .bar i { display: block; height: 100%; background: var(--sticker-color, #1565c0); }
+      .rv .newq { border-radius: 18px; padding: 16px 18px 18px; margin: 0 0 14px; color: #fff; background: #17365d; border-bottom: 8px solid #f5b301; }
+      .rv .newq.tone-b { background: #6d1f45; border-bottom-color: #4fd1c5; }
+      .rv .newq .new { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; opacity: .9; }
+      .rv .newq .count { background: none; border: 0; padding: 0; margin: 2px 0 10px; }
+      .rv .newq .count .q { display: block; margin: 0 0 8px; }
+      .rv .newq .count b { display: block; font-size: 34px; line-height: 1.1; }
+      .rv .newq .count span { display: block; color: #fff; opacity: .9; font-size: 17px; }
+      .rv .newq .count .bar { background: rgba(255,255,255,.3); }
+      .rv .newq .count .bar i { background: #fff; }
+      .rv .newq h2 { color: #fff; margin: 0; }
+      .rv .newq p { color: #fff; margin: 2px 0 0; }
+      .rv .newq .why { margin-top: 10px; font-weight: 700; }
+      .rv .pick button.near.on { background: #e3f4ea; border-color: #1b7f4b; }
+      .rv .pick button.big { text-align: center; background: var(--sticker-color); border-color: var(--sticker-color); color: #fff; font-size: 21px; font-weight: 800; padding: 16px 14px; }
+      .rv .pick button.near.on b::before { content: '\\2713  '; color: #1b7f4b; }
+      .rv .link { display: block; width: 100%; background: none; border: 0; font: inherit; font-size: 19px; font-weight: 700; color: var(--sticker-color); padding: 12px; text-align: center; cursor: pointer; }
+      .rv .row { display: flex; align-items: stretch; gap: 0; border-top: 1px solid #e3e7ec; }
+      .rv .row:first-of-type { border-top: 0; }
+      .rv .tick { flex: none; width: 64px; border: 0; background: none; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; }
+      .rv .tick span { width: 38px; height: 38px; border-radius: 9px; border: 3px solid #8a94a3; background: #fff; display: block; position: relative; }
+      .rv .tick[aria-checked=true] span { background: var(--green); border-color: var(--green); }
+      .rv .tick[aria-checked=true] span::after { content: ''; position: absolute; left: 10px; top: 2px; width: 10px; height: 20px; border: solid #fff; border-width: 0 5px 5px 0; transform: rotate(45deg); }
+      .rv .name { flex: 1; min-width: 0; border: 0; background: none; text-align: left; font: inherit; padding: 12px 6px; cursor: pointer; color: inherit; }
+      .rv .name b { display: block; font-size: 20px; overflow-wrap: anywhere; }
+      .rv .name small { display: block; font-size: 16px; color: #5a6472; margin-top: 2px; }
+      .rv .name em { font-style: normal; color: var(--sticker-color); font-weight: 700; }
+      .rv .row.no .name b { color: #8a94a3; text-decoration: line-through; }
+      .rv .draw { border-radius: 14px; overflow: hidden; margin: 0 0 12px; border: 1px solid #c9d0d8; line-height: 0; background: #eef1ea; }
+      .rv .draw svg { width: 100%; height: auto; display: block; }
+      .rv .key { font-size: 15px; color: #5a6472; margin: -4px 0 12px; line-height: 1.5; }
+      .rv .key i { display: inline-block; width: 22px; height: 12px; vertical-align: -1px; margin-right: 5px; border-radius: 3px; }
+      .rv .src { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-top: 1px solid #e3e7ec; }
+      .rv .src:first-of-type { border-top: 0; }
+      .rv .src.todo { background: #fff4d6; box-shadow: 0 0 0 8px #fff4d6; border-radius: 6px; animation: rv-nudge .35s; }
+      .rv .src.todo .yn button { border-color: var(--amber); }
+      @keyframes rv-nudge { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+      .rv .badge { flex: none; width: 36px; height: 36px; border-radius: 50%; border: 3px solid; font-weight: 800; font-size: 19px; line-height: 30px; text-align: center; background: #fff; }
+      .rv .src .what { flex: 1; min-width: 0; }
+      .rv .src .what b { display: block; font-size: 19px; overflow-wrap: anywhere; }
+      .rv .src .what small { display: block; font-size: 15px; color: #5a6472; }
+      .rv .yn { flex: none; display: flex; gap: 8px; }
+      .rv .yn button { width: 66px; height: 54px; border-radius: 12px; border: 3px solid #8a94a3; background: #fff; font: inherit; font-size: 20px; font-weight: 800; color: #3a4350; cursor: pointer; }
+      .rv .yn button.yes[aria-pressed=true] { background: var(--green); border-color: var(--green); color: #fff; }
+      .rv .yn button.no[aria-pressed=true] { background: #3a4350; border-color: #3a4350; color: #fff; }
+      .rv .kind { display: flex; align-items: center; gap: 14px; border-radius: 16px; padding: 14px 16px; margin: 0 0 14px; color: #fff; }
+      .rv .kind.one { background: #1565c0; }
+      .rv .kind.many { background: #6a1b9a; }
+      .rv .kind .n { flex: none; width: 58px; height: 58px; border-radius: 14px; background: #fff; font-size: 40px; font-weight: 800; line-height: 58px; text-align: center; }
+      .rv .kind.one .n { color: #1565c0; }
+      .rv .kind.many .n { color: #6a1b9a; }
+      .rv .kind b { display: block; font-size: 23px; line-height: 1.15; }
+      .rv .kind small { display: block; font-size: 17px; font-weight: 600; margin-top: 3px; opacity: .95; }
+      .rv .box { border-radius: 16px; padding: 18px; color: #fff; font-size: 22px; font-weight: 700; line-height: 1.3; margin: 0 0 14px; }
+      .rv .box.green { background: var(--green); } .rv .box.amber { background: var(--amber); }
+      .rv .box small { display: block; font-size: 18px; font-weight: 600; margin-top: 8px; }
+      .rv .card.todo { border: 3px solid var(--amber); margin: 0 0 14px; }
+      .rv .card.todo b { font-size: 22px; }
+      .rv .card.todo .ln { margin: 2px 0 12px; }
+      .rv .card.todo .big { margin: 0; }
+      .rv .or { display: flex; align-items: center; gap: 12px; margin: 20px 0 14px; font-size: 18px; color: #4b5563; }
+      .rv .or::before, .rv .or::after { content: ''; flex: 1; height: 2px; background: #c5cbd3; }
+      .rv-over { position: fixed; inset: 0; background: rgba(20,24,31,.6); display: flex; align-items: flex-end; z-index: 2000; }      /* (above a map on the page: the map's own layers go up to 1000) */
+      .rv-over .sheet { background: #f2f4f7; width: 100%; max-width: 560px; margin: 0 auto; border-radius: 18px 18px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-height: 92%; overflow: auto; }
+      body.reviewing #step, body.reviewing #pick-label, body.reviewing #again, body.reviewing .hint, body.reviewing #file-name, body.reviewing #back { display: none !important; }
+    `,
+
+    // THE BAND at the top of a question screen (Nov 25 2026): what KIND of question this is, to be
+    // taken in at a glance by a tech who will not read. A big number says how many sources the work
+    // touched. Blue with a 1: a quick list, already ticked. Purple with 2 or more: look at the
+    // drawing and answer each one. The number and the words carry it too, never the colour alone.
+    // touched: how many sources. small: the line under the title. id: the element's id.
+    band: function(touched, small, id) {
+        const one = touched === 1;
+        return `<div class="kind ${one ? 'one' : 'many'}" id="${id}"><div class="n" aria-hidden="true">${Number(touched)}</div><div><b>Touched ${one ? 'ONE source' : Number(touched) + ' sources'}</b><small>${this._esc(small)}</small></div></div>`;
+    },
+
+    _key: '<p class="key"><i style="background:#ffd400"></i>spray &nbsp;&nbsp; <i style="background:#d5dae0;border:1px solid #9aa3ae"></i>not touched &nbsp;&nbsp; <b>- - -</b> truck</p>',
+
+    // opts: { address, upload, key, mount, done }.  mount: the element the review draws itself into.
+    // done: called when the tech taps Done on the last screen and the review has cleared itself away.
+    // Returns a promise that settles when the offer is on the screen (or when there is nothing to ask).
+    // HOW FAR BACK EVERYTHING IS SETTLED, for the Hub to remember (no screen needed).
+    // The moment the oldest spray still waiting began; with none waiting, the end of what
+    // the phone was handed. The upload function starts the next review there, so a spray
+    // left waiting is asked again at every upload, however old it is.
+    settledTo: function(plan, data) {
+        const starts = [...plan.clean, ...plan.mixed, ...plan.none, ...plan.tapped].map((i) => Date.parse(i.start)).filter((t) => isFinite(t));      // (a spray his taps answered is not settled until he saves)
+        const t = starts.length ? Math.min(...starts) : Date.parse(data && data.new_to);
+        return isFinite(t) ? new Date(t).toISOString() : null;
+    },
+    MAX_ROUNDS: 20,                         // a long history is handed over in parts; this many parts in one go at most
+
+    begin: function(opts, round) {
+        round = round || 0;
+        const self = this, mount = opts.mount;
+        this._styles();
+        mount.className = 'rv';                     // whatever the page put here ("Getting your sprays") stays until there is an answer
+        mount.onclick = (e) => ReviewMap.see(this, e);      // one listener for every "Show me the map" button (set, not added: a second upload begins here again)
+        const mine = this._asked = (this._asked || 0) + 1;      // a later begin (a new upload) or cancel() makes this one stale
+        return this._post(opts.address, { action: 'review_data', upload: opts.upload, key: opts.key }).then((data) => {
+            if (mine !== self._asked) return;       // he picked another file while this was on its way: draw nothing
+            if (!data || data.ok !== true) return self._offerWaiting(mount);
+            const plan = self.plan(data);
+            const count = plan.clean.length + plan.mixed.length + plan.none.length + plan.tapped.length;
+            // Tell the Hub how far back this unit is settled (only a Hub that asks for it sends "map").
+            const settled = data.map ? self.settledTo(plan, data) : null;
+            const told = settled ? self._post(opts.address, { action: 'review_settled', upload: opts.upload, key: opts.key, settled_to: settled, map: data.map }).then((j) => !!j && j.ok === true, () => false) : Promise.resolve(false);
+            if (count === 0) {
+                // Nothing to ask in this part. If the Hub has more of the unit's history, get the next part.
+                if (data.more && round < self.MAX_ROUNDS) {
+                    return told.then((ok) => {
+                        if (mine !== self._asked) return;
+                        if (ok) return self.begin(opts, round + 1);
+                        self.forgetLast(); return self._offerWaiting(mount);
+                    });
+                }
+                self.forgetLast(); return self._offerWaiting(mount);
+            }
+            self.rememberLast(opts, data.unit_name);        // so the sprays can be answered later, if he leaves now
+            self._busy = ReviewBack.busy([...plan.clean, ...plan.mixed, ...plan.none, ...plan.tapped].map((x) => x.start));
+            self._state = { opts, data, plan, mount, yes: {}, tapYes: {}, at: {}, was: {}, wasAt: {}, steps: [], inner: null, mixedAt: 0, treated: 0, notTreated: 0, last: { sent: 0, waiting: 0, tooLate: 0, busy: false } };     // yes: { '<spray start>': { source id: true | false } }; tapYes: the same, for a spray his taps answered, once he CHANGED an answer on the last screen (kept apart from yes: going Back never undoes it)
+            self._showOffer();
+        }, () => { if (mine === self._asked) self._offerWaiting(mount); });
+    },
+
+    // A review that is still being fetched must not draw itself: the page is doing something else now.
+    cancel: function() { this._asked = (this._asked || 0) + 1; },
+
+    // Nothing new to ask: but if answers from an earlier visit are still on the phone, offer to send them.
+    _offerWaiting: function(mount) {
+        const n = this.waitingCount();
+        if (!n) { mount.innerHTML = ''; return; }
+        mount.className = 'rv';
+        this._styles();
+        mount.innerHTML = `<div class="box amber" id="rv-wait">${n} answer${n === 1 ? '' : 's'} from before ${n === 1 ? 'is' : 'are'} still on this phone.</div><button class="big" id="rv-send" type="button">Send answers</button>`;
+        mount.querySelector('#rv-send').onclick = () => {
+            mount.querySelector('#rv-send').textContent = 'Sending…';
+            this.sendWaiting().then((t) => {
+                if (t.waiting) { mount.querySelector('#rv-send').textContent = 'Send answers'; mount.querySelector('#rv-wait').textContent = 'No signal. Answers are still on this phone. Try again later.'; }
+                else mount.innerHTML = `<div class="box green">Answers sent.</div>`;
+            });
+        };
+    },
+
+    // THE WAY BACK IN (ReviewLast, above): the upload with sprays still waiting is remembered on this phone.
+    rememberLast: function(opts, name) { ReviewLast.remember(this.LAST_KEY, opts, name); },
+    forgetLast: function() { ReviewLast.forget(this.LAST_KEY); },
+    lastOpen: function() { return ReviewLast.open(this.LAST_KEY); },
+
+    // He tapped "Not now": the sprays are still waiting, and the page says so and stays open to them.
+    _showWaiting: function() {
+        const st = this._state, n = st.plan.clean.length + st.plan.mixed.length + st.plan.none.length;
+        st.mount.innerHTML = `
+          <div class="box amber" id="rv-waiting">${n} spray${n === 1 ? ' is' : 's are'} waiting for your answer<small>Until you answer, the Hub cannot count ${n === 1 ? 'it' : 'them'} on any source.</small></div>
+          <button class="big" id="rv-start" type="button">${ReviewLast.GO.truck}</button>`;
+        st.mount.querySelector('#rv-start').onclick = () => ReviewBack.start(this);
+        const step = document.getElementById('step');
+        if (step) step.textContent = 'Uploaded. You can pick another file, or close this page and answer later.';
+    },
+
+    _showOffer: function() {
+        const st = this._state, n = st.plan.clean.length + st.plan.mixed.length + st.plan.none.length, t = st.plan.tapped.length;
+        const sprays = (k) => k + (k === 1 ? ' spray' : ' sprays');
+        st.mount.innerHTML = `
+          <div class="card" id="rv-offer">
+            <h2>${n === 0 ? `Your taps answered ${t === 1 ? 'your spray' : 'all ' + sprays(t)}` : `${sprays(n)} ${st.plan.none.length ? 'to check' : 'touched a source'}`}</h2>
+            <p>${n === 0 ? 'Check what they said, then save. Nothing is saved until you do.' : 'Tell the Hub what you treated. It takes a minute.'}</p>
+            ${n > 0 && t > 0 ? `<p id="rv-offer-taps">Your taps answered ${sprays(t)} more.</p>` : ''}
+            <button class="big" id="rv-start" type="button" style="margin-bottom:4px">${ReviewLast.GO.truck}</button>
+            <button class="link" id="rv-skip" type="button">Not now</button>
+          </div>`;
+        st.mount.querySelector('#rv-start').onclick = () => ReviewBack.start(this);
+        st.mount.querySelector('#rv-skip').onclick = () => this._showWaiting();
+    },
+
+    // What ReviewMap (above) asks of a review. The scene for a spray: the swath, the truck's path, the sources the
+    // question asks about (bold, with the drawing's letters), and the other sources nearby, faint.
+    mapScene: function(item, map) {
+        map = map || {};
+        const good = (p) => Array.isArray(p) && isFinite(Number(p[0])) && isFinite(Number(p[1]));
+        const ring = (list) => (Array.isArray(list) ? list.filter(good).map((p) => [Number(p[0]), Number(p[1])]) : []);
+        const work = { points: ((item.spray || {}).points || []).map((p) => [Number(p.lat), Number(p.lon)]).filter(good), apart: false, reaches: [],
+            bands: (item.band.pieces || []).map((piece) => ring(piece.latlon)).filter((b) => b.length >= 3) };
+        const mine = new Map(item.sources.map((s) => [s.id, s]));
+        const lists = { polygon: map.fields || [], polyline: map.polylines || [], ps: map.pointSites || [] };
+        const shapeOf = (type, f) => (type === 'ps' ? (good([f.lat, f.lon]) ? [Number(f.lat), Number(f.lon)] : null) : (ring(f.points).length >= (type === 'polygon' ? 3 : 2) ? ring(f.points) : null));
+        const asked = [], faint = [];
+        for (const s of item.sources) {                         // in the order of his Yes / No list (listed: a list he picks from by letter)
+            const f = (lists[s.type] || []).find((x) => x.id === s.id), shape = f ? shapeOf(s.type, f) : null;
+            if (shape) asked.push({ id: s.id, type: s.type, letter: item.sources.length > 1 || item.listed ? s.letter : '', color: s.color, shape });
+        }
+        for (const type of ['polygon', 'polyline', 'ps']) for (const f of lists[type]) {
+            if (mine.has(f.id)) continue;
+            const shape = shapeOf(type, f);
+            if (shape) faint.push({ id: f.id, type, shape });
+        }
+        return { work, asked, faint };
+    },
+    _mapScene: function(item) { return this.mapScene(item, this._state.data.sources); },
+    _mapKey: function() { return '<i style="background:#ffd400"></i>spray &nbsp;&nbsp; <i style="background:none;border:2px dashed #6b7280;box-sizing:border-box"></i>not asked about &nbsp;&nbsp; <b>- - -</b> truck'; },
+
+    // What ReviewBack (above) asks of a review. The flow here: his Yes / No answers, and how far the screens have got.
+    // NOTHING goes to the Hub until he taps Save on the last screen ("Check, then save").
+    BACK_ID: 'rv-back',
+    _flow: function() { const st = this._state; return JSON.stringify({ yes: st.yes, at: st.at, cleanDone: !!st.cleanDone, mixedAt: st.mixedAt }); },
+    _restore: function(f) { const st = this._state; st.yes = f.yes; st.at = f.at; st.cleanDone = f.cleanDone; st.mixedAt = f.mixedAt; },
+    // He is going back: what he said on the way here is kept aside, to be shown on the screens he passes again.
+    _leave: function() { const st = this._state; for (const k of Object.keys(st.yes)) st.was[k] = Object.assign({}, st.was[k], st.yes[k]); Object.assign(st.wasAt, st.at); },
+
+    _next: function() {
+        const st = this._state;
+        this._pictures = [];                 // the screen before this one is gone, and its drawings with it
+        const [key, show] = this._ladder();
+        ReviewBack.step(this, key);
+        show();
+        ReviewBack.add(this);
+    },
+    // Which screen is next: [which question it is (null: not a question), how to show it].
+    _ladder: function() {
+        const st = this._state;
+        if (st.plan.clean.length && !st.cleanDone) return ['clean', () => this._showClean()];
+        if (st.mixedAt < st.plan.mixed.length) return ['mixed:' + st.plan.mixed[st.mixedAt].start, () => this._showMixed(st.plan.mixed[st.mixedAt])];
+        const ask = this.whatAt(st.data, st.plan, st.yes, st.at).find((x) => !x.answered);
+        if (ask) return ['at:' + ask.item.start, () => ReviewAt.what(this, Object.assign({}, ask.item, { near: [], around: ask.around, picks: ask.picks, afterNo: ask.item.sources.length > 0 }))];
+        return [null, () => this._showCheck()];
+    },
+    // How many questions are left, the one on the screen included (ReviewBack.count).
+    _left: function() {
+        const st = this._state;
+        return (st.plan.clean.length && !st.cleanDone ? 1 : 0) + (st.plan.mixed.length - st.mixedAt) + this.whatAt(st.data, st.plan, st.yes, st.at).filter((x) => !x.answered).length;
+    },
+
+    // What ReviewAt (above) asks of a review. A spray runs along a path: it can be at more than one source.
+    // Did he tap this source, Treated, for this spray? (The same test as plan(): tapOn.)
+    _atTapped: function(item, source) { const t = this.tapOn(this._state.data, source.type, source.id, Date.parse(item.start), Date.parse(item.end)); return !!t && t.tap === 'treated'; },
+    _atKinds: function(item) { return ReviewAt.ORDER.filter((k) => k !== 'sd' && item.around[k].length > 0); },      // (never the second kind of point: a truck does not treat those)
+    _atSeveral: function() { return true; },
+    _atName: function() { return 'spray'; },
+    _atFrom: function() { return 'from your spray'; },
+    _atWord: function(kind, count, lower) { return ReviewAt.word(this._state.data, kind, count, lower); },
+    _atTitle: function(item) { return `<h2>Spray · ${this._esc(this._time(item.start))}</h2><p>${this._esc(this._gallons(item.gallons))}</p>`; },
+    _atKey: function() { return this._key; },
+    _atMap: function() { return null; },
+    _atWas: function(item) { const was = this._state.wasAt[item.start]; return was ? (was.picks.length ? was.picks.map((p) => p.id) : 'none') : undefined; },
+    // picks: every source he said the spray was at (none: not at a source).
+    _atSay: function(item, picks) {
+        this._state.at[item.start] = { picks: picks.map((p) => ({ id: p.id, type: p.type, name: p.name, feet: p.feet })), done: true };
+        this._next();
+    },
+    _addBack: function(inner) { ReviewBack.add(this, inner); },
+    _draw: function(picture) { return ReviewMap.button(this, picture, this.drawing(picture, this._state.data.sources)); },
+
+    // Sprays that touched one source each: one list, already ticked.
+    _showClean: function() {
+        const st = this._state, items = st.plan.clean;
+        const on = items.map((item) => (st.was[item.start] || {})[item.sources[0].id] !== false);      // (unticked before, and back here: still unticked)
+        const rows = items.map((item, i) => `
+          <div class="row${on[i] ? '' : ' no'}" data-i="${i}">
+            <button class="tick" type="button" role="checkbox" aria-checked="${on[i]}" aria-label="Treated: ${this._esc(item.sources[0].name)}"><span></span></button>
+            <button class="name" type="button"><b>${this._esc(item.sources[0].name)}</b><small>${this._esc(this._when(item))} · <em>see drawing</em></small>${item.observedTap ? `<small class="tap-note">${this.TAP_NOTE}</small>` : ''}</button>
+          </div>`).join('');
+        st.mount.innerHTML = `
+          ${this.band(1, items.length + (items.length === 1 ? ' spray' : ' sprays') + '. Already ticked for you.', 'rv-kind')}
+          <h2>Did you treat ${items.length === 1 ? 'this' : 'these'}?</h2>
+          <p><b>Untick</b> any you did <b>not</b> treat.</p>
+          <div class="card" style="padding:4px 10px 4px 0">${rows}</div>
+          <button class="big" id="rv-save" type="button"></button>`;
+        const save = st.mount.querySelector('#rv-save');
+        const label = () => { const n = on.filter(Boolean).length; save.textContent = n === 0 ? 'None of these' : `Yes, I treated ${n === items.length && n > 1 ? 'all ' + n : n}`; };
+        label();
+        st.mount.querySelectorAll('.row').forEach((row) => {
+            const i = Number(row.dataset.i);
+            row.querySelector('.tick').onclick = (e) => { on[i] = !on[i]; e.currentTarget.setAttribute('aria-checked', String(on[i])); row.classList.toggle('no', !on[i]); label(); };
+            row.querySelector('.name').onclick = () => this._showDrawing(items[i]);
+        });
+        save.onclick = () => {
+            items.forEach((item, i) => { st.yes[item.start] = { [item.sources[0].id]: on[i] }; });
+            st.cleanDone = true;
+            this._next();
+        };
+        window.scrollTo(0, 0);
+    },
+
+    TAP_NOTE: 'You tapped Observed here, and your truck sprayed over it.',
+
+    // One drawing in a sheet over the list, with a Close button.
+    _showDrawing: function(item) {
+        const st = this._state, over = document.createElement('div');
+        over.className = 'rv rv-over';
+        over.innerHTML = `<div class="sheet"><h2>${this._esc(item.sources[0].name)}</h2><p>${this._esc(this._when(item))}</p>
+          ${this._draw(item)}${this._key}
+          <button class="big" type="button" id="rv-close">Close</button></div>`;
+        over.querySelector('#rv-close').onclick = () => over.remove();
+        over.onclick = (e) => { if (e.target === over) over.remove(); else ReviewMap.see(this, e); };      // (a sheet is not inside the review's part of the page: its taps are sent on)
+        document.body.appendChild(over);
+    },
+
+    // A spray that touched more than one source: asked by itself, Yes / No for each.
+    _showMixed: function(item) {
+        const st = this._state, total = st.plan.mixed.length, at = st.mixedAt + 1;
+        const before = Object.assign({}, st.was[item.start], st.yes[item.start]), answer = {};
+        item.sources.forEach((s) => { if (typeof before[s.id] === 'boolean') answer[s.id] = before[s.id]; else if (s.barely) answer[s.id] = false; });      // (back here: what he said before is shown)
+        const rows = item.sources.map((s) => `
+          <div class="src" data-id="${this._esc(s.id)}">
+            <div class="badge" style="border-color:${s.color};color:${s.color}">${s.letter}</div>
+            <div class="what"><b>${this._esc(s.name)}</b><small>${this._esc([this._kind(s.type, st.data), s.barely ? 'barely touched' : ''].filter(Boolean).join(' · '))}</small>${(item.observedTap || []).includes(s.id) ? `<small class="tap-note">${this.TAP_NOTE}</small>` : ''}</div>
+            <div class="yn"><button class="yes" type="button" aria-pressed="${answer[s.id] === true}">Yes</button><button class="no" type="button" aria-pressed="${answer[s.id] === false}">No</button></div>
+          </div>`).join('');
+        st.mount.innerHTML = `
+          ${this.band(item.sources.length, at + ' of ' + total + '. Answer Yes or No for each one.', 'rv-kind')}
+          <h2>Spray · ${this._esc(this._time(item.start))}</h2>
+          ${this._gallons(item.gallons) ? `<p>${this._esc(this._gallons(item.gallons))}</p>` : ''}
+          ${this._draw(item)}${this._key}
+          <div class="card"><p style="margin-bottom:4px"><b>Which did you treat?</b> Tap Yes or No for every one.</p>${rows}</div>
+          <button class="big off" id="rv-next" type="button"></button>`;
+        const next = st.mount.querySelector('#rv-next');
+        // Until every source has an answer the button is grey and SAYS which ones are missing.
+        const missing = () => item.sources.filter((s) => typeof answer[s.id] !== 'boolean');
+        const ready = () => {
+            const left = missing(), letters = left.map((s) => s.letter);
+            next.classList.toggle('off', left.length > 0);
+            next.textContent = left.length === 0 ? 'Next'
+                : 'Answer ' + (letters.length === 1 ? letters[0] : letters.slice(0, -1).join(', ') + ' and ' + letters[letters.length - 1]) + ' first';
+            st.mount.querySelectorAll('.src').forEach((row) => { if (typeof answer[row.dataset.id] === 'boolean') row.classList.remove('todo'); });
+        };
+        st.mount.querySelectorAll('.src').forEach((row) => {
+            const id = row.dataset.id, yes = row.querySelector('.yes'), no = row.querySelector('.no');
+            const set = (v) => { answer[id] = v; yes.setAttribute('aria-pressed', String(v === true)); no.setAttribute('aria-pressed', String(v === false)); ready(); };
+            yes.onclick = () => set(true); no.onclick = () => set(false);
+        });
+        ready();
+        next.onclick = () => {
+            if (missing().length > 0) {                     // tapped too early: point at the ones still waiting
+                let first = null;
+                st.mount.querySelectorAll('.src').forEach((row) => { if (typeof answer[row.dataset.id] !== 'boolean') { row.classList.remove('todo'); void row.offsetWidth; row.classList.add('todo'); first = first || row; } });
+                if (first && first.scrollIntoView) first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                return;
+            }
+            st.yes[item.start] = answer;
+            st.mixedAt++;
+            this._next();
+        };
+        window.scrollTo(0, 0);
+    },
+
+    // THE LAST SCREEN: "Check, then save" (Nov 30 2026). What he said, counted, before any of it goes to the Hub.
+    // Returns { answers, treated, notTreated, sources, sprays, gallons }: sources is how many different sources got a Yes.
+    //   picked: how many sprays he put on a source himself ("What was it at?").
+    // A spray that touched nothing, where he looked at what was close by and said "Not at a source": that is his No
+    // for each source he was shown, and it is sent as such (so the Hub knows the spray has been answered for).
+    // tapYes: what he changed, on the last screen, of what his taps answered ({ '<spray start>': { source id: true | false } }).
+    // taps: { sprays, yes, no }: what his taps (as changed) answered, counted apart for the last screen's own line.
+    totals: function(plan, yes, at, data, reach, tapYes) {
+        const out = { answers: [], treated: 0, notTreated: 0, sources: 0, sprays: 0, gallons: 0, picked: 0, taps: { sprays: 0, yes: 0, no: 0 } }, green = new Set();
+        for (const item of [...plan.clean, ...plan.mixed, ...(plan.tapped || [])]) {
+            const said = item.tapped ? Object.assign({}, item.tapped, (tapYes || {})[item.start]) : yes[item.start];
+            out.answers.push(...this.answersFor(item, said));
+            out.sprays++; out.gallons += item.gallons;
+            if (item.tapped) out.taps.sprays++;
+            for (const s of item.sources) {
+                if (said[s.id] === true) { out.treated++; green.add(s.id); } else out.notTreated++;
+                if (item.tapped) out.taps[said[s.id] === true ? 'yes' : 'no']++;
+            }
+        }
+        for (const x of this.whatAt(data, plan, yes, at, reach)) {
+            if (x.item.sources.length === 0) { out.sprays++; out.gallons += x.item.gallons; }
+            for (const p of x.picks) { out.answers.push(this._answer(x.item, p, true, true)); out.treated++; green.add(p.id); }
+            if (x.picks.length > 0) out.picked++;
+            else if (x.item.sources.length === 0) {
+                const shown = this.around(x.item, (data || {}).sources, this.pickFeet(data), reach || DotReach, new Set());
+                for (const k of ['polygon', 'ps', 'polyline']) for (const s of shown[k]) out.answers.push(this._answer(x.item, s, false, true));
+            }
+        }
+        out.sources = green.size;
+        return out;
+    },
+    _showCheck: function() {
+        const st = this._state, t = this.totals(st.plan, st.yes, st.at, st.data, null, st.tapYes);
+        const n = (count, one, many) => count + ' ' + (count === 1 ? one : many);
+        const tapsCard = t.taps.sprays === 0 ? '' : `<div class="card taps" id="rv-taps"><p class="ln"><b>Your taps answered ${n(t.taps.sprays, 'spray', 'sprays')}</b></p>
+            <p class="ln">Yes for ${n(t.taps.yes, 'source', 'sources')}${t.taps.no ? `. No for ${t.taps.no} your truck touched that you did not tap` : ''}.</p>
+            <button class="link" id="rv-taps-see" type="button">See or change</button></div>`;
+        st.mount.innerHTML = `
+          <h2>Check, then save</h2>
+          <div class="card" id="rv-green"><p class="ln"><b>${t.sources === 0 ? 'No source is marked.' : `Yes for ${t.sources} source${t.sources === 1 ? '' : 's'}.`}</b></p>
+            <p class="ln">You said Yes ${t.treated} ${t.treated === 1 ? 'time' : 'times'} and No ${t.notTreated} ${t.notTreated === 1 ? 'time' : 'times'}.</p></div>
+          <div class="card" id="rv-sprays"><p class="ln"><b>${t.sprays} spray${t.sprays === 1 ? '' : 's'}</b>${this._gallons(t.gallons) ? ' · ' + this._esc(this._gallons(t.gallons)) + ' sprayed' : ''}</p>
+            ${t.picked ? `<p class="ln" id="rv-picked">${t.picked} spray${t.picked === 1 ? '' : 's'} you put on a source close by yourself: saved as Yes for ${t.picked === 1 ? 'it' : 'them'}.</p>` : ''}</div>
+          ${tapsCard}
+          <button class="big" id="rv-save-all" type="button">Save</button>`;
+        const see = st.mount.querySelector('#rv-taps-see');
+        if (see) see.onclick = () => this._showTaps();
+        st.mount.querySelector('#rv-save-all').onclick = () => {
+            st.treated = t.treated; st.notTreated = t.notTreated;
+            st.sending = this.save(st.opts.address, st.opts.upload, st.opts.key, t.answers).then((x) => { st.last = x; st.sentTotal = (st.sentTotal || 0) + x.sent; });
+            this._showDone();
+        };
+        window.scrollTo(0, 0);
+    },
+
+    // WHAT HIS TAPS ANSWERED, spray by spray, opened from the last screen. Any answer can be changed with one tap.
+    // A dot in the tapped colour: he tapped that source on the map. Done goes back to "Check, then save"; nothing is saved here.
+    _showTaps: function() {
+        const st = this._state, items = st.plan.tapped;
+        const said = (item) => Object.assign({}, item.tapped, st.tapYes[item.start]);
+        st.mount.innerHTML = `
+          <h2>What your taps answered</h2>
+          <p>Tap <b>Yes</b> or <b>No</b> to change one. <i class="tap-dot"></i> You tapped it on the map.</p>
+          ${items.map((item, i) => `<div class="card"><p class="ln"><b>Spray · ${this._esc(this._when(item))}</b> <button class="link tap-draw" type="button" data-i="${i}">see drawing</button></p>
+            ${item.sources.map((s) => `<div class="src tap-row" data-i="${i}" data-id="${this._esc(s.id)}">
+              <div class="what"><b>${item.tapped[s.id] ? '<i class="tap-dot"></i>' : ''}${this._esc(s.name)}</b><small>${this._esc(this._kind(s.type, st.data))}</small></div>
+              <div class="yn"><button class="yes" type="button" aria-pressed="${said(item)[s.id] === true}">Yes</button><button class="no" type="button" aria-pressed="${said(item)[s.id] !== true}">No</button></div>
+            </div>`).join('')}</div>`).join('')}
+          <button class="big" id="rv-taps-done" type="button">Done</button>`;
+        st.mount.querySelectorAll('.tap-row').forEach((row) => {
+            const item = items[Number(row.dataset.i)], id = row.dataset.id, yes = row.querySelector('.yes'), no = row.querySelector('.no');
+            const set = (v) => { st.tapYes[item.start] = Object.assign({}, st.tapYes[item.start], { [id]: v }); yes.setAttribute('aria-pressed', String(v)); no.setAttribute('aria-pressed', String(!v)); };
+            yes.onclick = () => set(true); no.onclick = () => set(false);
+        });
+        st.mount.querySelectorAll('.tap-draw').forEach((b) => { b.onclick = () => this._showDrawing(items[Number(b.dataset.i)]); });
+        st.mount.querySelector('#rv-taps-done').onclick = () => { this._showCheck(); ReviewBack.add(this); };      // (the last screen again, with its Back button, as _next() draws it)
+        window.scrollTo(0, 0);
+    },
+
+    _showDone: function() {
+        const st = this._state;
+        st.mount.innerHTML = `<div class="box amber" id="rv-result">Saving…</div>`;
+        const finish = () => {
+            const t = st.last, said = `${st.treated} treated, ${st.notTreated} not.`;
+            let html;
+            if (t.waiting && t.busy) html = `<div class="box amber" id="rv-result">The Hub is busy. Your answers are kept on this phone.<small>${said} Tap Send answers in an hour.</small></div><button class="big" id="rv-again" type="button">Send answers</button>`;
+            else if (t.waiting) html = `<div class="box amber" id="rv-result">No signal. Your answers are kept on this phone.<small>${said} Tap Send answers when you have signal.</small></div><button class="big" id="rv-again" type="button">Send answers</button>`;
+            else if (t.tooLate && !st.sentTotal) html = `<div class="box amber" id="rv-result">Too late to save these answers.<small>You will be asked again after your next upload.</small></div>`;
+            else if (st.data.more) html = `<div class="box green" id="rv-result">Saved. ${said}</div><div class="box amber" id="rv-more">More sprays are waiting for your answer</div><button class="big" id="rv-more-go" type="button">${ReviewLast.GO.truck}</button>`;
+            else { html = `<div class="box green" id="rv-result">Saved. ${said}</div>`; this.forgetLast(); }     // nothing left waiting from this upload
+            st.mount.innerHTML = html + `<button class="link" id="rv-finish" type="button">Done</button>`;
+            const next = st.mount.querySelector('#rv-more-go');
+            if (next) next.onclick = () => { document.body.classList.remove('reviewing'); st.mount.innerHTML = `<div class="box amber" id="rv-result">Getting more sprays…</div>`; this.begin(st.opts); };
+            st.mount.querySelector('#rv-finish').onclick = () => {
+                st.mount.innerHTML = ''; document.body.classList.remove('reviewing'); ReviewBack.disarm(); window.scrollTo(0, 0);
+                if (typeof st.opts.done === 'function') st.opts.done();     // the page puts its own top line back ("All done.")
+            };
+            const again = st.mount.querySelector('#rv-again');
+            if (again) again.onclick = () => { again.textContent = 'Sending…'; st.sending = this.sendWaiting().then((x) => { st.last = x; st.sentTotal = (st.sentTotal || 0) + x.sent; }); st.sending.then(finish); };
+        };
+        st.sending.then(finish, finish);
+        window.scrollTo(0, 0);
+    }
+};
+
+if (typeof module !== 'undefined') module.exports = SprayReview;

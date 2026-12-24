@@ -127,6 +127,8 @@ var MADxField = (function () {
             if (!item) return '';
             return JSON.stringify({ lines: cardLines(FieldMap.describe(item)) });
         },
-        count: function () { return items.length; }
+        count: function () { return items.length; },
+        // The sources as they were taken in, for the review's bridge (reviewBridge.js.txt). Not for the app.
+        _items: function () { return items; }
     };
 })();

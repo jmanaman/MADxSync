@@ -18,7 +18,15 @@
 //                           the Hub's files, exact copies
 //     fieldBridge.js.txt    the app's own: carries the question in and the answer out
 //
-//  THE HUB'S FIVE FILES ARE HELD TO A FINGERPRINT (hubFingerprints, below), and the
+//  Since App 5 (Dec 23 2026) it also runs the Hub's SPRAY REVIEW, to count a
+//  truck's sprays as it works: which sprays there are, what each touched, and
+//  how each is to be asked about.
+//     unitLines.js.txt  truckBand.js.txt   the Hub's files (in MADxSync/Rules: the
+//                           same two copies the rule check runs, not second copies)
+//     dotReach.js.txt  sprayReview.js.txt  the Hub's files, exact copies
+//     reviewBridge.js.txt   the app's own: carries the unit's rows in and the count out
+//
+//  THE HUB'S FILES ARE HELD TO A FINGERPRINT (hubFingerprints, below), and the
 //  Hub's own tests hold its files to the same ones. To take a new file from the Hub:
 //     1. copy the Hub's js/<name> into MADxSync/Field, with .txt on the end of its name
 //     2. change its fingerprint below to the one the Hub's check prints
@@ -56,6 +64,66 @@ struct MapPicture {
     var fillOpacity: Double
 }
 
+/// One source a spray touched, as the Hub's review hands it over.
+struct TallySource: Equatable {
+    let id: String
+    let type: String         // polygon, polyline or ps
+    let name: String
+    let barely: Bool         // the swath only just clipped it
+    let letter: String       // A, B, C: its letter in a drawing
+    let color: String
+}
+
+/// One spray the app has counted, with what it touched.
+struct TallySpray: Equatable {
+    let start: String        // when the valve opened, as the unit logged it. This is what names the spray.
+    let end: String
+    let gallons: Double
+    let sources: [TallySource]
+}
+
+/// One stretch of a spray's swath: its shape, and the Hub's colour for the valves that were open over it.
+struct SwathPiece {
+    let type: String         // BTI (valve 1), OIL (valve 2) or BTI_OIL (both): the Hub's own words for them
+    let color: String        // the Hub's colour for that (its js/config.js SPRAY_COLORS)
+    let points: [CLLocationCoordinate2D]
+}
+
+/// One spray's swath, to draw on the map.
+struct MapSwath: Equatable {
+    let start: String
+    let kind: String         // clean (one source), mixed (more than one) or none
+    let pieces: [SwathPiece]
+
+    static func == (a: MapSwath, b: MapSwath) -> Bool {
+        a.start == b.start && a.kind == b.kind && a.pieces.count == b.pieces.count
+            && a.pieces.map({ $0.color }) == b.pieces.map({ $0.color }) && a.pieces.map({ $0.points.count }) == b.pieces.map({ $0.points.count })
+    }
+}
+
+/// The running count of a truck's sprays, sorted the way the Hub's review sorts them.
+struct SprayTally: Equatable {
+    var rows = 0                      // spray rows read from the unit
+    var clean: [TallySpray] = []      // touched one source each
+    var mixed: [TallySpray] = []      // touched more than one source
+    var noSource = 0                  // touched no source
+    var dry = 0                       // a click of the switch with nothing coming out: not a spray
+    var swaths: [MapSwath] = []
+
+    var isEmpty: Bool { clean.isEmpty && mixed.isEmpty && noSource == 0 }
+
+    /// The sources of the one-source sprays, each once, in the order first sprayed.
+    var cleanNames: [String] {
+        var seen = Set<String>(), out: [String] = []
+        for spray in clean {
+            guard let s = spray.sources.first, !seen.contains(s.id) else { continue }
+            seen.insert(s.id)
+            out.append(s.name)
+        }
+        return out
+    }
+}
+
 /// One line of the card for a tapped source.
 struct CardLine: Identifiable, Equatable {
     let id: Int
@@ -68,21 +136,25 @@ struct CardLine: Identifiable, Equatable {
 final class FieldBook {
 
     /// The files, in the order they are run.
-    static let fileNames = ["config.js", "utils.js", "sourceWords.js", "sourceNotes.js", "fieldMap.js", "fieldBridge.js"]
+    static let fileNames = ["config.js", "utils.js", "sourceWords.js", "sourceNotes.js", "fieldMap.js", "fieldBridge.js",
+                            "unitLines.js", "truckBand.js", "dotReach.js", "sprayReview.js", "reviewBridge.js"]
 
-    /// The Hub's five files, each with the fingerprint (SHA-256) of the file exactly as the Hub's repo holds it.
-    /// These are the files as of Hub 427. The Hub's tests/static/check_repo.mjs holds the same five.
+    /// The Hub's files that are kept in MADxSync/Field, each with the fingerprint (SHA-256) of the file exactly as
+    /// the Hub's repo holds it. These are the files as of Hub 428. The Hub's tests/static/check_repo.mjs holds the
+    /// same ones. (unitLines.js and truckBand.js are held by Rules/RuleBook.swift.)
     static let hubFingerprints: [String: String] = [
         "config.js": "b94e55e828e683d292b741384782f00496f5123ac60b2d0ec7088b3f4b7ec6dc",
         "utils.js": "bf25a128d7f95921f5ddb61bf40314965daf0e2cbb3a858020cbdb4ee525b84b",
         "sourceWords.js": "b0311de071d8631bfe1728f6c46b70b6324eefca4afd44809ccf626533dc0618",
         "sourceNotes.js": "975f5821fb901c9b63af2907604240f34baa712e1725f362c6049987c3220c5f",
-        "fieldMap.js": "c8de442c9164193fcf6b13b511cdcd73152e6c17a133fd1d0e7ebcfa4b4b2f82"
+        "fieldMap.js": "c8de442c9164193fcf6b13b511cdcd73152e6c17a133fd1d0e7ebcfa4b4b2f82",
+        "dotReach.js": "03c9711300f4e6cee248754cbc3c2191bf0da7947333f7b06201c2052cb482e5",
+        "sprayReview.js": "b70ce4d0092c3e0e9e97c13214e02000dbd1e72c373e86496f450bc4834d4f12"
     ]
 
     private let context: JSContext
 
-    /// Starts the engine and runs the six files. Throws if a file is missing or will not run.
+    /// Starts the engine and runs the files. Throws if a file is missing or will not run.
     init() throws {
         guard let made = JSContext() else {
             throw RuleBook.Failure(words: "This iPad could not start its JavaScript engine.")
@@ -90,7 +162,7 @@ final class FieldBook {
         context = made
         for name in FieldBook.fileNames {
             guard let url = Bundle.main.url(forResource: name, withExtension: "txt") else {
-                throw RuleBook.Failure(words: "The file \(name).txt is not inside the app. It should be in the Field folder.")
+                throw RuleBook.Failure(words: "The file \(name).txt is not inside the app. It should be in the Field folder (or Rules).")
             }
             let text: String
             do {
@@ -106,6 +178,8 @@ final class FieldBook {
     /// Take in what the Hub answered (field_status, and field_sources for each kind), as the Hub sent it.
     func put(statusText: String, kindsText: String) throws -> MapPicture {
         let text = try call("put", [statusText, kindsText], doing: "reading the district's sources")
+        // The spray review reads the same sources (reviewBridge.js.txt).
+        _ = try call("useSources", [], doing: "handing the sources to the spray review", on: "MADxReview")
         guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw RuleBook.Failure(words: "The map rules gave an answer the app could not read.")
         }
@@ -174,7 +248,49 @@ final class FieldBook {
         return out
     }
 
+    /// Count a truck's sprays from the unit's day files as the iPad read them (oldest first): which touched one
+    /// source, which touched more than one, which touched none, and each spray's swath to draw.
+    /// The Hub's own review file sorts them. Nothing here is an answer, and nothing is sent anywhere.
+    func tally(texts: [String], serial: String, name: String) throws -> SprayTally {
+        let list = String(data: try JSONSerialization.data(withJSONObject: texts), encoding: .utf8) ?? "[]"
+        let text = try call("tally", [list, serial, name], doing: "counting the sprays", on: "MADxReview")
+        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw RuleBook.Failure(words: "The spray review gave a count the app could not read.")
+        }
+        func sprays(_ key: String) -> [TallySpray] {
+            var out: [TallySpray] = []
+            for raw in (top[key] as? [[String: Any]]) ?? [] {
+                var sources: [TallySource] = []
+                for s in (raw["sources"] as? [[String: Any]]) ?? [] {
+                    sources.append(TallySource(id: FieldBook.word(s["id"]), type: (s["type"] as? String) ?? "", name: (s["name"] as? String) ?? "",
+                                               barely: (s["barely"] as? Bool) ?? false, letter: (s["letter"] as? String) ?? "", color: (s["color"] as? String) ?? ""))
+                }
+                out.append(TallySpray(start: (raw["start"] as? String) ?? "", end: (raw["end"] as? String) ?? "",
+                                      gallons: (raw["gallons"] as? NSNumber)?.doubleValue ?? 0, sources: sources))
+            }
+            return out
+        }
+        var swaths: [MapSwath] = []
+        for raw in (top["swaths"] as? [[String: Any]]) ?? [] {
+            var pieces: [SwathPiece] = []
+            for piece in (raw["pieces"] as? [[String: Any]]) ?? [] {
+                let points = FieldBook.path(piece["points"] ?? [])
+                if points.count >= 3 { pieces.append(SwathPiece(type: (piece["type"] as? String) ?? "", color: (piece["color"] as? String) ?? "", points: points)) }
+            }
+            if !pieces.isEmpty { swaths.append(MapSwath(start: (raw["start"] as? String) ?? "", kind: (raw["kind"] as? String) ?? "", pieces: pieces)) }
+        }
+        return SprayTally(rows: (top["rows"] as? NSNumber)?.intValue ?? 0, clean: sprays("clean"), mixed: sprays("mixed"),
+                          noSource: (top["noSource"] as? NSNumber)?.intValue ?? 0, dry: (top["dry"] as? NSNumber)?.intValue ?? 0, swaths: swaths)
+    }
+
     // MARK: - Inside
+
+    /// A source's ID as text, whether the Hub wrote it as text or as a number.
+    private static func word(_ raw: Any?) -> String {
+        if let s = raw as? String { return s }
+        if let n = raw as? NSNumber { return n.stringValue }
+        return ""
+    }
 
     private func colorList(_ text: String) throws -> [String] {
         guard let data = text.data(using: .utf8), let list = (try? JSONSerialization.jsonObject(with: data)) as? [String] else {
@@ -183,9 +299,9 @@ final class FieldBook {
         return list
     }
 
-    private func call(_ name: String, _ arguments: [Any], doing what: String) throws -> String {
-        guard let bridge = context.objectForKeyedSubscript("MADxField"), !bridge.isUndefined else {
-            throw RuleBook.Failure(words: "The bridge file did not load: MADxField is missing.")
+    private func call(_ name: String, _ arguments: [Any], doing what: String, on bridgeName: String = "MADxField") throws -> String {
+        guard let bridge = context.objectForKeyedSubscript(bridgeName), !bridge.isUndefined else {
+            throw RuleBook.Failure(words: "The bridge file did not load: \(bridgeName) is missing.")
         }
         let answer: JSValue? = bridge.invokeMethod(name, withArguments: arguments)
         try stopIfBroken(doing: what)
