@@ -15,8 +15,9 @@
 //  A person taps to take a log; the app does not take one by itself. Taking a
 //  full log keeps the unit's own page busy for about half a minute.
 //
-//  THE REVIEW IS NOT HERE YET. A log the app sends is reviewed on the upload
-//  page, as today. Nothing turns a source green without a person's Yes.
+//  A truck's green receipt carries the pass that opens its spray review. It is
+//  kept here for that unit; what is done with it is Field/HubReview.swift.
+//  Nothing turns a source green without a person's Yes.
 //
 //  Added Dec 23 2026 with App 4.
 //
@@ -41,11 +42,14 @@ final class UnitStore: ObservableObject {
     /// The unit whose sprays are being counted: the one in reach, or the last one that was (kept across closing the app).
     @Published private(set) var watched: UnitIdentity?
     @Published private(set) var watchedRows = 0              // goes up whenever more of that unit's rows were read
+    @Published private(set) var valveOpen = false            // the unit in reach says a valve is open: it will not hand its log over
+    @Published private(set) var delivered = 0                // goes up whenever the Hub took a log and handed back a review pass
 
     private let link: UnitLink
     private let outbox: Outbox
     private let hub: HubUpload
     private let watch: UnitWatch
+    private let passes = HubShelves.passes(HubChoice.shelf)
     private var watching = false
     private var seeker: Timer?
     private var seeking = false
@@ -107,8 +111,11 @@ final class UnitStore: ObservableObject {
         defer { seeking = false }
         let found = await link.identity()
         if taking { return }
-        if found != unit { unit = found; lastTaken = nil }
-        if found != nil { lastTaken = await link.lastTaken() ?? lastTaken }
+        if found != unit { unit = found; lastTaken = nil; valveOpen = false }
+        if found != nil, let info = await link.info() {
+            lastTaken = info.lastTaken ?? lastTaken
+            if info.valveOpen != valveOpen { valveOpen = info.valveOpen }
+        }
     }
 
     // MARK: - Reading the unit's new rows as the truck works
@@ -188,10 +195,11 @@ final class UnitStore: ObservableObject {
             guard let file = outbox.file(log.id) else { outbox.remove(log.id); continue }
             let result = await hub.send(file)
             switch result {
-            case .delivered(let color, let words):
+            case .delivered(let color, let words, let pass):
                 outbox.remove(log.id)
                 waiting = outbox.list()
                 say(words, color)
+                if let pass = pass, passes.save(log.serial, KeptPass(upload: pass.upload, key: pass.key, at: Date().timeIntervalSince1970)) { delivered += 1 }
             case .refused(let words):
                 outbox.remove(log.id)
                 waiting = outbox.list()

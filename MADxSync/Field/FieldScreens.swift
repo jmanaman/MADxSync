@@ -157,12 +157,14 @@ struct FieldMapScreen: View {
     @State private var zoom = 0.0
     @State private var signOutArmed = false
     @State private var sheet: AnswerSheet?
+    @State private var atPut: Set<String> = []       // "What was it at?": the sources he has ticked, in the list or on the map
+    @State private var atFor = ""                    // ... and the spray they are ticked for
 
     var body: some View {
         VStack(spacing: 0) {
             top
             ZStack(alignment: .bottom) {
-                SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, swaths: store.tally.swaths, onZoom: { now in
+                SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, swaths: store.tally.swaths, lookAt: lookAt, ticked: tickedLetters, onMark: { letter in tapMark(letter) }, onZoom: { now in
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
                 })
@@ -192,6 +194,8 @@ struct FieldMapScreen: View {
                         CleanAnswerSheet(store: store, close: { sheet = nil })
                     } else if sheet == .mixed && !store.toAnswer.mixed.isEmpty {
                         MixedAnswerSheet(store: store, close: { sheet = nil })
+                    } else if sheet == .at && !store.toAnswer.none.isEmpty {
+                        AtAnswerSheet(store: store, put: $atPut, forSpray: $atFor, close: { sheet = nil })
                     } else if sheet == .answered && !store.answers.isEmpty {
                         AnsweredSheet(store: store, close: { sheet = nil })
                     } else if !store.card.isEmpty {
@@ -201,13 +205,46 @@ struct FieldMapScreen: View {
                 .padding(.bottom, 10)
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
-            UnitStrip(units: units, mine: store.myUnits ?? [], tally: store.toAnswer, answered: store.answers.count,
+            // (An answer still waiting on "What was it at?" is in the count, not among the answered.)
+            UnitStrip(units: units, mine: store.myUnits ?? [], tally: store.toAnswer, answered: store.answers.count - store.answersHeld,
+                      needLog: store.answersNeedLog, toGo: store.answers.count - store.answersHeld - store.answersNeedLog, hubSaid: store.hubSaid,
                       open: { which in store.picked = nil; sheet = (sheet == which ? nil : which) })
         }
         .onAppear { units.start(); count() }
         .onDisappear { units.stop() }
         // More of the unit's rows were read (or another unit is in reach): count its sprays again.
         .onChange(of: units.watchedRows) { _, _ in count() }
+        // The Hub took a log: ask it at once what it makes of his answers (Field/HubReview.swift).
+        .onChange(of: units.delivered) { _, _ in Task { await store.logDelivered() } }
+        // And every half minute while the map is up, in case there is something to send or a try failed.
+        .task {
+            while !Task.isCancelled {
+                await store.roundIfDue()
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+            }
+        }
+    }
+
+    /// While one spray is asked about by itself, the map moves to it and shows each source in the question with
+    /// its letter: the same letter and colour as its row on the answer screen.
+    private var lookAt: MapLook? {
+        if store.showUnits { return nil }
+        if sheet == .mixed, let spray = store.toAnswer.mixed.first { return store.look(spray, spray.sources) }
+        if sheet == .at, let spray = store.toAnswer.none.first { return store.look(spray, spray.near ?? []) }
+        return nil
+    }
+
+    /// He tapped a letter on the map while "What was it at?" is open: the same as tapping its row.
+    private func tapMark(_ letter: String) {
+        guard sheet == .at, !store.showUnits, let spray = store.toAnswer.none.first else { return }
+        atPut = Answers.ticking(atFor == spray.start ? atPut : [], letter: letter, of: spray)
+        atFor = spray.start
+    }
+
+    /// The letters ticked for the spray on the screen, for the map to ring.
+    private var tickedLetters: Set<String> {
+        guard sheet == .at, let spray = store.toAnswer.none.first, atFor == spray.start else { return [] }
+        return Set((spray.near ?? []).filter { atPut.contains($0.id) }.map { $0.letter })
     }
 
     private var top: some View {

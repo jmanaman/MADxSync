@@ -131,6 +131,27 @@ final class SprayTallyTests: XCTestCase {
         XCTAssertEqual(tally.cleanNames, ["South field"], "a source sprayed twice is named once")
     }
 
+    func testEachLetterOfAQuestionHasItsPlaceOnTheMap() throws {
+        // A spray about 110 ft south of the south field is asked about. Its letters, as the answer screen lists them.
+        func lettered(_ id: String, _ type: String, _ letter: String) -> TallySource { TallySource(id: id, type: type, name: "", barely: false, letter: letter, color: "#1565c0") }
+        let marks = try book().marks(mid: [39.9993, -99.9995], sources: [lettered("s", "polygon", "A"), lettered("D", "polyline", "B"), lettered("N", "polygon", "C"),
+                                                                        lettered("P", "ps", "D"), lettered("GONE", "polygon", "E")])
+        XCTAssertEqual(marks.map { $0.letter }, ["A", "B", "C", "D"], "a source this iPad does not hold gets no letter; the others do, whatever case the id is written in")
+        XCTAssertEqual(marks.map { $0.closed }, [true, false, true, false])
+        XCTAssertEqual(marks.map { $0.outline.count }, [5, 2, 5, 0], "a field and a line are outlined; a point is only its letter")
+        // A field's letter stands INSIDE it (two fields that share an edge must not share a letter).
+        XCTAssertGreaterThan(marks[0].at.latitude, 39.9996978021978)
+        XCTAssertLessThan(marks[0].at.latitude, 39.99997252747253)
+        XCTAssertGreaterThan(marks[2].at.latitude, 40.00002747252747)
+        // A line's letter stands on the line, at the place nearest the spray; a point's on the point.
+        XCTAssertEqual(marks[1].at.latitude, 40.00001373626374, accuracy: 0.0000001)
+        XCTAssertEqual(marks[1].at.longitude, -99.9995, accuracy: 0.0000001)
+        XCTAssertEqual(marks[3].at.latitude, 40.00004120879121, accuracy: 0.0000001)
+        XCTAssertEqual(marks[3].at.longitude, -99.999642577434, accuracy: 0.0000001)
+        XCTAssertTrue(try book().marks(mid: [], sources: [lettered("N", "polygon", "A")]).isEmpty)
+        XCTAssertTrue(try book().marks(mid: [39.9993, -99.9995], sources: []).isEmpty)
+    }
+
     func testOnlyTheRowsTheHubsReviewIsHandedAreCounted() throws {
         // 30 lines after the column names. Left out: the job marker, the row from before the unit knew the time,
         // the row with no position, and the line that was still being written.
@@ -219,9 +240,13 @@ final class SprayTallyTests: XCTestCase {
         XCTAssertEqual(UnitStrip.names(["Field 11", "Field 12", "North ditch", "Pump", "Field 9"]), "Field 11, Field 12 and 3 more")
         XCTAssertEqual(UnitStrip.names([]), "")
         let unit = UnitIdentity(serial: "A0B1C2D3E4F5", name: "HEN made up", version: "")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true), "HEN made up \u{00B7} counting as you work. Tap a line to answer. Nothing is sent yet.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Tap a line to answer. Nothing is sent yet.")
-        XCTAssertEqual(UnitStrip.watchWords(nil, inReach: false), "")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 0, toGo: 0), "HEN made up \u{00B7} counting as you work. Tap a line to answer.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 4, toGo: 0), "HEN made up \u{00B7} counting as you work. Take the log to send your answers.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 0, toGo: 33), "HEN made up \u{00B7} counting as you work. Your answers go to the Hub by themselves, within 5 minutes.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 0, toGo: 0), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 4, toGo: 0), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Your answers go after its next log.")
+        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 0, toGo: 2), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Your answers go to the Hub by themselves, within 5 minutes.")
+        XCTAssertEqual(UnitStrip.watchWords(nil, inReach: false, needLog: 0, toGo: 0), "")
     }
 
     // MARK: - Reading a unit's new rows, piece by piece

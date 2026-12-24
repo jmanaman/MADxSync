@@ -65,21 +65,27 @@ struct MapPicture {
 }
 
 /// One source a spray touched, as the Hub's review hands it over.
-struct TallySource: Equatable {
+struct TallySource: Codable, Equatable {
     let id: String
     let type: String         // polygon, polyline or ps
     let name: String
     let barely: Bool         // the swath only just clipped it
     let letter: String       // A, B, C: its letter in a drawing
     let color: String
+    var feet: Double? = nil  // for a source close by that the spray did not touch: how far from the swath
 }
 
 /// One spray the app has counted, with what it touched.
-struct TallySpray: Equatable {
+struct TallySpray: Codable, Equatable {
     let start: String        // when the valve opened, as the unit logged it. This is what names the spray.
     let end: String
     let gallons: Double
     let sources: [TallySource]
+    /// The sources close by that it did NOT touch, nearest first: for "What was it at?". Only known for a spray
+    /// the Hub holds (the distance that counts as close is the district's own, and the Hub hands it over).
+    var near: [TallySource]? = nil
+    /// Half way along the truck's path, [lat, lon]: where the map looks when he is asked about it.
+    var mid: [Double]? = nil
 }
 
 /// One stretch of a spray's swath: its shape, and the Hub's colour for the valves that were open over it.
@@ -101,16 +107,35 @@ struct MapSwath: Equatable {
     }
 }
 
+/// The Hub's own view of a unit's sprays, sorted by the Hub's review file from what the Hub handed over (App 7).
+struct HubPlan: Equatable {
+    var clean: [TallySpray] = []      // the Hub is asking about these: one source each
+    var mixed: [TallySpray] = []      // and these: more than one source
+    var none: [TallySpray] = []       // and these: touched nothing, with sources close by ("What was it at?")
+    var toMs: Double?                 // the moment this view reaches. nil: the Hub holds no spray of this unit
+    var more = false                  // only the oldest part of a long history was handed over
+    var settled = ""                  // handed back to the Hub with "review_settled", as the upload page does
+    var map = ""
+}
+
+/// The answers to send, built by the Hub's review file from what he said on the iPad.
+struct HubBuilt {
+    var groups: [[[String: Any]]] = []     // one group for each spray, in the shape the upload function saves
+    var sent: [String] = []                // the sprays those are for
+    var not: [String] = []                 // the sprays the Hub sees differently, or is not asking about
+}
+
 /// The running count of a truck's sprays, sorted the way the Hub's review sorts them.
 struct SprayTally: Equatable {
     var rows = 0                      // spray rows read from the unit
     var clean: [TallySpray] = []      // touched one source each
     var mixed: [TallySpray] = []      // touched more than one source
-    var noSource = 0                  // touched no source
+    var none: [TallySpray] = []       // "What was it at?": touched no source, or he said No to all it touched, with sources close by
+    var noSource = 0                  // touched no source, and not asked about (yet)
     var dry = 0                       // a click of the switch with nothing coming out: not a spray
     var swaths: [MapSwath] = []
 
-    var isEmpty: Bool { clean.isEmpty && mixed.isEmpty && noSource == 0 }
+    var isEmpty: Bool { clean.isEmpty && mixed.isEmpty && none.isEmpty && noSource == 0 }
 
     /// The sources of the one-source sprays, each once, in the order first sprayed.
     var cleanNames: [String] {
@@ -257,19 +282,6 @@ final class FieldBook {
         guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw RuleBook.Failure(words: "The spray review gave a count the app could not read.")
         }
-        func sprays(_ key: String) -> [TallySpray] {
-            var out: [TallySpray] = []
-            for raw in (top[key] as? [[String: Any]]) ?? [] {
-                var sources: [TallySource] = []
-                for s in (raw["sources"] as? [[String: Any]]) ?? [] {
-                    sources.append(TallySource(id: FieldBook.word(s["id"]), type: (s["type"] as? String) ?? "", name: (s["name"] as? String) ?? "",
-                                               barely: (s["barely"] as? Bool) ?? false, letter: (s["letter"] as? String) ?? "", color: (s["color"] as? String) ?? ""))
-                }
-                out.append(TallySpray(start: (raw["start"] as? String) ?? "", end: (raw["end"] as? String) ?? "",
-                                      gallons: (raw["gallons"] as? NSNumber)?.doubleValue ?? 0, sources: sources))
-            }
-            return out
-        }
         var swaths: [MapSwath] = []
         for raw in (top["swaths"] as? [[String: Any]]) ?? [] {
             var pieces: [SwathPiece] = []
@@ -279,11 +291,94 @@ final class FieldBook {
             }
             if !pieces.isEmpty { swaths.append(MapSwath(start: (raw["start"] as? String) ?? "", kind: (raw["kind"] as? String) ?? "", pieces: pieces)) }
         }
-        return SprayTally(rows: (top["rows"] as? NSNumber)?.intValue ?? 0, clean: sprays("clean"), mixed: sprays("mixed"),
+        return SprayTally(rows: (top["rows"] as? NSNumber)?.intValue ?? 0, clean: FieldBook.sprays(top["clean"]), mixed: FieldBook.sprays(top["mixed"]),
                           noSource: (top["noSource"] as? NSNumber)?.intValue ?? 0, dry: (top["dry"] as? NSNumber)?.intValue ?? 0, swaths: swaths)
     }
 
+    // MARK: - The Hub's own view (App 7)
+
+    /// Sort what the Hub's upload function answered to "review_data" with the Hub's own review file: the same
+    /// file, handed the same thing, as on the upload page. `answer`: the Hub's answer exactly as it came.
+    func hubPlan(_ answer: Data) throws -> HubPlan {
+        let text = try call("hubPlan", [String(data: answer, encoding: .utf8) ?? "{}"], doing: "reading the Hub's view of the sprays", on: "MADxReview")
+        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw RuleBook.Failure(words: "The spray review gave a view the app could not read.")
+        }
+        return HubPlan(clean: FieldBook.sprays(top["clean"]), mixed: FieldBook.sprays(top["mixed"]), none: FieldBook.sprays(top["none"]),
+                       toMs: (top["to"] as? NSNumber)?.doubleValue, more: (top["more"] as? Bool) ?? false,
+                       settled: (top["settled"] as? String) ?? "", map: (top["map"] as? String) ?? "")
+    }
+
+    /// Build the answers to send from what he said, against the view hubPlan() read last. Only for a spray the
+    /// Hub's view shows touching the very same sources. Call it straight after hubPlan(), with nothing between.
+    func hubAnswers(_ answers: [SprayAnswer]) throws -> HubBuilt {
+        var said: [[String: Any]] = []
+        for answer in answers {
+            var sources: [[String: Any]] = []
+            for s in answer.said { sources.append(["id": s.id, "type": s.type, "treated": s.treated] as [String: Any]) }
+            var one: [String: Any] = ["start": answer.start, "said": sources]
+            // "What was it at?": the sources he put the spray on. An empty list: "Not at a source". Left out: not asked.
+            if let picks = answer.picks {
+                var put: [[String: Any]] = []
+                for p in picks { put.append(["id": p.id, "type": p.type] as [String: Any]) }
+                one["picks"] = put
+            }
+            said.append(one)
+        }
+        let list = String(data: try JSONSerialization.data(withJSONObject: said), encoding: .utf8) ?? "[]"
+        let text = try call("hubAnswers", [list], doing: "building the answers for the Hub", on: "MADxReview")
+        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw RuleBook.Failure(words: "The spray review built answers the app could not read.")
+        }
+        return HubBuilt(groups: (top["groups"] as? [[[String: Any]]]) ?? [], sent: (top["sent"] as? [String]) ?? [], not: (top["not"] as? [String]) ?? [])
+    }
+
+    // MARK: - The letters on the map (App 8)
+
+    /// Where each lettered source of a spray stands on the map: its outline, and one place for its letter, nearest
+    /// the middle of the spray. Only for sources this iPad holds. For the eye only: it decides nothing.
+    func marks(mid: [Double], sources: [TallySource]) throws -> [MapMark] {
+        guard mid.count == 2, !sources.isEmpty else { return [] }
+        var list: [[String: Any]] = []
+        for s in sources { list.append(["id": s.id, "type": s.type, "letter": s.letter, "color": s.color] as [String: Any]) }
+        let midText = String(data: try JSONSerialization.data(withJSONObject: mid), encoding: .utf8) ?? "[]"
+        let listText = String(data: try JSONSerialization.data(withJSONObject: list), encoding: .utf8) ?? "[]"
+        let text = try call("marks", [midText, listText], doing: "placing the letters on the map", on: "MADxReview")
+        guard let data = text.data(using: .utf8), let all = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            throw RuleBook.Failure(words: "The spray review gave letters the app could not read.")
+        }
+        var out: [MapMark] = []
+        for one in all {
+            guard let at = FieldBook.place(one["at"]) else { continue }
+            out.append(MapMark(letter: (one["letter"] as? String) ?? "", color: (one["color"] as? String) ?? "", at: at,
+                               outline: FieldBook.path(one["points"] ?? []), closed: (one["closed"] as? Bool) ?? false))
+        }
+        return out
+    }
+
     // MARK: - Inside
+
+    /// A list of sprays as the bridge hands them over.
+    private static func sprays(_ raw: Any?) -> [TallySpray] {
+        var out: [TallySpray] = []
+        func list(_ raw: Any?) -> [TallySource] {
+            var sources: [TallySource] = []
+            for s in (raw as? [[String: Any]]) ?? [] {
+                sources.append(TallySource(id: FieldBook.word(s["id"]), type: (s["type"] as? String) ?? "", name: (s["name"] as? String) ?? "",
+                                           barely: (s["barely"] as? Bool) ?? false, letter: (s["letter"] as? String) ?? "", color: (s["color"] as? String) ?? "",
+                                           feet: (s["feet"] as? NSNumber)?.doubleValue))
+            }
+            return sources
+        }
+        for one in (raw as? [[String: Any]]) ?? [] {
+            var spray = TallySpray(start: (one["start"] as? String) ?? "", end: (one["end"] as? String) ?? "",
+                                   gallons: (one["gallons"] as? NSNumber)?.doubleValue ?? 0, sources: list(one["sources"]))
+            if one["near"] is [Any] { spray.near = list(one["near"]) }
+            if let mid = one["mid"] as? [NSNumber], mid.count == 2 { spray.mid = [mid[0].doubleValue, mid[1].doubleValue] }
+            out.append(spray)
+        }
+        return out
+    }
 
     /// A source's ID as text, whether the Hub wrote it as text or as a number.
     private static func word(_ raw: Any?) -> String {

@@ -6,6 +6,7 @@
 //  to be sent, and the Hub's receipt.
 //
 //  It says, top to bottom, only the lines that have something to say:
+//     - what the Hub made of his answers, the running count, and what is answered and waiting
 //     - the last thing that happened (the Hub's own receipt, or what went wrong)
 //     - how many logs are waiting on this iPad
 //     - the unit in reach and the button, or how to get a unit in reach
@@ -21,6 +22,9 @@ struct UnitStrip: View {
     let mine: [String]          // the serials of the units he picked for today
     let tally: SprayTally       // the running count of the watched unit's sprays he has not answered yet
     let answered: Int           // how many sprays he has answered and not yet sent
+    let needLog: Int            // how many of those wait for the unit's next log
+    let toGo: Int               // how many go to the Hub by themselves, with no new log needed
+    let hubSaid: String         // what the last round with the Hub came to
     let open: (AnswerSheet) -> Void      // he tapped a line of the count
 
     private let amber = Color(red: 0xf5 / 255, green: 0x9e / 255, blue: 0x0b / 255)
@@ -48,8 +52,11 @@ struct UnitStrip: View {
     /// line opens its answer screen (Field/AnswerScreens.swift). It never asks by itself.
     @ViewBuilder
     private var tallyLines: some View {
-        if !tally.isEmpty || answered > 0 {
+        if !tally.isEmpty || answered > 0 || !hubSaid.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
+                if !hubSaid.isEmpty {
+                    Text(hubSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.on).accessibilityIdentifier("hub-said")
+                }
                 if !tally.clean.isEmpty {
                     Button(action: { open(.clean) }) {
                         tallyLine(tally.clean.count, UnitStrip.cleanWords(tally.clean.count), UnitStrip.names(tally.cleanNames), tap: true)
@@ -62,8 +69,16 @@ struct UnitStrip: View {
                     }
                     .accessibilityIdentifier("tally-mixed")
                 }
+                if !tally.none.isEmpty {
+                    Button(action: { open(.at) }) {
+                        tallyLine(tally.none.count, UnitStrip.atWords(tally.none.count), "What was it at?", tap: true)
+                    }
+                    .accessibilityIdentifier("tally-at")
+                }
+                // Sprays that touched no source and are not in a log the Hub holds yet. Which sources count as
+                // close by is the district's own distance, and the Hub hands it over with its view of the log.
                 if tally.noSource > 0 {
-                    tallyLine(tally.noSource, UnitStrip.noSourceWords(tally.noSource), "answered on the upload page", tap: false)
+                    tallyLine(tally.noSource, UnitStrip.noSourceWords(tally.noSource), "asked after the next log, if a source is close by", tap: false)
                 }
                 if answered > 0 {
                     Button(action: { open(.answered) }) {
@@ -75,7 +90,8 @@ struct UnitStrip: View {
                     }
                     .accessibilityIdentifier("tally-answered")
                 }
-                Text(UnitStrip.watchWords(units.watched, inReach: units.unit != nil)).font(.system(size: 13)).foregroundColor(FieldLook.quiet)
+                Text(UnitStrip.watchWords(units.watched, inReach: units.unit != nil, needLog: needLog, toGo: toGo)).font(.system(size: 13))
+                    .foregroundColor(needLog > 0 && units.unit != nil ? FieldLook.text : FieldLook.quiet)
             }
             .accessibilityIdentifier("unit-tally")
         }
@@ -135,10 +151,12 @@ struct UnitStrip: View {
                     Text(UnitStrip.unitDetail(unit, mine: mine, lastTaken: units.lastTaken, now: Date())).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
                 }
                 Spacer()
+                // The unit will not hand its log over while a valve is open: said on the button, before he taps.
                 Button(action: { Task { await units.takeLog() } }) {
-                    Text("Take the log").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.onGo)
-                        .padding(.horizontal, 16).padding(.vertical, 10).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 8))
+                    Text(UnitStrip.takeWords(valveOpen: units.valveOpen)).font(.system(size: 16, weight: .bold)).foregroundColor(units.valveOpen ? FieldLook.quiet : FieldLook.onGo)
+                        .padding(.horizontal, 16).padding(.vertical, 10).background(units.valveOpen ? FieldLook.line : FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 8))
                 }
+                .disabled(units.valveOpen)
                 .accessibilityIdentifier("unit-take")
             } else {
                 Text("No unit in reach. Join your unit's Wi-Fi to take its log.").font(.system(size: 14)).foregroundColor(FieldLook.quiet)
@@ -160,10 +178,17 @@ struct UnitStrip: View {
         return all.prefix(2).joined(separator: ", ") + " and \(all.count - 2) more"
     }
 
-    /// Under the count: whose sprays these are, and whether the app is still reading them.
-    static func watchWords(_ unit: UnitIdentity?, inReach: Bool) -> String {
+    static func atWords(_ count: Int) -> String { count == 1 ? "spray to place" : "sprays to place" }
+    static func takeWords(valveOpen: Bool) -> String { valveOpen ? "Close the valve first" : "Take the log" }
+
+    /// Under the count: whose sprays these are, whether the app is still reading them, and what sends his answers.
+    /// needLog: how many answers wait for the unit's next log. toGo: how many go by themselves (the Hub already
+    /// holds those sprays).
+    static func watchWords(_ unit: UnitIdentity?, inReach: Bool, needLog: Int, toGo: Int) -> String {
         guard let unit = unit else { return "" }
-        return unit.name + " \u{00B7} " + (inReach ? "counting as you work." : "not in reach now. This is the count up to when it last was.") + " Tap a line to answer. Nothing is sent yet."
+        let going = toGo > 0 ? " Your answers go to the Hub by themselves, within 5 minutes." : ""
+        if inReach { return unit.name + " \u{00B7} counting as you work. " + (needLog > 0 ? "Take the log to send your answers." : toGo > 0 ? going.trimmingCharacters(in: .whitespaces) : "Tap a line to answer.") }
+        return unit.name + " \u{00B7} not in reach now. This is the count up to when it last was." + (needLog > 0 ? " Your answers go after its next log." : going)
     }
 
     static func unitDetail(_ unit: UnitIdentity, mine: [String], lastTaken: Double?, now: Date) -> String {

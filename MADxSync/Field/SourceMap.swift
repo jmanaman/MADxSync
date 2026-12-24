@@ -202,6 +202,34 @@ class SourceDotsRenderer: MKOverlayRenderer {
     }
 }
 
+/// One lettered source of the spray he is being asked about: its outline in its letter's colour, and where
+/// the letter stands. The same letter and colour as its row in the answer screen.
+struct MapMark: Equatable {
+    let letter: String
+    let color: String
+    let at: CLLocationCoordinate2D
+    let outline: [CLLocationCoordinate2D]
+    let closed: Bool
+
+    static func == (a: MapMark, b: MapMark) -> Bool {
+        a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
+    }
+}
+
+/// What the map is asked to show while one spray is asked about by itself: the middle of that spray, and the
+/// sources in the question, each with its letter.
+struct MapLook: Equatable {
+    let lat: Double
+    let lon: Double
+    var marks: [MapMark] = []
+}
+
+/// A letter standing on the map (or, with no letter, the spray itself).
+final class MarkPin: MKPointAnnotation {
+    var letter = ""
+    var color = ""
+}
+
 // MARK: - The map itself
 
 struct SourceMap: UIViewRepresentable {
@@ -211,6 +239,9 @@ struct SourceMap: UIViewRepresentable {
     @Binding var picked: Int?
     let toMe: Int                   // goes up when he asks to go back to where he is
     let swaths: [MapSwath]          // the sprays the app has counted, to draw (App 5)
+    let lookAt: MapLook?            // the spray he is being asked about: the map moves to it once
+    let ticked: Set<String>         // the letters he has ticked in "What was it at?": ringed green on the map
+    let onMark: (String) -> Void    // he tapped a letter on the map, or inside its field
     let onZoom: (Double) -> Void    // tells the screen how close in the map is
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -246,6 +277,14 @@ struct SourceMap: UIViewRepresentable {
             c.toMe = toMe
             c.goToMe(on: map)
         }
+        if c.looked != lookAt {
+            c.looked = lookAt
+            c.ticked = ticked
+            c.mark(lookAt, on: map)
+        } else if c.ticked != ticked {
+            c.ticked = ticked
+            c.showTicks(on: map)
+        }
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
@@ -253,6 +292,8 @@ struct SourceMap: UIViewRepresentable {
         var owner: SourceMap
         var drawn = -1
         var toMe = 0
+        var looked: MapLook?
+        var ticked: Set<String> = []
         var ringed: Int?
         private var shapes: [MapShape] = []
         private var picture: MapPicture?
@@ -263,6 +304,8 @@ struct SourceMap: UIViewRepresentable {
         private var dotOverlays: [SourceDotsOverlay] = []      // one for each kind of point; on the map only from close in
         private var dotsShown: Set<String> = []
         private var ringPin: MKPointAnnotation?
+        private var markOverlays: [MKOverlay] = []
+        private var markPins: [MarkPin] = []
         private var everFit = false
         private let whereIAm = CLLocationManager()
 
@@ -439,6 +482,84 @@ struct SourceMap: UIViewRepresentable {
             }
         }
 
+        /// The spray he is being asked about, and the sources in the question, each with its letter. The map moves
+        /// so that all of them are in the part the answer screen does not cover. Nothing: the marks are taken away.
+        func mark(_ look: MapLook?, on map: MKMapView) {
+            map.removeOverlays(markOverlays)
+            map.removeAnnotations(markPins)
+            markOverlays = []
+            markPins = []
+            guard let look = look else { return }
+            let middle = CLLocationCoordinate2D(latitude: look.lat, longitude: look.lon)
+            guard CLLocationCoordinate2DIsValid(middle) else { return }
+            for one in look.marks {
+                if one.closed, one.outline.count >= 3 {
+                    let piece = MKPolygon(coordinates: one.outline, count: one.outline.count)
+                    piece.title = "mark"; piece.subtitle = one.color
+                    markOverlays.append(piece)
+                } else if one.outline.count >= 2 {
+                    let piece = MKPolyline(coordinates: one.outline, count: one.outline.count)
+                    piece.title = "mark"; piece.subtitle = one.color
+                    markOverlays.append(piece)
+                }
+                let pin = MarkPin()
+                pin.coordinate = one.at
+                pin.letter = one.letter; pin.color = one.color
+                markPins.append(pin)
+            }
+            let spray = MarkPin()               // (no letter: the spray itself)
+            spray.coordinate = middle
+            markPins.append(spray)
+            map.addOverlays(markOverlays)
+            map.addAnnotations(markPins)
+            // Everything in the question in view: the spray and every letter, and never closer in than about 100 yards across.
+            let least = 90 * MKMapPointsPerMeterAtLatitude(look.lat)
+            var all = MKMapRect(origin: MKMapPoint(middle), size: MKMapSize(width: 0, height: 0))
+            for pin in markPins { all = all.union(MKMapRect(origin: MKMapPoint(pin.coordinate), size: MKMapSize(width: 0, height: 0))) }
+            let grow = max(0, least - all.size.width) / 2, growTall = max(0, least - all.size.height) / 2
+            all = all.insetBy(dx: -grow, dy: -growTall)
+            let under = max(0, min(map.bounds.height * 0.6, map.bounds.height - 160))
+            map.setVisibleMapRect(all, edgePadding: UIEdgeInsets(top: 50, left: 50, bottom: under + 20, right: 50), animated: true)
+        }
+
+        /// A ticked letter is ringed green, wide; the others white.
+        private func dress(_ view: MKAnnotationView, _ pin: MarkPin) {
+            let on = ticked.contains(pin.letter)
+            view.layer.borderWidth = on ? 5 : 3
+            view.layer.borderColor = (on ? UIColor(red: 0, green: 0.9, blue: 0.5, alpha: 1) : UIColor.white).cgColor
+            view.transform = on ? CGAffineTransform(scaleX: 1.25, y: 1.25) : .identity
+        }
+
+        func showTicks(on map: MKMapView) {
+            for pin in markPins where !pin.letter.isEmpty {
+                if let view = map.view(for: pin) { dress(view, pin) }
+            }
+        }
+
+        /// Which letter did he tap? The letter itself (a finger's width round it), or anywhere inside its field.
+        static func letter(at point: CGPoint, place: CLLocationCoordinate2D, marks: [MapMark], spots: [CGPoint]) -> String? {
+            var best: (String, CGFloat)?
+            for (i, mark) in marks.enumerated() where i < spots.count {
+                let far = hypot(spots[i].x - point.x, spots[i].y - point.y)
+                if far <= 30, best == nil || far < (best?.1 ?? 0) { best = (mark.letter, far) }
+            }
+            if let best = best { return best.0 }
+            return marks.first(where: { $0.closed && inside(place, $0.outline) })?.letter
+        }
+
+        /// Is a place inside an outline? (A line from the place crosses the outline an odd number of times.)
+        static func inside(_ p: CLLocationCoordinate2D, _ ring: [CLLocationCoordinate2D]) -> Bool {
+            guard ring.count >= 3 else { return false }
+            var odd = false, j = ring.count - 1
+            for i in 0..<ring.count {
+                let a = ring[i], b = ring[j]
+                if (a.latitude > p.latitude) != (b.latitude > p.latitude),
+                   p.longitude < (b.longitude - a.longitude) * (p.latitude - a.latitude) / (b.latitude - a.latitude) + a.longitude { odd.toggle() }
+                j = i
+            }
+            return odd
+        }
+
         func goToMe(on map: MKMapView) {
             guard let here = map.userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(here) else { return }
             // As close as the Hub's map goes for "back to me".
@@ -453,6 +574,13 @@ struct SourceMap: UIViewRepresentable {
 
         @objc func tapped(_ tap: UITapGestureRecognizer) {
             guard let map = tap.view as? MKMapView, let zoom = realZoom(of: map) else { return }
+            // While a spray is asked about, a tap on the map is about that question: a letter, or nothing.
+            if let look = looked {
+                let point = tap.location(in: map)
+                let spots = look.marks.map { map.convert($0.at, toPointTo: map) }
+                if let letter = Coordinator.letter(at: point, place: map.convert(point, toCoordinateFrom: map), marks: look.marks, spots: spots) { owner.onMark(letter) }
+                return
+            }
             let at = MKMapPoint(map.convert(tap.location(in: map), toCoordinateFrom: map))
             let scale = Double(map.bounds.width) / map.visibleMapRect.size.width
             let found = MapShape.hit(at, in: shapes, reach: 22.0 / scale, zoom: zoom, showFrom: picture?.showFrom ?? [:])
@@ -487,6 +615,11 @@ struct SourceMap: UIViewRepresentable {
                 let r = MKPolygonRenderer(polygon: piece)
                 if piece.title == "dim" {
                     r.fillColor = UIColor.black.withAlphaComponent(0.5)
+                } else if piece.title == "mark" {
+                    // A source in the question: outlined in its letter's colour, over a white line so it shows on any ground.
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
+                    r.fillColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.25)
+                    r.lineWidth = 5
                 } else {
                     r.strokeColor = picked
                     r.lineWidth = 4
@@ -499,6 +632,9 @@ struct SourceMap: UIViewRepresentable {
                     r.strokeColor = HubColor.ui(picture?.borderColor ?? "#00d9ff", alpha: 0.8)
                     r.lineWidth = 2
                     r.lineDashPattern = [5, 5]
+                } else if piece.title == "mark" {
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
+                    r.lineWidth = 7
                 } else {
                     r.strokeColor = picked
                     r.lineWidth = 6
@@ -509,6 +645,37 @@ struct SourceMap: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let mark = annotation as? MarkPin {
+                let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
+                view.canShowCallout = false
+                view.isUserInteractionEnabled = false
+                if mark.letter.isEmpty {
+                    // The spray he is being asked about: a yellow dot with a dark ring.
+                    view.frame = CGRect(x: 0, y: 0, width: 22, height: 22)
+                    view.layer.cornerRadius = 11
+                    view.layer.borderWidth = 4
+                    view.layer.borderColor = UIColor.black.cgColor
+                    view.backgroundColor = UIColor.yellow
+                    view.displayPriority = .required
+                    return view
+                }
+                // A source in the question: its letter, white on its colour, as on its row in the answer screen.
+                view.frame = CGRect(x: 0, y: 0, width: 34, height: 34)
+                view.layer.cornerRadius = 17
+                view.layer.borderWidth = 3
+                view.layer.borderColor = UIColor.white.cgColor
+                view.backgroundColor = HubColor.ui(mark.color)
+                let label = UILabel(frame: view.bounds)
+                label.text = mark.letter
+                label.textAlignment = .center
+                label.textColor = .white
+                label.font = .systemFont(ofSize: 19, weight: .heavy)
+                view.addSubview(label)
+                dress(view, mark)
+                view.displayPriority = .required
+                view.zPriority = .max
+                return view
+            }
             guard let pin = annotation as? MKPointAnnotation, pin === ringPin else { return nil }
             // The ringed point: its own colour, with the ring round it.
             let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)

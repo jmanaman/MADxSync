@@ -43,7 +43,7 @@ struct WaitingLog: Identifiable, Codable, Equatable {
 
 /// What came of sending one log.
 enum SendResult: Equatable {
-    case delivered(color: String, words: String)     // the Hub has it: green, or amber (held for the office)
+    case delivered(color: String, words: String, pass: ReviewPass?)     // the Hub has it: green, or amber (held for the office). pass: a truck's green receipt opens its review
     case refused(words: String)                      // the Hub will never take this file
     case later(words: String)                        // try again later
 }
@@ -126,8 +126,14 @@ final class HubUpload {
         }
         let words = (top["message"] as? String) ?? ""
         let code = (top["code"] as? String) ?? ""
-        if (top["ok"] as? Bool) == true && code == "done" { return .delivered(color: "green", words: words) }
-        if code == "held_new_unit" || code == "held_cannot_read" { return .delivered(color: "amber", words: words) }
+        if (top["ok"] as? Bool) == true && code == "done" {
+            // The pass the upload page is handed to open the spray review. (A DOT's receipt carries its own, under
+            // other names: the truck's review is never opened for a DOT.)
+            var pass: ReviewPass?
+            if let upload = top["upload_id"] as? String, let key = top["review_key"] as? String, !upload.isEmpty, !key.isEmpty { pass = ReviewPass(upload: upload, key: key) }
+            return .delivered(color: "green", words: words, pass: pass)
+        }
+        if code == "held_new_unit" || code == "held_cannot_read" { return .delivered(color: "amber", words: words, pass: nil) }
         if code == "not_madx" || code == "not_complete" { return .refused(words: words) }
         return .later(words: words.isEmpty ? "Hub is not answering. It will try again." : words)
     }

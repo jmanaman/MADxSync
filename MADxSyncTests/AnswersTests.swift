@@ -40,13 +40,32 @@ final class AnswersTests: XCTestCase {
 
     // MARK: - The one-source sprays, by source
 
-    func testTheOneSourceSpraysAreAskedAboutBySource() {
-        let groups = Answers.groups(morning().clean)
+    func testTheOneSourceSpraysAreAskedAboutBySource() throws {
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC")), evening = Date(timeIntervalSince1970: try XCTUnwrap(Answers.ms("2026-12-23T20:00:00Z")) / 1000)
+        let groups = Answers.groups(morning().clean, now: evening, zone: utc)
         XCTAssertEqual(groups.map { $0.source.name }, ["Field 11", "Field 12", "North ditch"], "in the order each was first sprayed")
         XCTAssertEqual(groups.map { $0.sprays.count }, [3, 1, 1])
         XCTAssertEqual(groups[0].gallons, 4.2, accuracy: 0.0001)
-        XCTAssertEqual(groups.map { Answers.groupWords($0) }, ["3 sprays \u{00B7} 4.2 gal", "1 spray \u{00B7} 0.7 gal", "1 spray \u{00B7} 0.3 gal"])
+        XCTAssertEqual(groups.map { Answers.groupWords($0) }, ["Today \u{00B7} 3 sprays \u{00B7} 4.2 gal", "Today \u{00B7} 1 spray \u{00B7} 0.7 gal", "Today \u{00B7} 1 spray \u{00B7} 0.3 gal"])
         XCTAssertEqual(Answers.groups([]), [])
+    }
+
+    func testOneTapNeverAnswersForAnotherDayTogetherWithToday() throws {
+        // (Found on the first run against a Hub: 33 sprays from earlier days were answered with one tap on a
+        // button that said "1".) The same source on three days is three lines, each with its day.
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC")), evening = Date(timeIntervalSince1970: try XCTUnwrap(Answers.ms("2026-12-23T20:00:00Z")) / 1000)
+        func on(_ day: String) -> TallySpray { TallySpray(start: "2026-12-\(day)T18:00:00+00:00", end: "", gallons: 1, sources: [f11]) }
+        let groups = Answers.groups([on("14"), on("14"), on("22"), on("23"), TallySpray(start: "2026-12-23T19:00:00Z", end: "", gallons: 1, sources: [f11])], now: evening, zone: utc)
+        XCTAssertEqual(groups.map { $0.day }, ["Dec 14", "Yesterday", "Today"])
+        XCTAssertEqual(groups.map { $0.sprays.count }, [2, 1, 2])
+        XCTAssertEqual(Set(groups.map { $0.id }).count, 3, "each can be unticked by itself")
+        // Unticking the old day answers No for its sprays only.
+        let said = Answers.said(groups: groups, no: [groups[0].id], now: now)
+        XCTAssertEqual(said.map { $0.said[0].treated }, [false, false, true, true, true])
+        // The day is the tech's own day, not the Hub's: 18:00 UTC on the 23rd is still the 23rd in California.
+        XCTAssertEqual(Answers.dayWords("2026-12-23T18:00:00Z", now: evening, zone: try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))), "Today")
+        XCTAssertEqual(Answers.dayWords("2026-12-23T06:00:00Z", now: evening, zone: try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))), "Yesterday")
+        XCTAssertEqual(Answers.dayWords("not a time", now: evening), "")
     }
 
     func testSavingTheListAnswersEverySprayOnIt() {
@@ -190,10 +209,12 @@ final class AnswersTests: XCTestCase {
     // MARK: - The words
 
     func testTheWordsOnTheAnswerScreensAreTheHubsReviews() throws {
-        XCTAssertEqual(Answers.saveWords(ticked: 3, of: 3), "Yes, I treated all 3")
-        XCTAssertEqual(Answers.saveWords(ticked: 2, of: 3), "Yes, I treated 2")
-        XCTAssertEqual(Answers.saveWords(ticked: 1, of: 1), "Yes, I treated 1")
-        XCTAssertEqual(Answers.saveWords(ticked: 0, of: 3), "None of these")
+        // The save button counts SPRAYS: one tap can answer for many.
+        XCTAssertEqual(Answers.saveWords(sprays: 33, of: 33), "Yes, I treated all 33 sprays")
+        XCTAssertEqual(Answers.saveWords(sprays: 4, of: 37), "Yes, I treated 4 sprays")
+        XCTAssertEqual(Answers.saveWords(sprays: 1, of: 37), "Yes, I treated 1 spray")
+        XCTAssertEqual(Answers.saveWords(sprays: 1, of: 1), "Yes, I treated it")
+        XCTAssertEqual(Answers.saveWords(sprays: 0, of: 3), "None of these")
         let a = source("1", "A", letter: "A"), b = source("2", "B", letter: "B"), c = source("3", "C", letter: "C")
         XCTAssertEqual(Answers.nextWords(missing: []), "Next")
         XCTAssertEqual(Answers.nextWords(missing: [b]), "Answer B first")

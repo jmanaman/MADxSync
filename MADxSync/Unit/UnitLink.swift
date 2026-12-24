@@ -88,9 +88,15 @@ final class UnitLink {
         return UnitLink.identity(from: got.data)
     }
 
-    func lastTaken() async -> Double? {
+    /// Read /logs/info: is a valve open (or a flow test running)? While it is, the unit will not hand its log over.
+    static func valveOpen(from data: Data) -> Bool {
+        guard let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return ((top["busy"] as? NSNumber)?.intValue ?? 0) != 0
+    }
+
+    func info() async -> (lastTaken: Double?, valveOpen: Bool)? {
         guard let got = await get("/logs/info", on: quick), got.status == 200 else { return nil }
-        return UnitLink.lastTaken(from: got.data)
+        return (UnitLink.lastTaken(from: got.data), UnitLink.valveOpen(from: got.data))
     }
 
     /// Ask the unit for its whole log.
