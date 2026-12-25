@@ -259,6 +259,22 @@ struct MapSpot: Equatable {
     let sent: Bool
 }
 
+/// The bubble by a source that has new chat (Field/Chat.swift): where, its number, and from how close in it is drawn.
+struct MapBubble: Equatable {
+    let key: String
+    let lat: Double
+    let lon: Double
+    let words: String
+    let wait: Bool            // every line of it is still on this iPad: drawn dashed
+    let from: Double
+}
+
+final class BubblePin: MKPointAnnotation {
+    var words = ""
+    var wait = false
+    var from = 0.0
+}
+
 final class SpotPin: MKPointAnnotation {
     var id = ""
     var letter = ""
@@ -342,6 +358,7 @@ struct SourceMap: UIViewRepresentable {
     let onHere: (TapPlace) -> Void  // tells the screen where the iPad is (a mark carries it)
     var fit: MapFit? = nil          // places the map is to show all of, once (a day's drains being looked over)
     var spots: [MapSpot] = []       // his larvae and pupae marks
+    var bubbles: [MapBubble] = []   // the sources that have new chat
     var onSpot: (String) -> Void = { _ in }                        // he tapped one of them
     var onMiddle: (CLLocationCoordinate2D) -> Void = { _ in }      // tells the screen what place is in the middle of the map
 
@@ -381,6 +398,9 @@ struct SourceMap: UIViewRepresentable {
         if c.spotsDrawn != spots {
             c.drawSpots(spots, on: map)
         }
+        if c.bubblesDrawn != bubbles {
+            c.drawBubbles(bubbles, on: map)
+        }
         if let fit = fit, c.fitted != fit.n {
             c.fitted = fit.n
             c.show(fit, on: map)
@@ -406,6 +426,8 @@ struct SourceMap: UIViewRepresentable {
         var fitted = 0
         var spotsDrawn: [MapSpot] = []
         private var spotPins: [SpotPin] = []
+        var bubblesDrawn: [MapBubble] = []
+        private var bubblePins: [BubblePin] = []
         private var shapes: [MapShape] = []
         private var picture: MapPicture?
         private var sourceOverlays: [MKOverlay] = []
@@ -679,6 +701,28 @@ struct SourceMap: UIViewRepresentable {
             return odd
         }
 
+        /// The bubbles: a number by each source that has new chat. A sign only: it takes no tap.
+        func drawBubbles(_ now: [MapBubble], on map: MKMapView) {
+            map.removeAnnotations(bubblePins)
+            bubblesDrawn = now
+            bubblePins = now.map { bubble in
+                let pin = BubblePin()
+                pin.coordinate = CLLocationCoordinate2D(latitude: bubble.lat, longitude: bubble.lon)
+                pin.words = bubble.words
+                pin.wait = bubble.wait
+                pin.from = bubble.from
+                return pin
+            }
+            map.addAnnotations(bubblePins)
+            fitBubbles(on: map)
+        }
+
+        /// A bubble is on the map only from its kind's own zoom, as on the field page.
+        func fitBubbles(on map: MKMapView) {
+            guard let zoom = realZoom(of: map) else { return }
+            for pin in bubblePins { map.view(for: pin)?.isHidden = zoom < pin.from }
+        }
+
         /// His larvae and pupae marks, each a letter on a stem. On the map at every zoom.
         func drawSpots(_ now: [MapSpot], on map: MKMapView) {
             map.removeAnnotations(spotPins)
@@ -817,6 +861,29 @@ struct SourceMap: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let bubble = annotation as? BubblePin {
+                // Up and to the right of the source, so it never covers it. It takes no tap: a tap there lands on the source.
+                let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
+                view.canShowCallout = false
+                view.isUserInteractionEnabled = false
+                let label = UILabel()
+                label.text = bubble.words
+                label.font = .systemFont(ofSize: 14, weight: .heavy)
+                label.textColor = .white
+                label.textAlignment = .center
+                let width = max(26, label.intrinsicContentSize.width + 12)
+                view.frame = CGRect(x: 0, y: 0, width: width, height: 24)
+                label.frame = view.bounds
+                view.addSubview(label)
+                view.backgroundColor = UIColor(red: 0.15, green: 0.39, blue: 0.92, alpha: bubble.wait ? 0.55 : 1)
+                view.layer.cornerRadius = 12
+                view.layer.borderWidth = 2
+                view.layer.borderColor = UIColor.white.cgColor
+                view.centerOffset = CGPoint(x: width / 2 + 4, y: -16)
+                view.displayPriority = .required
+                if let zoom = realZoom(of: mapView) { view.isHidden = zoom < bubble.from }
+                return view
+            }
             if let spot = annotation as? SpotPin {
                 let view = SpotView(annotation: annotation, reuseIdentifier: nil)
                 view.dress(spot)
@@ -879,6 +946,7 @@ struct SourceMap: UIViewRepresentable {
             owner.onMiddle(mapView.centerCoordinate)
             guard let zoom = realZoom(of: mapView) else { return }
             fitDots(on: mapView)
+            fitBubbles(on: mapView)
             let owner = self.owner
             DispatchQueue.main.async { owner.onZoom(zoom) }
         }

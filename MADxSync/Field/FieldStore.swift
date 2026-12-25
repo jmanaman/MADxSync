@@ -96,7 +96,16 @@ final class FieldStore: ObservableObject {
     @Published private(set) var myName = ""
     @Published private(set) var myUnits: [String]?       // serials. nil: never answered
     @Published var showUnits = false
-    @Published var picked: Int? { didSet { if picked != oldValue { writeCard() } } }
+    @Published var picked: Int? {
+        didSet {
+            guard picked != oldValue else { return }
+            writeCard()
+            // Another source (or none): its chat is not read yet (Field/Chat.swift).
+            chatHub = nil
+            chatFailed = false
+            if picked != nil { Task { await readChat() } }
+        }
+    }
     @Published private(set) var card: [CardLine] = []
     @Published private(set) var trouble = ""             // a failure of the app's own, in words
     /// The running count of the watched unit's sprays (App 5). Empty until a unit has been read.
@@ -118,6 +127,15 @@ final class FieldStore: ObservableObject {
     @Published private(set) var tapsLate = false
     /// Where the iPad is, as the map last knew it. A mark carries it.
     var here: TapPlace?
+    /// Chat on a source (Field/Chat.swift). How many lines the Hub holds on each source. nil: not told yet.
+    @Published private(set) var chatCounts: [ChatCount]?
+    /// His own lines still on this iPad.
+    @Published private(set) var chatMine: [ChatLine] = []
+    /// The Hub's lines for the source he has picked. nil: not read (yet). `chatFailed`: it was asked and did not answer.
+    @Published private(set) var chatHub: [HubChatLine]?
+    @Published private(set) var chatFailed = false
+    /// The bubbles on the map: where, and how many new lines.
+    @Published private(set) var bubbles: [MapBubble] = []
     /// The larvae and pupae marks made on this iPad that still stand (Field/Spots.swift).
     @Published private(set) var spots: [FieldSpot] = []
     /// The place under the pin: the middle of the map, as the map last said. A larvae or pupae mark is put there.
@@ -153,6 +171,11 @@ final class FieldStore: ObservableObject {
     private let tapBook = TapBook(shelf: HubChoice.shelf)
     private var plain: MapPicture?               // the picture in the Hub's own colours: his marks are painted over it
     private var sendingTaps = false
+    private let chatBook = ChatBook(shelf: HubChoice.shelf)
+    private var sendingChat = false
+    private var chatDue = true                   // ask for every count at the next look (not only "anything since?")
+    private var chatStamp: String?
+    private var chatRead: (key: String, stamp: String?, lines: [HubChatLine])?      // the last source read, until the district's chat changes
     private let spotBook = SpotBook(shelf: HubChoice.shelf)
     private var sendingSpots = false
     private var leftDue = true                   // ask the Hub for the list of taps not finished at the next chance
@@ -184,7 +207,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -261,6 +284,7 @@ final class FieldStore: ObservableObject {
             // Too soon to ask for the map again. A mark still on this iPad is tried all the same (and only then).
             if !Taps.toSend(taps).isEmpty || !Taps.toTakeBack(taps).isEmpty { await sendTaps() }
             await sendSpots()
+            await sendChat()
             if leftDue { await askLeft() }
             return
         }
@@ -309,6 +333,9 @@ final class FieldStore: ObservableObject {
         // There is signal: anything he marked that is still on this iPad goes now.
         await sendTaps()
         await sendSpots()
+        await sendChat()
+        // By the clock: "anything said or cleared in the district's chat since?" (Nothing comes back when there was not.)
+        await askChat()
         if leftDue { await askLeft() }
     }
 
@@ -572,6 +599,7 @@ final class FieldStore: ObservableObject {
     private func setPicture(_ now: MapPicture) {
         plain = now
         picture = dressed(now, taps)
+        drawChat()
     }
 
     /// The Hub's colours, with his marks over them, and over those a day's drains if he is looking them over.
@@ -613,11 +641,15 @@ final class FieldStore: ObservableObject {
         let mySpots = Spots.mine(keptSpots, who: who)
         let standing = mySpots.filter { Spots.stands($0, now: now) }
         if standing != spots { spots = standing }
-        // What is still on this iPad, in one line: taps, then larvae and pupae marks.
-        let left = Taps.left(mine, now: now), spotsLeft = Spots.left(mySpots, now: now)
-        let words = [Taps.leftWords(left), Spots.leftWords(spotsLeft)].filter { !$0.isEmpty }.joined(separator: " ")
+        // His chat lines still on this iPad, and the bubbles.
+        let myChat = Chat.mine(chatBook.load(), who: who)
+        if myChat != chatMine { chatMine = myChat }
+        drawChat()
+        // What is still on this iPad, in one line: taps, then larvae and pupae marks, then chat lines.
+        let left = Taps.left(mine, now: now), spotsLeft = Spots.left(mySpots, now: now), chatLeft = Chat.left(myChat, now: now)
+        let words = [Taps.leftWords(left), Spots.leftWords(spotsLeft), Chat.leftWords(chatLeft)].filter { !$0.isEmpty }.joined(separator: " ")
         if words != tapsWords { tapsWords = words }
-        let late = left.late || left.refused > 0 || spotsLeft.late || spotsLeft.refused > 0
+        let late = left.late || left.refused > 0 || spotsLeft.late || spotsLeft.refused > 0 || chatLeft.late || chatLeft.refused > 0
         if late != tapsLate { tapsLate = late }
         guard let base = plain else { return }
         let made = dressed(base, mine)
@@ -698,6 +730,149 @@ final class FieldStore: ObservableObject {
         }
         // A tap of his just reached the Hub, or left it: his count of taps not finished is asked for now.
         if leftDue { await askLeft() }
+    }
+
+    // MARK: - Chat on a source (Field/Chat.swift)
+
+    /// The source he has picked, as its chat is kept: "kind:id" with the id in small letters.
+    private var chatKey: String? { pickedSource.map { $0.kind + ":" + Taps.key($0.id) } }
+
+    /// The bubbles, from what the Hub last said and what is still on this iPad, each where its source is.
+    private func drawChat() {
+        guard let base = plain else { if !bubbles.isEmpty { bubbles = [] }; return }
+        var places: [String: MapSource] = [:]
+        for s in base.sources { places[s.kind + ":" + Taps.key(s.id)] = s }
+        let made: [MapBubble] = Chat.bubbles(chatCounts, chatMine, now: Date()).compactMap { b in
+            guard let source = places[b.kind + ":" + b.id], let at = FieldStore.centre(of: source) else { return nil }
+            return MapBubble(key: b.kind + ":" + b.id, lat: at.latitude, lon: at.longitude, words: Chat.bubbleWords(b.n), wait: b.wait, from: Chat.from[b.kind] ?? 12)
+        }
+        if made != bubbles { bubbles = made }
+    }
+
+    /// Where a source's bubble stands: on a point, or in the middle of a field's or a line's own box.
+    static func centre(of source: MapSource) -> CLLocationCoordinate2D? {
+        if let at = source.point { return at }
+        var every: [CLLocationCoordinate2D] = []
+        for rings in source.areas { for ring in rings { every.append(contentsOf: ring) } }
+        for line in source.lines { every.append(contentsOf: line) }
+        guard let first = every.first else { return nil }
+        var south = first.latitude, north = first.latitude, west = first.longitude, east = first.longitude
+        for p in every {
+            south = min(south, p.latitude); north = max(north, p.latitude)
+            west = min(west, p.longitude); east = max(east, p.longitude)
+        }
+        return CLLocationCoordinate2D(latitude: (south + north) / 2, longitude: (west + east) / 2)
+    }
+
+    /// Ask the Hub which sources have chat. The first time, and after anything of his own changed it: every count.
+    /// After that only "anything said or cleared since?", and nothing comes back when there was not. False: no answer.
+    @discardableResult
+    func askChat() async -> Bool {
+        guard stage == .map, !who.isEmpty else { return false }
+        let asker = who
+        var since: Any = NSNull()
+        if !chatDue, let stamp = chatStamp { since = stamp }
+        guard case .ok(let data) = await door.ask("source_chat_counts", with: ["p_since": since]), who == asker,
+              let answer = Chat.counts(data) else { return false }
+        switch answer {
+        case .fresh(let counts, let stamp):
+            chatCounts = counts
+            chatStamp = stamp.isEmpty ? nil : stamp
+            chatDue = false
+            drawChat()
+            // Something was said or cleared: a card left open reads its lines again.
+            await readChat()
+        case .unchanged:
+            if chatCounts == nil { return false }
+            chatDue = false
+        }
+        return true
+    }
+
+    /// Read the Hub's lines for the source he has picked. Asked only when it is known to have some (or when the app
+    /// was never told), and not again until something in the district's chat changes.
+    func readChat() async {
+        guard let source = pickedSource, let key = chatKey else { return }
+        if Chat.count(chatCounts, kind: source.kind, source: source.id) == 0 { chatHub = []; chatFailed = false; return }
+        if let had = chatRead, had.key == key, had.stamp == chatStamp { chatHub = had.lines; chatFailed = false; return }
+        let stamp = chatStamp
+        let answer = await door.ask("source_chat_lines", with: ["p_kind": source.kind, "p_source": source.id])
+        guard chatKey == key else { return }          // he has picked another source since
+        if case .ok(let data) = answer, let lines = Chat.lines(data) {
+            chatHub = lines
+            chatFailed = false
+            chatRead = (key, stamp, lines)
+        } else {
+            chatFailed = true
+        }
+    }
+
+    /// What the card of the picked source shows of its chat.
+    var chatCard: (lines: [ShownChat], note: String) {
+        guard let source = pickedSource else { return ([], "") }
+        return Chat.card(waiting: Chat.waiting(chatMine, kind: source.kind, source: source.id), hub: chatHub,
+                         count: Chat.count(chatCounts, kind: source.kind, source: source.id), failed: chatFailed)
+    }
+
+    /// He tapped Send on the picked source's card. Kept on this iPad at once, then sent. False: not kept.
+    func say(chat words: String) -> Bool {
+        guard let source = pickedSource,
+              let made = Chat.make(id: UUID().uuidString, who: who, name: myName, kind: source.kind, source: source.id, words: words, now: Date()),
+              chatBook.save(chatBook.load() + [made]) else { return false }
+        showTaps()
+        Task { await sendChat() }
+        return true
+    }
+
+    /// Send what is waiting. Safe to call at any time: one send at a time, and a send that fails changes nothing.
+    func sendChat() async {
+        guard stage == .map, !sendingChat, !who.isEmpty else { return }
+        let asker = who
+        let out = Chat.toSend(Chat.mine(chatBook.load(), who: asker))
+        guard !out.isEmpty else { return }
+        sendingChat = true
+        var went = false
+        switch await door.ask("source_chat_say", with: ["p_lines": out.map { Chat.wire($0) }]) {
+        case .ok(let data):
+            let held = Taps.ids(data)
+            if !held.isEmpty { went = true; _ = chatBook.save(Chat.held(chatBook.load(), held)) }
+        case .hubSaidNo:
+            // One line in the bunch is one the Hub will not take. Send them one at a time, so the rest get through.
+            oneByOne: for line in out {
+                switch await door.ask("source_chat_say", with: ["p_lines": [Chat.wire(line)]]) {
+                case .ok(let data):
+                    let held = Taps.ids(data)
+                    if !held.isEmpty { went = true; _ = chatBook.save(Chat.held(chatBook.load(), held)) }
+                case .hubSaidNo:
+                    _ = chatBook.save(Chat.refused(chatBook.load(), line.id))
+                default:
+                    break oneByOne
+                }
+            }
+        default:
+            break
+        }
+        sendingChat = false
+        // A line of his reached the Hub: every count is asked for again, and the open card reads its lines again.
+        if went { chatDue = true; chatRead = nil; await askChat() }
+        showTaps()
+    }
+
+    /// He cleared a line. One still on this iPad is simply forgotten (the Hub never had it). One the Hub holds needs
+    /// signal. False: not cleared.
+    func clear(chat line: ShownChat) async -> Bool {
+        if line.waiting {
+            _ = chatBook.save(chatBook.load().filter { $0.id != line.id })
+            showTaps()
+            return true
+        }
+        guard case .ok = await door.ask("source_chat_clear", with: ["p_id": line.id, "p_by": myName]) else { return false }
+        // Gone from this card at once (whether he cleared it or someone had already); the count follows.
+        chatHub = (chatHub ?? []).filter { $0.id != line.id }
+        chatRead = nil
+        chatDue = true
+        await askChat()
+        return true
     }
 
     // MARK: - Larvae and pupae marks (Field/Spots.swift)

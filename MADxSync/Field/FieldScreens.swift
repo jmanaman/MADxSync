@@ -177,7 +177,7 @@ struct FieldMapScreen: View {
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
                 }, onHere: { place in store.here = place }, fit: fit,
-                   spots: mapSpots,
+                   spots: mapSpots, bubbles: store.bubbles,
                    onSpot: { id in
                        // One of his larvae or pupae marks: its card, with the one thing he can do with it.
                        if overTaps == nil && !placing { store.picked = nil; sheet = nil; spotOpen = id }
@@ -244,7 +244,9 @@ struct FieldMapScreen: View {
                         AnsweredSheet(store: store, close: { sheet = nil })
                     } else if !store.card.isEmpty {
                         SourceCard(lines: store.card, tap: store.pickedTap, who: store.tapWho,
-                                   mark: { what in store.mark(what) }, back: { tap in store.takeBack(tap) }, close: { store.picked = nil })
+                                   mark: { what in store.mark(what) }, back: { tap in store.takeBack(tap) },
+                                   chat: store.chatCard, say: { words in store.say(chat: words) }, clear: { line in await store.clear(chat: line) },
+                                   close: { store.picked = nil })
                             .id(store.picked)          // another source: its card starts closed to marking
                     }
                 }
@@ -611,6 +613,9 @@ struct SourceCard: View {
     let who: String                       // who is marking: his name and his units
     let mark: (String) -> Bool            // he said Treated or Observed. False: it was not kept
     let back: (FieldTap) -> Void          // he took his mark back
+    let chat: (lines: [ShownChat], note: String)      // the chat on this source (Field/Chat.swift)
+    let say: (String) -> Bool             // he sent a chat line. False: it was not kept
+    let clear: (ShownChat) async -> Bool  // he cleared a chat line. False: not cleared
     let close: () -> Void
     @State private var marking = false    // he tapped "Mark it": the two buttons are showing
     @State private var notKept = false
@@ -622,6 +627,8 @@ struct SourceCard: View {
                     row(line)
                 }
                 markBox
+                // LAST on the card: what the techs wrote to one another about it.
+                ChatBox(lines: chat.lines, note: chat.note, say: say, clear: clear)
             }
             Spacer(minLength: 0)
             Button(action: close) {
