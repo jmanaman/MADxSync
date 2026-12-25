@@ -108,6 +108,8 @@ struct UnitShelf<Kept: Codable> {
 
 enum HubShelves {
     static func passes(_ shelf: String) -> UnitShelf<KeptPass> { UnitShelf(folder: "Passes", shelf: shelf) }
+    /// A DOT's pass to its own review (the upload door hands it over under other names than a truck's).
+    static func dotPasses(_ shelf: String) -> UnitShelf<KeptPass> { UnitShelf(folder: "DotPasses", shelf: shelf) }
     static func views(_ shelf: String) -> UnitShelf<HubView> { UnitShelf(folder: "HubViews", shelf: shelf) }
 }
 

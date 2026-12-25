@@ -44,6 +44,8 @@ struct StripFacts {
     var asksNow = false             // the district's "close by" distance is known here: "What was it at?" is asked before the send
     var unitName = ""               // the unit whose sprays these are ("" when none has been seen)
     var inReach = false             // that unit is in reach now
+    var dot = false                 // what is in reach is a DOT: its log can be sent, and nothing of it is counted here
+    var reachName = ""              // the name of whatever is in reach (the truck unit, or the DOT)
     var valveOpen = false
     var taking = false              // the unit's log is being read now
     var sending = false             // a log is on its way to the Hub now
@@ -54,6 +56,7 @@ struct StripFacts {
     var hubSaid = ""                // what the Hub made of his answers
     var trouble = ""                // something a person has to deal with
     var troubleIsBad = false        // ... red (not taken) rather than amber (held for the office)
+    var troubleIsGood = false       // ... not trouble at all: good news he is to know ("DOT-0824 is at the Hub.")
 }
 
 /// What the strip shows.
@@ -145,11 +148,22 @@ struct UnitStrip: View {
     private func unitRow(_ plan: StripPlan) -> some View {
         HStack(spacing: 10) {
             if let unit = units.unit {
-                if plan.answer != nil || plan.answeredLine != nil { step("2", bright: plan.sendBright) }
+                // (The steps are about a truck's sprays. A DOT's log is not step 2 of those.)
+                if !unit.dot && (plan.answer != nil || plan.answeredLine != nil) { step("2", bright: plan.sendBright) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(unit.name).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
-                    Text(UnitStrip.unitDetail(unit, mine: mine)).font(.system(size: 14))
-                        .foregroundColor(UnitStore.isMine(unit, mine: mine) ? FieldLook.quiet : amber)
+                    if unit.dot {
+                        HStack(spacing: 12) {
+                            Text(UnitStrip.dotDetail(battery: units.battery)).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
+                            Button(action: openPage) {
+                                Text(UnitStrip.dotPageWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.go)
+                            }
+                            .accessibilityIdentifier("dot-page")
+                        }
+                    } else {
+                        Text(UnitStrip.unitDetail(unit, mine: mine)).font(.system(size: 14))
+                            .foregroundColor(UnitStore.isMine(unit, mine: mine) ? FieldLook.quiet : amber)
+                    }
                 }
                 Spacer()
                 if let words = plan.send {
@@ -237,7 +251,11 @@ struct UnitStrip: View {
 
     // MARK: - What the strip shows, decided here and drawn above
 
-    static let noUnitWords = "No unit in reach. Join your unit's Wi-Fi to see its sprays."
+    static let noUnitWords = "No unit in reach. Join your unit's Wi-Fi to see its sprays, or your DOT's to send its log."
+    static let dotBusyWords = "Stop the breadcrumb first"
+    static let dotPageWords = "Open the DOT's page"
+    /// Under a DOT's name: "DOT · battery 82%".
+    static func dotDetail(battery: Int?) -> String { battery.map { "DOT \u{00B7} battery \($0)%" } ?? "DOT" }
     static let sendingWords = "Sending to the Hub\u{2026}"
     static let savedWords = "Saved on this iPad. It sends by itself when there is signal."
     static let doneWords = "All done. Everything is at the Hub."
@@ -253,7 +271,13 @@ struct UnitStrip: View {
         // that go only with that log. It is the NEXT thing to do when nothing is left to answer. It still works
         // with sprays unanswered: a tech who is unsure of one spray must not be kept from sending the rest.
         let worth = f.hasNew || f.needLog > 0
-        if f.inReach {
+        if f.dot {
+            // A DOT in reach: he joined its Wi-Fi to send its log, so that is the thing to do. The app counts
+            // nothing of a DOT, so it cannot say whether there is anything new: the button is simply there.
+            plan.send = f.valveOpen ? dotBusyWords : "Send to the Hub"
+            plan.sendWorks = !f.valveOpen && !f.taking
+            plan.sendBright = plan.sendWorks
+        } else if f.inReach {
             plan.send = f.valveOpen ? "Close the valve first" : "Send to the Hub"
             plan.sendWorks = !f.valveOpen && !f.taking
             plan.sendBright = plan.sendWorks && worth && f.toAnswer == 0
@@ -261,9 +285,10 @@ struct UnitStrip: View {
 
         // The one line. The first of these that is true.
         if f.taking {
-            plan.status = "Reading " + (f.unitName.isEmpty ? "the unit" : f.unitName) + "\u{2026} Stay near it."; plan.kind = .busy
+            let name = !f.reachName.isEmpty ? f.reachName : f.unitName
+            plan.status = "Reading " + (name.isEmpty ? "the unit" : name) + "\u{2026} Stay near it."; plan.kind = .busy
         } else if !f.trouble.isEmpty {
-            plan.status = f.trouble; plan.kind = f.troubleIsBad ? .bad : .warn
+            plan.status = f.trouble; plan.kind = f.troubleIsGood ? .good : f.troubleIsBad ? .bad : .warn
         } else if f.waitingLogs > 0 && f.sending {
             plan.status = sendingWords; plan.kind = .busy
         } else if f.waitingLogs > 0 {

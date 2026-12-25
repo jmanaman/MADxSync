@@ -111,20 +111,21 @@ final class UnitLogTests: XCTestCase {
 
     func testAGreenReceiptMeansTheHubHasIt() throws {
         let green: [String: Any] = ["ok": true, "code": "done", "color": "green", "message": "Done. HEN made up: 3 new rows, 0 already in.", "new_rows": 3]
-        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done. HEN made up: 3 new rows, 0 already in.", pass: nil))
+        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done. HEN made up: 3 new rows, 0 already in.", pass: nil, dot: nil))
     }
 
     func testATrucksGreenReceiptCarriesThePassThatOpensItsReview() throws {
         var green: [String: Any] = ["ok": true, "code": "done", "color": "green", "message": "Done.", "unit_type": "HEN",
                                     "upload_id": "11111111-2222-3333-4444-555555555555", "review_key": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]
-        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done.", pass: ReviewPass(upload: "11111111-2222-3333-4444-555555555555", key: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")))
+        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done.", pass: ReviewPass(upload: "11111111-2222-3333-4444-555555555555", key: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), dot: nil))
         // A DOT's receipt carries a pass of its own, under other names: the truck's review is never opened for a DOT.
         green = ["ok": true, "code": "done", "color": "green", "message": "Done.", "unit_type": "DOT",
                  "dot_upload_id": "11111111-2222-3333-4444-555555555555", "dot_review_key": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]
-        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done.", pass: nil))
+        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done.", pass: nil, dot: ReviewPass(upload: "11111111-2222-3333-4444-555555555555", key: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")),
+                       "kept apart, for the DOT's own review")
         // Half a pass is no pass.
         green = ["ok": true, "code": "done", "color": "green", "message": "Done.", "upload_id": "11111111-2222-3333-4444-555555555555"]
-        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done.", pass: nil))
+        XCTAssertEqual(try door(green), .delivered(color: "green", words: "Done.", pass: nil, dot: nil))
     }
 
     func testTheUnitsFlowEstimateIsReadAsTheUnitWritesIt() {
@@ -182,9 +183,9 @@ final class UnitLogTests: XCTestCase {
 
     func testAFileTheHubSavedAndIsHoldingIsNotSentAgain() throws {
         let newUnit: [String: Any] = ["ok": false, "code": "held_new_unit", "color": "amber", "message": "New unit. Saved, waiting to be added."]
-        XCTAssertEqual(try door(newUnit), .delivered(color: "amber", words: "New unit. Saved, waiting to be added.", pass: nil))
+        XCTAssertEqual(try door(newUnit), .delivered(color: "amber", words: "New unit. Saved, waiting to be added.", pass: nil, dot: nil))
         let cannotRead: [String: Any] = ["ok": false, "code": "held_cannot_read", "color": "amber", "message": "Saved. The Hub needs an update before it can read this file."]
-        XCTAssertEqual(try door(cannotRead), .delivered(color: "amber", words: "Saved. The Hub needs an update before it can read this file.", pass: nil))
+        XCTAssertEqual(try door(cannotRead), .delivered(color: "amber", words: "Saved. The Hub needs an update before it can read this file.", pass: nil, dot: nil))
     }
 
     func testAFileTheHubWillNeverTakeIsNotSentAgain() throws {

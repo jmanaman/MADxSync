@@ -518,7 +518,10 @@ struct FieldMapScreen: View {
         facts.noSource = open.noSource
         facts.asksNow = open.asks
         facts.unitName = units.watched?.name ?? units.unit?.name ?? ""
-        facts.inReach = units.unit != nil
+        // (The steps are about the truck's sprays: a DOT in reach is not that truck in reach.)
+        facts.dot = units.unit?.dot ?? false
+        facts.inReach = units.unit != nil && !facts.dot
+        facts.reachName = units.unit?.name ?? ""
         facts.valveOpen = units.valveOpen
         facts.taking = units.taking
         facts.sending = units.sending
@@ -529,6 +532,7 @@ struct FieldMapScreen: View {
         facts.hubSaid = store.hubSaid
         facts.trouble = units.said
         facts.troubleIsBad = units.saidColor == "red"
+        facts.troubleIsGood = units.saidColor == "green"
         return facts
     }
 

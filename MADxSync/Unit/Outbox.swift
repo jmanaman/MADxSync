@@ -39,11 +39,12 @@ struct WaitingLog: Identifiable, Codable, Equatable {
     let rows: Int
     var tries: Int
     var said: String          // what the Hub (or the app) last said about it; empty before the first try
+    var dot: Bool?            // it is a DOT's log (nothing: a truck's, or kept before the app took DOT logs)
 }
 
 /// What came of sending one log.
 enum SendResult: Equatable {
-    case delivered(color: String, words: String, pass: ReviewPass?)     // the Hub has it: green, or amber (held for the office). pass: a truck's green receipt opens its review
+    case delivered(color: String, words: String, pass: ReviewPass?, dot: ReviewPass?)     // the Hub has it: green, or amber (held for the office). pass: a truck's green receipt opens its review. dot: a DOT's opens the DOT review
     case refused(words: String)                      // the Hub will never take this file
     case later(words: String)                        // try again later
 }
@@ -64,7 +65,7 @@ struct Outbox {
     /// Keep a log. The file is written first and its note last, so a log is only ever listed once it is all there.
     /// Returns nothing if this iPad would not keep it.
     func add(file: Data, head: LogFile.Head, rows: Int, now: Date) -> WaitingLog? {
-        let log = WaitingLog(id: UUID().uuidString, serial: head.serial, name: head.name, takenAt: now.timeIntervalSince1970, bytes: file.count, rows: rows, tries: 0, said: "")
+        let log = WaitingLog(id: UUID().uuidString, serial: head.serial, name: head.name, takenAt: now.timeIntervalSince1970, bytes: file.count, rows: rows, tries: 0, said: "", dot: head.type == "DOT" ? true : nil)
         guard let at = fileURL(log.id), (try? file.write(to: at, options: .atomic)) != nil else { return nil }
         guard save(log) else { try? FileManager.default.removeItem(at: at); return nil }
         return log
@@ -131,9 +132,11 @@ final class HubUpload {
             // other names: the truck's review is never opened for a DOT.)
             var pass: ReviewPass?
             if let upload = top["upload_id"] as? String, let key = top["review_key"] as? String, !upload.isEmpty, !key.isEmpty { pass = ReviewPass(upload: upload, key: key) }
-            return .delivered(color: "green", words: words, pass: pass)
+            var dot: ReviewPass?
+            if let upload = top["dot_upload_id"] as? String, let key = top["dot_review_key"] as? String, !upload.isEmpty, !key.isEmpty { dot = ReviewPass(upload: upload, key: key) }
+            return .delivered(color: "green", words: words, pass: pass, dot: dot)
         }
-        if code == "held_new_unit" || code == "held_cannot_read" { return .delivered(color: "amber", words: words, pass: nil) }
+        if code == "held_new_unit" || code == "held_cannot_read" { return .delivered(color: "amber", words: words, pass: nil, dot: nil) }
         if code == "not_madx" || code == "not_complete" { return .refused(words: words) }
         return .later(words: words.isEmpty ? "Hub is not answering. It will try again." : words)
     }

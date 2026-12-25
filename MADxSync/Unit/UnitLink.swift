@@ -15,6 +15,14 @@
 //
 //     /get_totals  /get_flow_ext   your flow estimate: gallons, and each product
 //
+//  A DOT TOO (App 19, Dec 24 2026). A DOT's Wi-Fi is at the same address and
+//  answers under other names (the madx-pager repo, src/main.cpp and
+//  docs/DOT_LOG_CONTRACT.md). Nothing was added to its firmware either.
+//     /api/config     who are you, is a breadcrumb running, when was your log
+//                     last taken, your battery
+//     /api/logs/all   your whole log, as one checked file
+//  The app asks a DOT nothing else and tells it nothing at all.
+//
 //  IT READS, WITH ONE EXCEPTION (Dec 24 2026). resetTotals() tells the unit to set
 //  its flow estimate back to zero: the one command its own "Reset Totals" button
 //  sends. A tech reads those numbers off the app during the day and must be able
@@ -37,6 +45,7 @@ struct UnitIdentity: Equatable {
     let serial: String        // 12 hex digits, capitals
     let name: String
     let version: String
+    var dot = false           // it is a DOT (not a truck unit)
     /// The serial's last four, as on the unit's own pages.
     var lastFour: String { String(serial.suffix(4)) }
 }
@@ -53,6 +62,21 @@ struct UnitProduct: Equatable {
 struct UnitTotals: Equatable {
     let gallons: Double
     let products: [UnitProduct]
+}
+
+/// What a DOT in reach says about itself.
+struct DotState: Equatable {
+    let identity: UnitIdentity
+    let busy: Bool            // a breadcrumb is running (or its amount is being asked): it will not hand its log over
+    let lastTaken: Double?    // when its log was last taken (seconds since 1970; nothing if never or not known)
+    let battery: Int?         // percent
+}
+
+/// What answered at the unit's address.
+enum UnitReach: Equatable {
+    case none                 // nothing answered
+    case truck(UnitIdentity)
+    case other                // something answered that is not a truck unit: it may be a DOT
 }
 
 /// What came of asking a unit for its log.
@@ -101,10 +125,32 @@ final class UnitLink {
         return last > 1_000_000_000 ? last : nil
     }
 
-    /// Is a unit in reach? Nothing when there is none.
-    func identity() async -> UnitIdentity? {
-        guard let got = await get("/identity", on: quick), got.status == 200 else { return nil }
-        return UnitLink.identity(from: got.data)
+    /// Read a DOT's /api/config. Nothing unless it is a DOT's answer (a serial of 12 hex digits, and its firmware).
+    /// It names itself as its own log file does: "DOT-" and the serial's last four.
+    static func dot(from data: Data) -> DotState? {
+        guard let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let version = top["firmware"] as? String else { return nil }
+        let serial = ((top["device_id"] as? String) ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+        let hex = Set("0123456789ABCDEF")
+        if serial.count != 12 || !serial.allSatisfy({ hex.contains($0) }) { return nil }
+        let last = (top["log_last"] as? NSNumber)?.doubleValue ?? 0
+        var battery = (top["battery_pct"] as? NSNumber)?.intValue
+        if let b = battery, b < 0 || b > 100 { battery = nil }
+        return DotState(identity: UnitIdentity(serial: serial, name: "DOT-" + String(serial.suffix(4)), version: version, dot: true),
+                        busy: (top["busy"] as? NSNumber)?.boolValue ?? false,
+                        lastTaken: last > 1_000_000_000 ? last : nil, battery: battery)
+    }
+
+    /// Is a unit in reach? A truck unit says who it is at once. Anything else that answers may be a DOT: it is
+    /// asked with dot(). (When nothing answers at all, nothing more is asked.)
+    func reach() async -> UnitReach {
+        guard let got = await get("/identity", on: quick) else { return .none }
+        if got.status == 200, let unit = UnitLink.identity(from: got.data) { return .truck(unit) }
+        return .other
+    }
+
+    func dot() async -> DotState? {
+        guard let got = await get("/api/config", on: quick), got.status == 200 else { return nil }
+        return UnitLink.dot(from: got.data)
     }
 
     /// Read /logs/info: is a valve open (or a flow test running)? While it is, the unit will not hand its log over.
@@ -158,9 +204,9 @@ final class UnitLink {
         return (UnitLink.lastTaken(from: got.data), UnitLink.valveOpen(from: got.data))
     }
 
-    /// Ask the unit for its whole log.
-    func takeLog() async -> LogTake {
-        guard let got = await get("/logs/all", on: patient) else { return .noAnswer }
+    /// Ask the unit for its whole log. (409: a truck's valve is open, or a DOT's breadcrumb is running.)
+    func takeLog(dot: Bool = false) async -> LogTake {
+        guard let got = await get(dot ? "/api/logs/all" : "/logs/all", on: patient) else { return .noAnswer }
         if got.status == 409 { return .valveOpen }
         if got.status != 200 { return .noAnswer }
         return .file(got.data)

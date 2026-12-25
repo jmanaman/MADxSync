@@ -24,6 +24,11 @@
 //  kept here for that unit; what is done with it is Field/HubReview.swift.
 //  Nothing turns a source green without a person's Yes.
 //
+//  A DOT (App 19, Dec 24 2026). A tech joins his DOT's Wi-Fi and the app sees it
+//  the same way. The same button takes its log and the same door takes it. What
+//  is different: the app counts nothing of a DOT (no sprays, no flow estimate),
+//  and when the Hub has a DOT's log he IS told, so he knows he can put it away.
+//
 //  Added Dec 23 2026 with App 4.
 //
 
@@ -46,7 +51,8 @@ final class UnitStore: ObservableObject {
     /// The unit whose sprays are being counted: the one in reach, or the last one that was (kept across closing the app).
     @Published private(set) var watched: UnitIdentity?
     @Published private(set) var watchedRows = 0              // goes up whenever more of that unit's rows were read
-    @Published private(set) var valveOpen = false            // the unit in reach says a valve is open: it will not hand its log over
+    @Published private(set) var valveOpen = false            // the unit in reach says a valve is open (a DOT: a breadcrumb is running): it will not hand its log over
+    @Published private(set) var battery: Int?                // a DOT in reach: its battery, in percent
     @Published private(set) var totals: UnitTotals?          // the unit's flow estimate, for the strip
     @Published private(set) var beforeReset: UnitTotals?     // what it read when he last reset it from the app: kept in view, in case he reset a moment too soon
     @Published private(set) var resetting = false
@@ -60,6 +66,7 @@ final class UnitStore: ObservableObject {
     private let hub: HubUpload
     private let watch: UnitWatch
     private let passes = HubShelves.passes(HubChoice.shelf)
+    private let dotPasses = HubShelves.dotPasses(HubChoice.shelf)
     private var watching = false
     private var seeker: Timer?
     private var seeking = false
@@ -121,10 +128,23 @@ final class UnitStore: ObservableObject {
         guard !taking, !seeking else { return }
         seeking = true
         defer { seeking = false }
-        let found = await link.identity()
+        var found: UnitIdentity?
+        var dot: DotState?
+        switch await link.reach() {
+        case .truck(let truck): found = truck
+        case .other: dot = await link.dot(); found = dot?.identity
+        case .none: break
+        }
         if taking { return }
         if found?.serial != unit?.serial { beforeReset = nil }       // another unit's numbers are not this one's
-        if found != unit { unit = found; lastTaken = nil; valveOpen = false; totals = nil }
+        if found != unit { unit = found; lastTaken = nil; valveOpen = false; totals = nil; battery = nil }
+        if let dot = dot {
+            // A DOT: everything it is asked came in that one answer. It has no flow estimate and no rows to count.
+            lastTaken = dot.lastTaken ?? lastTaken
+            if dot.busy != valveOpen { valveOpen = dot.busy }
+            if dot.battery != battery { battery = dot.battery }
+            return
+        }
         if found != nil, let info = await link.info() {
             lastTaken = info.lastTaken ?? lastTaken
             if info.valveOpen != valveOpen { valveOpen = info.valveOpen }
@@ -150,7 +170,7 @@ final class UnitStore: ObservableObject {
     /// Read whatever the unit has logged since the last read. A few hundred characters after a spray; nothing
     /// at all when nothing happened. Not done while a whole log is being taken: the unit answers one thing at a time.
     private func readNewRows() async {
-        guard let unit = unit, !taking, !watching else { return }
+        guard let unit = unit, !unit.dot, !taking, !watching else { return }
         watching = true
         defer { watching = false }
         var got = false
@@ -183,16 +203,16 @@ final class UnitStore: ObservableObject {
     // MARK: - Taking a unit's log
 
     func takeLog() async {
-        guard unit != nil, !taking else { return }
+        guard let from = unit, !taking else { return }
         taking = true
         say("", "")
-        let got = await link.takeLog()
+        let got = await link.takeLog(dot: from.dot)
         taking = false
         switch got {
         case .valveOpen:
-            say("Close the valve first. Then tap Send to the Hub.", "red")
+            say(from.dot ? UnitStore.dotBusyWords : "Close the valve first. Then tap Send to the Hub.", "red")
         case .noAnswer:
-            say("The unit stopped answering. Nothing was sent. Stay near it and tap Send to the Hub again.", "red")
+            say((from.dot ? "The DOT" : "The unit") + " stopped answering. Nothing was sent. Stay near it and tap Send to the Hub again.", "red")
         case .file(let file):
             let verdict = LogFile.check(file)
             guard verdict.whole, let head = verdict.head else {
@@ -221,11 +241,14 @@ final class UnitStore: ObservableObject {
             guard let file = outbox.file(log.id) else { outbox.remove(log.id); continue }
             let result = await hub.send(file)
             switch result {
-            case .delivered(let color, let words, let pass):
+            case .delivered(let color, let words, let pass, let dotPass):
                 outbox.remove(log.id)
                 waiting = outbox.list()
                 // Green: nothing for the tech to do or know. Amber (held for the office): he is told why.
+                // A DOT's green he IS told: it is how he knows he can put the DOT away.
                 if color != "green" { say(words, color) }
+                else if log.dot == true { say(UnitStore.dotDoneWords(log.name), "green") }
+                if let dotPass = dotPass { _ = dotPasses.save(log.serial, KeptPass(upload: dotPass.upload, key: dotPass.key, at: Date().timeIntervalSince1970)) }
                 if let pass = pass, passes.save(log.serial, KeptPass(upload: pass.upload, key: pass.key, at: Date().timeIntervalSince1970)) { delivered += 1 }
             case .refused(let words):
                 outbox.remove(log.id)
@@ -241,6 +264,9 @@ final class UnitStore: ObservableObject {
     }
 
     // MARK: - Words
+
+    static let dotBusyWords = "Stop the breadcrumb on the DOT first. Then tap Send to the Hub."
+    static func dotDoneWords(_ name: String) -> String { name + " is at the Hub." }
 
     private func say(_ words: String, _ color: String) {
         said = words; saidColor = color
