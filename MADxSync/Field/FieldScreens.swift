@@ -165,6 +165,9 @@ struct FieldMapScreen: View {
     @State private var overTaps: [LeftTap]?          // a day's drains he is looking over on the map ("See them on the map")
     @State private var overOnMap = 0                 // ... how many of them are on this iPad's map
     @State private var fit: MapFit?                  // ... and where the map is to go to show them
+    @State private var placing = false               // he is putting a larvae or pupae mark: the pin is on the map (Field/Spots.swift)
+    @State private var placeSaid = ""                // ... what went wrong, if it was not kept
+    @State private var spotOpen: String?             // the larvae or pupae mark whose card is open
 
     var body: some View {
         VStack(spacing: 0) {
@@ -173,7 +176,14 @@ struct FieldMapScreen: View {
                 SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, swaths: store.tally.swaths, lookAt: lookAt, ticked: tickedLetters, onMark: { letter in tapMark(letter) }, onZoom: { now in
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
-                }, onHere: { place in store.here = place }, fit: fit)
+                }, onHere: { place in store.here = place }, fit: fit,
+                   spots: mapSpots,
+                   onSpot: { id in
+                       // One of his larvae or pupae marks: its card, with the one thing he can do with it.
+                       if overTaps == nil && !placing { store.picked = nil; sheet = nil; spotOpen = id }
+                   },
+                   onMiddle: { at in store.middle = at })
+                .overlay { if placing { placePin } }
                 VStack(spacing: 8) {
                     if !store.trouble.isEmpty {
                         Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -199,6 +209,16 @@ struct FieldMapScreen: View {
                                 .accessibilityIdentifier("hint")
                         }
                         Spacer()
+                        if overTaps == nil && !placing && !store.showUnits {
+                            // He found larvae or pupae and has no DOT in his hand: a mark, anywhere on the map.
+                            Button(action: { store.picked = nil; sheet = nil; spotOpen = nil; placeSaid = ""; placing = true; toMe += 1 }) {
+                                Text(Spots.buttonWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+                                    .padding(.horizontal, 16).frame(height: 54)
+                                    .background(FieldLook.back.opacity(0.95)).clipShape(Capsule())
+                                    .overlay(Capsule().stroke(FieldLook.line, lineWidth: 1))
+                            }
+                            .accessibilityIdentifier("mark")
+                        }
                         Button(action: { toMe += 1 }) {
                             Image(systemName: "location.fill").font(.system(size: 22, weight: .bold)).foregroundColor(FieldLook.onGo)
                                 .frame(width: 54, height: 54).background(FieldLook.go).clipShape(Circle())
@@ -207,20 +227,11 @@ struct FieldMapScreen: View {
                     }
                     .padding(.horizontal, 12)
                     if let drains = overTaps {
-                        // A day's drains, by themselves: a tap on one takes it out of the answer, or puts it back.
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(Finish.overWords(drains, finishSaid, onMap: overOnMap)).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
-                                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("over-text")
-                            Button(action: { overTaps = nil; store.lookOver(nil); finishing = true }) {
-                                Text(Finish.backWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
-                                    .frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
-                            }
-                            .accessibilityIdentifier("over-back")
-                        }
-                        .padding(14).frame(maxWidth: 520, alignment: .leading)
-                        .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
-                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
-                        .padding(.horizontal, 12)
+                        overStrip(drains)
+                    } else if placing {
+                        placeStrip
+                    } else if let spot = store.spots.first(where: { $0.id == spotOpen }) {
+                        spotCard(spot)
                     } else if store.showUnits {
                         FieldUnitsSheet(store: store)
                     } else if sheet == .clean && !store.toAnswer.clean.isEmpty {
@@ -269,7 +280,11 @@ struct FieldMapScreen: View {
         // While he looks over a day's drains, a tap on the map is about them: one of that day's drains is taken out
         // or put back, and a tap on anything else does nothing.
         .onChange(of: store.picked) { _, n in
-            guard let drains = overTaps, let n = n else { return }
+            guard let n = n else { return }
+            // Putting a larvae or pupae mark: a tap on the map opens nothing. Otherwise a source was tapped: a mark's card closes.
+            if placing { store.picked = nil; return }
+            spotOpen = nil
+            guard let drains = overTaps else { return }
             if let tapped = store.source(n) {
                 finishSaid = Finish.flip(finishSaid, drains, kind: tapped.kind, source: tapped.id)
                 store.lookOver(Finish.overList(drains, finishSaid))
@@ -288,6 +303,109 @@ struct FieldMapScreen: View {
             }
         }
     }
+
+    // MARK: - Larvae and pupae marks, and a day's drains on the map (kept out of `body`, which is long enough)
+
+    private var mapSpots: [MapSpot] {
+        store.spots.map { MapSpot(id: $0.id, lat: $0.lat, lon: $0.lon, letter: Spots.letters[$0.kind] ?? "", color: Spots.colors[$0.kind] ?? "", sent: $0.sent) }
+    }
+
+    /// Putting a larvae or pupae mark: the pin stands still in the middle and he moves the map under it.
+    private var placePin: some View {
+        GeometryReader { box in
+            VStack(spacing: 0) {
+                Circle().fill(FieldLook.practice).frame(width: 22, height: 22).overlay(Circle().stroke(Color.white, lineWidth: 3))
+                Rectangle().fill(Color.white).frame(width: 4, height: 26).overlay(Rectangle().stroke(Color.black, lineWidth: 1))
+            }
+            // (48 points tall, and its foot is on the middle of the map.)
+            .position(x: box.size.width / 2, y: box.size.height / 2 - 24)
+        }
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("place-pin")
+    }
+
+    private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(14).frame(maxWidth: 520, alignment: .leading)
+            .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+            .padding(.horizontal, 12)
+    }
+
+    /// A day's drains, by themselves: a tap on one takes it out of the answer, or puts it back.
+    private func overStrip(_ drains: [LeftTap]) -> some View {
+        panel {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(Finish.overWords(drains, finishSaid, onMap: overOnMap)).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("over-text")
+                Button(action: { overTaps = nil; store.lookOver(nil); finishing = true }) {
+                    Text(Finish.backWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
+                        .frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .accessibilityIdentifier("over-back")
+            }
+        }
+    }
+
+    /// WHERE, and WHAT, on one low strip: the map is his.
+    private var placeStrip: some View {
+        panel {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top) {
+                    Text(Spots.howWords).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(action: { placing = false }) {
+                        Text("Cancel").font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.go).frame(height: 44)
+                    }
+                    .accessibilityIdentifier("mark-cancel")
+                }
+                HStack(spacing: 10) {
+                    placeButton("larvae")
+                    placeButton("pupae")
+                }
+                if !placeSaid.isEmpty {
+                    Text(placeSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).accessibilityIdentifier("mark-said")
+                }
+            }
+        }
+    }
+
+    private func placeButton(_ kind: String) -> some View {
+        Button(action: { if store.addSpot(kind) { placing = false } else { placeSaid = Spots.notKeptWords } }) {
+            Text(Spots.words[kind] ?? kind).font(.system(size: 22, weight: .heavy)).foregroundColor(Color(white: 0.08))
+                .frame(maxWidth: .infinity, minHeight: 58)
+                .background(Color(uiColor: HubColor.ui(Spots.colors[kind] ?? ""))).clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .accessibilityIdentifier("mark-" + kind)
+    }
+
+    /// One of his larvae or pupae marks: what it is, when, and the one thing he can do with it.
+    private func spotCard(_ spot: FieldSpot) -> some View {
+        panel {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(Spots.words[spot.kind] ?? spot.kind).font(.system(size: 20, weight: .bold)).foregroundColor(FieldLook.text)
+                        .accessibilityIdentifier("mark-name")
+                    Text(Spots.cardWords(spot, now: Date())).font(.system(size: 15)).foregroundColor(FieldLook.text)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("mark-when")
+                    Text(Spots.noteWords).font(.system(size: 13)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
+                    Button(action: { store.takeBack(spot: spot); spotOpen = nil }) {
+                        Text(Spots.backWords).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
+                            .padding(.horizontal, 18).frame(height: 44)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+                    }
+                    .accessibilityIdentifier("mark-back")
+                }
+                Spacer(minLength: 0)
+                Button(action: { spotOpen = nil }) {
+                    Image(systemName: "xmark").font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.text).frame(width: 40, height: 40)
+                }
+                .accessibilityLabel("Close")
+            }
+        }
+    }
+
 
     /// While one spray is asked about by itself, the map moves to it and shows each source in the question with
     /// its letter: the same letter and colour as its row on the answer screen.

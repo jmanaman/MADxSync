@@ -249,6 +249,78 @@ struct MapLook: Equatable {
 }
 
 /// A letter standing on the map (or, with no letter, the spray itself).
+/// One larvae or pupae mark on the map (Field/Spots.swift): where, its letter and colour, and whether the Hub holds it.
+struct MapSpot: Equatable {
+    let id: String
+    let lat: Double
+    let lon: Double
+    let letter: String
+    let color: String
+    let sent: Bool
+}
+
+final class SpotPin: MKPointAnnotation {
+    var id = ""
+    var letter = ""
+    var color = ""
+    var sent = false
+}
+
+/// A larvae or pupae mark: a round letter held ABOVE the spot on a short stem. Only the pad round the letter takes
+/// a tap (a fingertip wide: 40 points). The stem and the spot at its foot do not, so a mark never takes a tap
+/// meant for the source it stands on.
+final class SpotView: MKAnnotationView {
+    static let pad: CGFloat = 40
+    static let stem: CGFloat = 18
+    var tapped: (() -> Void)?
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        frame = CGRect(x: 0, y: 0, width: SpotView.pad, height: SpotView.pad + SpotView.stem)
+        centerOffset = CGPoint(x: 0, y: -(SpotView.pad + SpotView.stem) / 2)      // its foot stands on the spot
+        canShowCallout = false
+        displayPriority = .required
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(wasTapped)))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("SpotView is made in code") }
+
+    /// Its letter, its colour, and a dashed ring until the Hub holds it.
+    func dress(_ pin: SpotPin) {
+        subviews.forEach { $0.removeFromSuperview() }
+        layer.sublayers?.filter { $0 is CAShapeLayer }.forEach { $0.removeFromSuperlayer() }
+        let line = UIView(frame: CGRect(x: SpotView.pad / 2 - 1.5, y: SpotView.pad - 6, width: 3, height: SpotView.stem + 6))
+        line.backgroundColor = UIColor(white: 0.08, alpha: 1)
+        line.isUserInteractionEnabled = false
+        addSubview(line)
+        let size: CGFloat = 30
+        let round = UILabel(frame: CGRect(x: (SpotView.pad - size) / 2, y: (SpotView.pad - size) / 2, width: size, height: size))
+        round.text = pin.letter
+        round.textAlignment = .center
+        round.font = .systemFont(ofSize: 18, weight: .heavy)
+        round.textColor = UIColor(white: 0.08, alpha: 1)
+        round.backgroundColor = HubColor.ui(pin.color, alpha: pin.sent ? 1 : 0.55)
+        round.layer.cornerRadius = size / 2
+        round.layer.masksToBounds = true
+        round.isUserInteractionEnabled = false
+        addSubview(round)
+        let ring = CAShapeLayer()
+        ring.path = UIBezierPath(ovalIn: round.frame.insetBy(dx: 1.5, dy: 1.5)).cgPath
+        ring.fillColor = UIColor.clear.cgColor
+        ring.strokeColor = UIColor(white: 0.08, alpha: 1).cgColor
+        ring.lineWidth = 3
+        if !pin.sent { ring.lineDashPattern = [4, 3] }
+        layer.addSublayer(ring)
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        CGRect(x: 0, y: 0, width: SpotView.pad, height: SpotView.pad).contains(point)
+    }
+
+    @objc private func wasTapped() { tapped?() }
+}
+
 final class MarkPin: MKPointAnnotation {
     var letter = ""
     var color = ""
@@ -269,6 +341,9 @@ struct SourceMap: UIViewRepresentable {
     let onZoom: (Double) -> Void    // tells the screen how close in the map is
     let onHere: (TapPlace) -> Void  // tells the screen where the iPad is (a mark carries it)
     var fit: MapFit? = nil          // places the map is to show all of, once (a day's drains being looked over)
+    var spots: [MapSpot] = []       // his larvae and pupae marks
+    var onSpot: (String) -> Void = { _ in }                        // he tapped one of them
+    var onMiddle: (CLLocationCoordinate2D) -> Void = { _ in }      // tells the screen what place is in the middle of the map
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -303,6 +378,9 @@ struct SourceMap: UIViewRepresentable {
             c.toMe = toMe
             c.goToMe(on: map)
         }
+        if c.spotsDrawn != spots {
+            c.drawSpots(spots, on: map)
+        }
         if let fit = fit, c.fitted != fit.n {
             c.fitted = fit.n
             c.show(fit, on: map)
@@ -326,6 +404,8 @@ struct SourceMap: UIViewRepresentable {
         var ticked: Set<String> = []
         var ringed: Int?
         var fitted = 0
+        var spotsDrawn: [MapSpot] = []
+        private var spotPins: [SpotPin] = []
         private var shapes: [MapShape] = []
         private var picture: MapPicture?
         private var sourceOverlays: [MKOverlay] = []
@@ -599,6 +679,22 @@ struct SourceMap: UIViewRepresentable {
             return odd
         }
 
+        /// His larvae and pupae marks, each a letter on a stem. On the map at every zoom.
+        func drawSpots(_ now: [MapSpot], on map: MKMapView) {
+            map.removeAnnotations(spotPins)
+            spotsDrawn = now
+            spotPins = now.map { spot in
+                let pin = SpotPin()
+                pin.coordinate = CLLocationCoordinate2D(latitude: spot.lat, longitude: spot.lon)
+                pin.id = spot.id
+                pin.letter = spot.letter
+                pin.color = spot.color
+                pin.sent = spot.sent
+                return pin
+            }
+            map.addAnnotations(spotPins)
+        }
+
         /// Move the map so every one of these places is on it, with room round them (and more at the bottom, where
         /// the words lie over the map).
         func show(_ fit: MapFit, on map: MKMapView) {
@@ -630,6 +726,9 @@ struct SourceMap: UIViewRepresentable {
 
         @objc func tapped(_ tap: UITapGestureRecognizer) {
             guard let map = tap.view as? MKMapView, let zoom = realZoom(of: map) else { return }
+            // A tap on one of his larvae or pupae marks is the mark's own (SpotView), never the source under it.
+            // (The mark's own recognizer usually takes the tap first. If this one did, the mark is told from here.)
+            if let spot = map.hitTest(tap.location(in: map), with: nil) as? SpotView { spot.tapped?(); return }
             // While a spray is asked about, a tap on the map is about that question: a letter, or nothing.
             if let look = looked {
                 let point = tap.location(in: map)
@@ -718,6 +817,13 @@ struct SourceMap: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let spot = annotation as? SpotPin {
+                let view = SpotView(annotation: annotation, reuseIdentifier: nil)
+                view.dress(spot)
+                let id = spot.id
+                view.tapped = { [weak self] in self?.owner.onSpot(id) }
+                return view
+            }
             if let mark = annotation as? MarkPin {
                 let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
                 view.canShowCallout = false
@@ -770,6 +876,7 @@ struct SourceMap: UIViewRepresentable {
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            owner.onMiddle(mapView.centerCoordinate)
             guard let zoom = realZoom(of: mapView) else { return }
             fitDots(on: mapView)
             let owner = self.owner

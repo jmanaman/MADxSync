@@ -118,6 +118,10 @@ final class FieldStore: ObservableObject {
     @Published private(set) var tapsLate = false
     /// Where the iPad is, as the map last knew it. A mark carries it.
     var here: TapPlace?
+    /// The larvae and pupae marks made on this iPad that still stand (Field/Spots.swift).
+    @Published private(set) var spots: [FieldSpot] = []
+    /// The place under the pin: the middle of the map, as the map last said. A larvae or pupae mark is put there.
+    var middle: CLLocationCoordinate2D?
     /// "Finish my taps" (Field/Finish.swift): his taps nothing has answered, as the Hub last listed them. nil: not known yet.
     @Published private(set) var left: [LeftTap]?
     /// The name of each of those sources and the word for its kind, by the tap's id.
@@ -149,6 +153,8 @@ final class FieldStore: ObservableObject {
     private let tapBook = TapBook(shelf: HubChoice.shelf)
     private var plain: MapPicture?               // the picture in the Hub's own colours: his marks are painted over it
     private var sendingTaps = false
+    private let spotBook = SpotBook(shelf: HubChoice.shelf)
+    private var sendingSpots = false
     private var leftDue = true                   // ask the Hub for the list of taps not finished at the next chance
     private var over: [String: Bool]?            // a day's drains he is looking over on the map: drain id to "taken out"
 
@@ -178,7 +184,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -254,6 +260,7 @@ final class FieldStore: ObservableObject {
         if let last = tried, Date().timeIntervalSince(last) < FieldStore.againAfter {
             // Too soon to ask for the map again. A mark still on this iPad is tried all the same (and only then).
             if !Taps.toSend(taps).isEmpty || !Taps.toTakeBack(taps).isEmpty { await sendTaps() }
+            await sendSpots()
             if leftDue { await askLeft() }
             return
         }
@@ -301,6 +308,7 @@ final class FieldStore: ObservableObject {
         setStatus(.ok)
         // There is signal: anything he marked that is still on this iPad goes now.
         await sendTaps()
+        await sendSpots()
         if leftDue { await askLeft() }
     }
 
@@ -598,10 +606,18 @@ final class FieldStore: ObservableObject {
         if kept != all { _ = tapBook.save(kept) }
         let mine = Taps.mine(kept, who: who)
         if mine != taps { taps = mine }
-        let left = Taps.left(mine, now: now)
-        let words = Taps.leftWords(left)
+        // His larvae and pupae marks, the same way: let go of the ones that have stood their days, show the rest.
+        let everySpot = spotBook.load()
+        let keptSpots = Spots.tidy(everySpot, who: who, now: now)
+        if keptSpots != everySpot { _ = spotBook.save(keptSpots) }
+        let mySpots = Spots.mine(keptSpots, who: who)
+        let standing = mySpots.filter { Spots.stands($0, now: now) }
+        if standing != spots { spots = standing }
+        // What is still on this iPad, in one line: taps, then larvae and pupae marks.
+        let left = Taps.left(mine, now: now), spotsLeft = Spots.left(mySpots, now: now)
+        let words = [Taps.leftWords(left), Spots.leftWords(spotsLeft)].filter { !$0.isEmpty }.joined(separator: " ")
         if words != tapsWords { tapsWords = words }
-        let late = left.late || left.refused > 0
+        let late = left.late || left.refused > 0 || spotsLeft.late || spotsLeft.refused > 0
         if late != tapsLate { tapsLate = late }
         guard let base = plain else { return }
         let made = dressed(base, mine)
@@ -682,6 +698,62 @@ final class FieldStore: ObservableObject {
         }
         // A tap of his just reached the Hub, or left it: his count of taps not finished is asked for now.
         if leftDue { await askLeft() }
+    }
+
+    // MARK: - Larvae and pupae marks (Field/Spots.swift)
+
+    /// He tapped Larvae or Pupae with the pin on a spot. Kept on this iPad at once, then sent. False: not kept.
+    func addSpot(_ kind: String) -> Bool {
+        guard let at = middle,
+              let made = Spots.make(id: UUID().uuidString, who: who, name: myName, kind: kind, lat: at.latitude, lon: at.longitude, place: here, now: Date()),
+              spotBook.save(spotBook.load() + [made]) else { return false }
+        showTaps()
+        Task { await sendSpots() }
+        return true
+    }
+
+    /// He took one of his larvae or pupae marks back.
+    func takeBack(spot: FieldSpot) {
+        _ = spotBook.save(Spots.takeBack(spotBook.load(), spot))
+        showTaps()
+        Task { await sendSpots() }
+    }
+
+    /// Send what is waiting. Safe to call at any time: one send at a time, a send that fails changes nothing,
+    /// and with nothing waiting the Hub is not asked anything.
+    func sendSpots() async {
+        guard stage == .map, !sendingSpots, !who.isEmpty else { return }
+        let asker = who
+        let out = Spots.toSend(Spots.mine(spotBook.load(), who: asker))
+        let back = Spots.toTakeBack(Spots.mine(spotBook.load(), who: asker))
+        guard !out.isEmpty || !back.isEmpty else { return }
+        sendingSpots = true
+        defer { sendingSpots = false; showTaps() }
+        if !out.isEmpty {
+            switch await door.ask("field_mark", with: ["p_marks": out.map { Spots.wire($0) }]) {
+            case .ok(let data):
+                changeSpots { Spots.held($0, Taps.ids(data)) }
+            case .hubSaidNo:
+                // One mark in the bunch is one the Hub will not take. Send them one at a time, so the rest get through.
+                oneByOne: for spot in out {
+                    switch await door.ask("field_mark", with: ["p_marks": [Spots.wire(spot)]]) {
+                    case .ok(let data): changeSpots { Spots.held($0, Taps.ids(data)) }
+                    case .hubSaidNo: changeSpots { Spots.refused($0, [spot.id]) }
+                    default: break oneByOne
+                    }
+                }
+            default:
+                return
+            }
+        }
+        if !back.isEmpty, case .ok(let data) = await door.ask("field_mark_back", with: ["p_ids": back.map { $0.id }]) {
+            let gone = Taps.ids(data)
+            if !gone.isEmpty { changeSpots { Spots.gone($0, gone) } }
+        }
+    }
+
+    private func changeSpots(_ how: ([FieldSpot]) -> [FieldSpot]) {
+        _ = spotBook.save(how(spotBook.load()))
     }
 
     // MARK: - Finish my taps (Field/Finish.swift)
