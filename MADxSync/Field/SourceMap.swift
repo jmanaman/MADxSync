@@ -186,6 +186,16 @@ class SourceDotsRenderer: MKOverlayRenderer {
             let radius = (first ? 7.0 : 6.0) / scale
             let centre = point(for: dot.at)
             let box = CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)
+            if TapLook.waits(dot.color) {
+                // A point he marked, the mark still on this iPad: hollow, ringed in the marked colour.
+                context.setFillColor(color("#ffffff", alpha: 0.9))
+                context.setStrokeColor(color(TapLook.hex(dot.color), alpha: 1))
+                context.setLineWidth(3.0 / scale)
+                context.fillEllipse(in: box)
+                context.strokeEllipse(in: box)
+                context.setLineWidth(2.0 / scale)
+                continue
+            }
             context.setFillColor(color(dot.color, alpha: 0.8))
             context.setStrokeColor(color(first ? "#333333" : "#666666", alpha: 1))
             context.fillEllipse(in: box)
@@ -243,6 +253,7 @@ struct SourceMap: UIViewRepresentable {
     let ticked: Set<String>         // the letters he has ticked in "What was it at?": ringed green on the map
     let onMark: (String) -> Void    // he tapped a letter on the map, or inside its field
     let onZoom: (Double) -> Void    // tells the screen how close in the map is
+    let onHere: (TapPlace) -> Void  // tells the screen where the iPad is (a mark carries it)
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -600,14 +611,31 @@ struct SourceMap: UIViewRepresentable {
                     r.lineWidth = 1
                     return r
                 }
-                r.fillColor = HubColor.ui(piece.subtitle ?? "", alpha: CGFloat(picture?.fillOpacity ?? 0.5))
+                let color = piece.subtitle ?? ""
+                if TapLook.marked(color, tapped: picture?.tappedColor ?? "") {
+                    // A field he marked: its own colour, edge and inside. Dashed and nearly clear until the Hub holds the mark.
+                    let waits = TapLook.waits(color)
+                    r.fillColor = HubColor.ui(TapLook.hex(color), alpha: waits ? 0.15 : 0.55)
+                    r.strokeColor = HubColor.ui(TapLook.hex(color))
+                    r.lineWidth = 3
+                    if waits { r.lineDashPattern = [9, 9] }
+                    return r
+                }
+                r.fillColor = HubColor.ui(color, alpha: CGFloat(picture?.fillOpacity ?? 0.5))
                 r.strokeColor = HubColor.ui(picture?.fieldOutline ?? "#ffffff", alpha: 0.8)
                 r.lineWidth = 1
                 return r
             }
             if let piece = overlay as? MKMultiPolyline {
                 let r = MKMultiPolylineRenderer(multiPolyline: piece)
-                r.strokeColor = HubColor.ui(piece.subtitle ?? "", alpha: 0.8)
+                let color = piece.subtitle ?? ""
+                if TapLook.marked(color, tapped: picture?.tappedColor ?? "") {
+                    r.strokeColor = HubColor.ui(TapLook.hex(color))
+                    r.lineWidth = 5
+                    if TapLook.waits(color) { r.lineDashPattern = [9, 9] }
+                    return r
+                }
+                r.strokeColor = HubColor.ui(color, alpha: 0.8)
                 r.lineWidth = 4
                 return r
             }
@@ -687,6 +715,13 @@ struct SourceMap: UIViewRepresentable {
             view.canShowCallout = false
             view.isUserInteractionEnabled = false
             return view
+        }
+
+        /// The iPad moved (or was found): the screen is told, so a mark can carry where he stood.
+        func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+            guard let at = userLocation.location else { return }
+            let acc = at.horizontalAccuracy
+            owner.onHere(TapPlace(lat: at.coordinate.latitude, lon: at.coordinate.longitude, acc: acc >= 0 ? acc : nil))
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {

@@ -88,6 +88,8 @@ final class FieldBookTests: XCTestCase {
         XCTAssertFalse(p.office)
         XCTAssertEqual(p.sources.map { $0.kind }, ["polygon", "polygon", "polygon", "polyline", "ps", "ps", "sd"], "the source with no shape and the drain with no place are left off")
         XCTAssertEqual(p.sources.map { $0.n }, [0, 1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(p.sources.map { $0.id }.prefix(3), ["F-11", "F-12", "F-13"], "each source's own id at the Hub: what a mark names (App 12)")
+        XCTAssertEqual(p.tappedColor, "#ff40ff", "the one colour of a marked source, from the Hub's own file")
         // treated yesterday on a 7-day cycle; 16 days ago on a 14-day cycle; never; 6 days ago on 7; pushed off; never; 20 days ago on the district's 30
         XCTAssertEqual(p.sources.map { $0.color }, [fresh, overdue, never, aging, pushedOff, never, recent])
     }

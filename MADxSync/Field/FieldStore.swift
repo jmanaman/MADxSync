@@ -10,11 +10,14 @@
 //    - keep the Hub's answers on this iPad, so the map opens with no signal
 //    - say plainly how old the map is when the Hub cannot be reached
 //
-//  App 3 only READS. Nothing here writes to the Hub.
+//  WHAT IT WRITES TO THE HUB, and nothing else: his answers about a unit's sprays
+//  (HubReview.swift), and the sources he marks Treated or Observed (Taps.swift,
+//  App 12: the field page's doors field_tap and field_tap_back).
 //
 //  Kept on this iPad, one shelf for each Hub (practice and real never mix):
 //    - the Hub's last answers, as it sent them (two files)
 //    - the tech's name and the units he picked (they stay when he signs out, as on the field page)
+//    - his marks, until the Hub holds them (they stay when he signs out too: each is kept under the login that made it)
 //  Signing out removes the district's sources from this iPad.
 //
 //  Added Dec 23 2026 with App 3.
@@ -108,6 +111,13 @@ final class FieldStore: ObservableObject {
     @Published private(set) var answersHeld = 0
     /// What the last round with the Hub came to, for the strip. Empty when there is nothing to tell.
     @Published private(set) var hubSaid = ""
+    /// The sources he has marked Treated or Observed, kept on this iPad until the Hub holds them (Field/Taps.swift).
+    @Published private(set) var taps: [FieldTap] = []
+    /// "2 marks waiting to send." Empty when there is nothing to say. `tapsLate`: say it in red.
+    @Published private(set) var tapsWords = ""
+    @Published private(set) var tapsLate = false
+    /// Where the iPad is, as the map last knew it. A mark carries it.
+    var here: TapPlace?
 
     private let door: FieldDoor
     private let keep: FieldKeep
@@ -130,6 +140,9 @@ final class FieldStore: ObservableObject {
     private var roundUpload = ""
     private var roundHold: Date?
     private var hubSaidAt: Date?
+    private let tapBook = TapBook(shelf: HubChoice.shelf)
+    private var plain: MapPicture?               // the picture in the Hub's own colours: his marks are painted over it
+    private var sendingTaps = false
 
     init(door: FieldDoor = FieldDoor(), keep: FieldKeep = FieldKeep(shelf: HubChoice.shelf)) {
         self.door = door
@@ -157,7 +170,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; tapsWords = ""; tapsLate = false; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -169,6 +182,7 @@ final class FieldStore: ObservableObject {
         stage = .map
         myName = keep.name(who: who)
         myUnits = keep.units(who: who)
+        showTaps()
         showKept()
         setStatus(.loading)
         showUnits = myUnits == nil || myName.isEmpty
@@ -225,7 +239,11 @@ final class FieldStore: ObservableObject {
     func cameBack() async {
         guard stage == .map else { return }
         newDay()
-        if let last = tried, Date().timeIntervalSince(last) < FieldStore.againAfter { return }
+        if let last = tried, Date().timeIntervalSince(last) < FieldStore.againAfter {
+            // Too soon to ask for the map again. A mark still on this iPad is tried all the same (and only then).
+            if !Taps.toSend(taps).isEmpty || !Taps.toTakeBack(taps).isEmpty { await sendTaps() }
+            return
+        }
         await refresh()
     }
 
@@ -268,6 +286,8 @@ final class FieldStore: ObservableObject {
         stamp = newStamp
         answered = true
         setStatus(.ok)
+        // There is signal: anything he marked that is still on this iPad goes now.
+        await sendTaps()
     }
 
     /// Unwraps an answer from a door. Nothing came of it: says why, and gives nothing back.
@@ -277,7 +297,7 @@ final class FieldStore: ObservableObject {
         case .signInAgain: signOut(saying: "Sign in again."); return nil
         case .notSetUp: signOut(saying: "This login is not set up for the field map. Tell the office."); return nil
         case .noSignal: failed(.noSignal); return nil
-        case .hubRefused: failed(.noHub); return nil
+        case .hubRefused, .hubSaidNo: failed(.noHub); return nil
         }
     }
 
@@ -307,14 +327,14 @@ final class FieldStore: ObservableObject {
             guard let book = book, let statusText = String(data: statusData, encoding: .utf8) else { return }
             if let kindsData = kindsData, let kindsText = String(data: kindsData, encoding: .utf8) {
                 picked = nil
-                picture = try book.put(statusText: statusText, kindsText: kindsText)
+                setPicture(try book.put(statusText: statusText, kindsText: kindsText))
                 recount()
-            } else if var now = picture {
+            } else if var now = plain {
                 let top = (try? JSONSerialization.jsonObject(with: statusData)) as? [String: Any] ?? [:]
                 let lastData = try JSONSerialization.data(withJSONObject: (top["last"] as? [Any]) ?? [])
                 let colors = try book.setLast(lastText: String(data: lastData, encoding: .utf8) ?? "[]")
                 FieldStore.paint(&now, colors)
-                picture = now
+                setPicture(now)
                 writeCard()
                 // The district's "close by" distance comes with every answer (Hub 429). If the office changed it, or
                 // this is the first answer that carries it, the sprays are counted again with it.
@@ -508,18 +528,124 @@ final class FieldStore: ObservableObject {
 
     /// A new day began while the app was open: the colours are worked out again.
     private func newDay() {
-        if picture != nil && day != FieldStore.dayWord(Date()) { recolor() }
+        // (A mark the Hub holds stands on the map for its own day only: yesterday's come off.)
+        if picture != nil && day != FieldStore.dayWord(Date()) { recolor(); showTaps() }
     }
 
     private func recolor() {
-        guard let book = book, var now = picture, let colors = try? book.colors() else { return }
+        guard let book = book, var now = plain, let colors = try? book.colors() else { return }
         let before = now.sources.map { $0.color }
         FieldStore.paint(&now, colors)
         day = FieldStore.dayWord(Date())
         if before == now.sources.map({ $0.color }) { return }
-        picture = now
+        setPicture(now)
         drawn += 1
         writeCard()
+    }
+
+    // MARK: - Marking a source (Field/Taps.swift)
+
+    /// Put a picture on the map: the Hub's colours, with his marks over them.
+    private func setPicture(_ now: MapPicture) {
+        plain = now
+        picture = Taps.dress(now, taps, now: Date())
+    }
+
+    /// Read his marks off this iPad, let go of the ones that have done their job, and show them:
+    /// on the map, and the count still waiting to go.
+    private func showTaps() {
+        let now = Date()
+        let all = tapBook.load()
+        let kept = Taps.tidy(all, who: who, now: now)
+        if kept != all { _ = tapBook.save(kept) }
+        let mine = Taps.mine(kept, who: who)
+        if mine != taps { taps = mine }
+        let left = Taps.left(mine, now: now)
+        let words = Taps.leftWords(left)
+        if words != tapsWords { tapsWords = words }
+        let late = left.late || left.refused > 0
+        if late != tapsLate { tapsLate = late }
+        guard let base = plain else { return }
+        let dressed = Taps.dress(base, mine, now: now)
+        if dressed.sources.map({ $0.color }) != (picture?.sources.map { $0.color } ?? []) {
+            picture = dressed
+            drawn += 1
+        }
+    }
+
+    /// The source he has picked on the map, as a mark names it.
+    private var pickedSource: MapSource? {
+        guard let n = picked else { return nil }
+        return plain?.sources.first { $0.n == n }
+    }
+
+    /// The mark standing on the source he has picked, if he made one.
+    var pickedTap: FieldTap? {
+        guard let source = pickedSource else { return nil }
+        return Taps.live(taps, kind: source.kind, source: source.id, now: Date())
+    }
+
+    /// Who is marking, for the card: his name and his units.
+    var tapWho: String {
+        let names = (myUnits ?? []).map { serial in units.first(where: { $0.serial == serial })?.name ?? "" }.filter { !$0.isEmpty }
+        return Taps.whoWords(name: myName, unitNames: names)
+    }
+
+    /// He said Treated or Observed for the source he has picked. Kept on this iPad at once, then sent.
+    /// False: it could not be made or kept (the card says so). True: the card closes; the source's new colour is his proof.
+    func mark(_ what: String) -> Bool {
+        guard let source = pickedSource,
+              let made = Taps.make(id: UUID().uuidString, who: who, name: myName, units: myUnits, kind: source.kind, source: source.id,
+                                   what: what, place: here, mine: taps, now: Date()),
+              tapBook.save(tapBook.load() + [made]) else { return false }
+        showTaps()
+        picked = nil
+        Task { await sendTaps() }
+        return true
+    }
+
+    /// He took a mark back.
+    func takeBack(_ tap: FieldTap) {
+        _ = tapBook.save(Taps.takeBack(tapBook.load(), tap))
+        showTaps()
+        picked = nil
+        Task { await sendTaps() }
+    }
+
+    /// Send what is waiting. Safe to call at any time: one send at a time, and a send that fails changes nothing.
+    func sendTaps() async {
+        guard stage == .map, !sendingTaps, !who.isEmpty else { return }
+        sendingTaps = true
+        defer { sendingTaps = false; showTaps() }
+        let asker = who
+        let out = Taps.toSend(Taps.mine(tapBook.load(), who: asker))
+        if !out.isEmpty {
+            switch await door.ask("field_tap", with: ["p_taps": out.map { Taps.wire($0) }]) {
+            case .ok(let data):
+                changeTaps { Taps.held($0, Taps.ids(data)) }
+            case .hubSaidNo:
+                // One mark in the bunch is one the Hub will not take. Send them one at a time, so the rest get through.
+                oneByOne: for tap in out {
+                    switch await door.ask("field_tap", with: ["p_taps": [Taps.wire(tap)]]) {
+                    case .ok(let data): changeTaps { Taps.held($0, Taps.ids(data)) }
+                    case .hubSaidNo: changeTaps { Taps.refused($0, [tap.id]) }
+                    default: break oneByOne
+                    }
+                }
+            default:
+                return
+            }
+        }
+        let back = Taps.toTakeBack(Taps.mine(tapBook.load(), who: asker))
+        if !back.isEmpty, case .ok(let data) = await door.ask("field_tap_back", with: ["p_ids": back.map { $0.id }]) {
+            let gone = Taps.ids(data)
+            if !gone.isEmpty { changeTaps { Taps.gone($0, gone) } }
+        }
+    }
+
+    /// Change the kept list in one go (read, change, write), so a send that comes back late cannot undo a new mark.
+    private func changeTaps(_ how: ([FieldTap]) -> [FieldTap]) {
+        _ = tapBook.save(how(tapBook.load()))
     }
 
     private func writeCard() {

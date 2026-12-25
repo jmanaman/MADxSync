@@ -43,6 +43,7 @@ import JavaScriptCore
 struct MapSource {
     let n: Int
     let kind: String                                   // polygon, polyline, ps or sd
+    var id: String = ""                                // the source's own id at the Hub (what a mark names)
     var color: String                                  // "#00ff88"
     let areas: [[[CLLocationCoordinate2D]]]            // a field: its parts, each an outer edge and then its holes
     let lines: [[CLLocationCoordinate2D]]              // a line: its parts
@@ -62,6 +63,7 @@ struct MapPicture {
     var borderColor: String
     var fieldOutline: String
     var fillOpacity: Double
+    var tappedColor: String = "#ff40ff"                // a source he has marked (Field/Taps.swift)
 }
 
 /// One source a spray touched, as the Hub's review hands it over.
@@ -231,7 +233,7 @@ final class FieldBook {
                 point = FieldBook.place(shape)
                 if point == nil { continue }
             }
-            sources.append(MapSource(n: n, kind: kind, color: color, areas: areas, lines: lines, point: point))
+            sources.append(MapSource(n: n, kind: kind, id: (raw["id"] as? String) ?? "", color: color, areas: areas, lines: lines, point: point))
         }
         let border = ((top["border"] as? [Any]) ?? []).map { FieldBook.path($0) }.filter { $0.count >= 3 }
         var showFrom: [String: Double] = [:]
@@ -249,7 +251,8 @@ final class FieldBook {
             pickedColor: (top["picked"] as? String) ?? "#00d9ff",
             borderColor: (top["borderColor"] as? String) ?? "#00d9ff",
             fieldOutline: (top["fieldOutline"] as? String) ?? "#ffffff",
-            fillOpacity: (top["fillOpacity"] as? NSNumber)?.doubleValue ?? 0.5
+            fillOpacity: (top["fillOpacity"] as? NSNumber)?.doubleValue ?? 0.5,
+            tappedColor: (top["tapped"] as? String) ?? "#ff40ff"
         )
     }
 

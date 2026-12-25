@@ -101,7 +101,7 @@ var MADxField = (function () {
                     if (!shape) return;
                     var key = FieldMap.key(source.id), was = last[key] || null;
                     var item = { kind: kind, source: source, key: key, last: was, color: FieldMap.colorFor(kind, source.id, was && was.at) };
-                    out.push({ n: items.length, kind: kind, color: item.color, shape: shape });
+                    out.push({ n: items.length, kind: kind, id: String(source.id), color: item.color, shape: shape });
                     items.push(item);
                 });
             });
@@ -123,7 +123,9 @@ var MADxField = (function () {
                 picked: FieldMap.PICKED.color,
                 borderColor: CONFIG.COLORS.BOUNDARY,
                 fieldOutline: CONFIG.COLORS.FIELD_OUTLINE,
-                fillOpacity: CONFIG.FILL_OPACITY
+                fillOpacity: CONFIG.FILL_OPACITY,
+                // The one colour of a source he has marked (App 12): none of the colours for how long ago it was treated.
+                tapped: CONFIG.TAPPED_COLOR
             });
         },
         // New "last treated" times from the Hub (field_status().last), as text.

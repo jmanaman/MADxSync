@@ -82,6 +82,7 @@ final class FieldPartsTests: XCTestCase {
         case .notSetUp: return "notSetUp"
         case .noSignal: return "noSignal"
         case .hubRefused: return "hubRefused"
+        case .hubSaidNo: return "hubSaidNo"
         }
     }
 
@@ -93,6 +94,13 @@ final class FieldPartsTests: XCTestCase {
         let other = try JSONSerialization.data(withJSONObject: ["code": "42883", "message": "function does not exist"])
         XCTAssertEqual(kind(FieldDoor.read(status: 404, data: other)), "hubRefused")
         XCTAssertEqual(kind(FieldDoor.read(status: 500, data: Data("oops".utf8))), "hubRefused")
+        // A refusal by one of the Hub's own rules is told apart: asking again will not change it (App 12: a mark it will not take).
+        for code in ["P0001", "22P02", "23514"] {
+            let no = try JSONSerialization.data(withJSONObject: ["code": code, "message": "field_tap: that unit is not one of this district's."])
+            XCTAssertEqual(kind(FieldDoor.read(status: 400, data: no)), "hubSaidNo", code)
+        }
+        let fault = try JSONSerialization.data(withJSONObject: ["code": "57014", "message": "canceling statement due to statement timeout"])
+        XCTAssertEqual(kind(FieldDoor.read(status: 500, data: fault)), "hubRefused", "a fault may be different next time: it is tried again")
     }
 
     // MARK: - The words at the top of the map

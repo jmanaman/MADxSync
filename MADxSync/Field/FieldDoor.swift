@@ -6,7 +6,8 @@
 //
 //  It signs in with the district's field login (an office login works too), keeps
 //  that sign-in on this iPad, and asks the Hub's doors: the same doors the field
-//  page asks (field_status, field_units, field_sources). It asks; it never decides.
+//  page asks (field_status, field_units, field_sources, and since App 12 field_tap and
+//  field_tap_back). It asks; it never decides.
 //
 //  It signs in the way the Hub's website does. It does NOT use the old app's
 //  sign-in (Services/Authservice.swift), which looked the user up in a table of
@@ -36,6 +37,7 @@ enum DoorAnswer {
     case notSetUp            // this login is in no district's list
     case noSignal            // nothing came back
     case hubRefused          // the Hub answered, with a refusal
+    case hubSaidNo           // the Hub answered and refused by a rule of its own: asking again will not change it
 }
 
 final class FieldDoor {
@@ -133,6 +135,10 @@ final class FieldDoor {
         let message = (top["message"] as? String) ?? ""
         // A login that is in no district's list: the database says so in these words.
         if message.contains("Sign in first.") { return .notSetUp }
+        // A refusal by one of the Hub's own rules carries one of these codes (as the field page reads them: _refusal).
+        // Anything else (a fault, a door that is not there) may be different the next time it is asked.
+        let code = (top["code"] as? String) ?? ""
+        if code.hasPrefix("P0001") || code.hasPrefix("22") || code.hasPrefix("23") { return .hubSaidNo }
         return .hubRefused
     }
 

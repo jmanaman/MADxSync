@@ -167,11 +167,18 @@ struct FieldMapScreen: View {
                 SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, swaths: store.tally.swaths, lookAt: lookAt, ticked: tickedLetters, onMark: { letter in tapMark(letter) }, onZoom: { now in
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
-                })
+                }, onHere: { place in store.here = place })
                 VStack(spacing: 8) {
                     if !store.trouble.isEmpty {
                         Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                             .padding(10).background(FieldLook.practice).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    if !store.tapsWords.isEmpty {
+                        // Marks still on this iPad (Field/Taps.swift). In red after a day, or if the Hub would not take one.
+                        Text(store.tapsWords).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(store.tapsLate ? FieldLook.practice : FieldLook.back.opacity(0.9)).clipShape(Capsule())
+                            .accessibilityIdentifier("taps-waiting")
                     }
                     HStack(alignment: .bottom) {
                         if !hint.isEmpty {
@@ -199,7 +206,9 @@ struct FieldMapScreen: View {
                     } else if sheet == .answered && !store.answers.isEmpty {
                         AnsweredSheet(store: store, close: { sheet = nil })
                     } else if !store.card.isEmpty {
-                        SourceCard(lines: store.card, close: { store.picked = nil })
+                        SourceCard(lines: store.card, tap: store.pickedTap, who: store.tapWho,
+                                   mark: { what in store.mark(what) }, back: { tap in store.takeBack(tap) }, close: { store.picked = nil })
+                            .id(store.picked)          // another source: its card starts closed to marking
                     }
                 }
                 .padding(.bottom, 10)
@@ -430,7 +439,13 @@ struct FieldUnitsSheet: View {
 
 struct SourceCard: View {
     let lines: [CardLine]
+    let tap: FieldTap?                    // the mark standing on this source, if he made one
+    let who: String                       // who is marking: his name and his units
+    let mark: (String) -> Bool            // he said Treated or Observed. False: it was not kept
+    let back: (FieldTap) -> Void          // he took his mark back
     let close: () -> Void
+    @State private var marking = false    // he tapped "Mark it": the two buttons are showing
+    @State private var notKept = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -438,6 +453,7 @@ struct SourceCard: View {
                 ForEach(lines) { line in
                     row(line)
                 }
+                markBox
             }
             Spacer(minLength: 0)
             Button(action: close) {
@@ -452,6 +468,48 @@ struct SourceCard: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
         .padding(.horizontal, 12)
         .accessibilityIdentifier("card")
+    }
+
+    /// Marking the source (Field/Taps.swift). The card is what the source is, so this is ONE plain line at its end,
+    /// "Mark it", until he taps it. Then the two buttons. Once marked: what he said, and Take back.
+    @ViewBuilder
+    private var markBox: some View {
+        if let tap = tap {
+            Text(Taps.line(tap, now: Date())).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
+                .padding(.top, 8).accessibilityIdentifier("tap-line")
+            Button(action: { back(tap) }) {
+                Text(Taps.backWords).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
+                    .padding(.horizontal, 18).frame(height: 44)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+            }
+            .accessibilityIdentifier("tap-back")
+        } else if !marking {
+            Button(action: { marking = true }) {
+                Text(Taps.markWords).font(.system(size: 16, weight: .semibold)).underline().foregroundColor(FieldLook.go)
+                    .frame(height: 44, alignment: .leading)
+            }
+            .accessibilityIdentifier("tap-open")
+        } else {
+            Text(who).font(.system(size: 14)).foregroundColor(FieldLook.quiet).padding(.top, 8).accessibilityIdentifier("tap-who")
+            HStack(spacing: 10) {
+                sayButton("treated")
+                sayButton("observed")
+            }
+            if notKept {
+                Text(Taps.notKeptWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(Taps.noteWords).font(.system(size: 13)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// One of the two big buttons. The card closes itself the moment he says which.
+    private func sayButton(_ what: String) -> some View {
+        Button(action: { if !mark(what) { notKept = true } }) {
+            Text(Taps.words[what] ?? what).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
+                .frame(maxWidth: .infinity).frame(height: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .accessibilityIdentifier("tap-" + what)
     }
 
     /// "Location: north gate", with the first word bold.
