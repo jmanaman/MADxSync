@@ -129,6 +129,12 @@ final class FieldStore: ObservableObject {
     var here: TapPlace?
     /// The flags standing in the district (Field/Flags.swift). nil: not told yet.
     @Published private(set) var flags: [HubFlag]?
+    /// The sources waiting for the office (Field/AddSource.swift), less his own still on this iPad. nil: not told yet.
+    @Published private(set) var pending: [HubPending]?
+    /// The sources he built that the Hub does not have yet: waiting for signal, or refused. Drawn dashed.
+    @Published private(set) var addsWaiting: [NewSource] = []
+    /// The district's word for one of each kind of source he can add.
+    @Published private(set) var kindWords: [String: String] = [:]
     /// His own flags still on this iPad: waiting for signal, or refused by the Hub. Drawn dashed.
     @Published private(set) var flagsWaiting: [KeptFlag] = []
     /// Chat on a source (Field/Chat.swift). How many lines the Hub holds on each source. nil: not told yet.
@@ -181,6 +187,10 @@ final class FieldStore: ObservableObject {
     private var hubFlags: [HubFlag] = []         // the Hub's list as it gave it (`flags` is this, less the ones he removed)
     private let flagBook = FlagBook(shelf: HubChoice.shelf)
     private var sendingFlags = false
+    private var hubPending: [HubPending] = []    // the Hub's list as it gave it
+    private var pendingDue = true                // ask for the sources waiting for the office at the next chance (never on the clock)
+    private let addBook = AddBook(shelf: HubChoice.shelf)
+    private var sendingAdds = false
     private let chatBook = ChatBook(shelf: HubChoice.shelf)
     private var sendingChat = false
     private var chatDue = true                   // ask for every count at the next look (not only "anything since?")
@@ -217,7 +227,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -291,6 +301,7 @@ final class FieldStore: ObservableObject {
         newDay()
         leftDue = true            // he came back to the app: his taps not finished are asked for again (never on the clock)
         flagsDue = true           // ... and the whole list of flags
+        pendingDue = true         // ... and the sources waiting for the office
         if let last = tried, Date().timeIntervalSince(last) < FieldStore.againAfter {
             // Too soon to ask for the map again. A mark still on this iPad is tried all the same (and only then).
             if !Taps.toSend(taps).isEmpty || !Taps.toTakeBack(taps).isEmpty { await sendTaps() }
@@ -299,6 +310,8 @@ final class FieldStore: ObservableObject {
             if leftDue { await askLeft() }
             await sendFlags()
             await askFlags()
+            await sendAdds()
+            if pendingDue { await askPending() }
             return
         }
         await refresh()
@@ -352,6 +365,9 @@ final class FieldStore: ObservableObject {
         // A flag he dropped or removed with no signal goes now. Then: "any flag dropped or removed since?"
         await sendFlags()
         await askFlags()
+        // A source he built with no signal goes now. What is waiting for the office is asked for only when it is due.
+        await sendAdds()
+        if pendingDue { await askPending() }
         if leftDue { await askLeft() }
     }
 
@@ -393,6 +409,7 @@ final class FieldStore: ObservableObject {
             if let kindsData = kindsData, let kindsText = String(data: kindsData, encoding: .utf8) {
                 picked = nil
                 setPicture(try book.put(statusText: statusText, kindsText: kindsText))
+                if let words = try? book.kinds(), words != kindWords { kindWords = words }
                 recount()
             } else if var now = plain {
                 let top = (try? JSONSerialization.jsonObject(with: statusData)) as? [String: Any] ?? [:]
@@ -661,7 +678,7 @@ final class FieldStore: ObservableObject {
         let myChat = Chat.mine(chatBook.load(), who: who)
         if myChat != chatMine { chatMine = myChat }
         drawChat()
-        // What is still on this iPad, in one line: taps, then larvae and pupae marks, then chat lines, then flags.
+        // What is still on this iPad, in one line: taps, then larvae and pupae marks, then chat lines, then flags, then new sources.
         let left = Taps.left(mine, now: now), spotsLeft = Spots.left(mySpots, now: now), chatLeft = Chat.left(myChat, now: now)
         // His flags still on this iPad, and the Hub's less the ones he has removed.
         let myFlags = Flags.mine(flagBook.load(), who: who)
@@ -671,7 +688,14 @@ final class FieldStore: ObservableObject {
             let seen = Flags.shown(hubFlags, myFlags)
             if seen != flags { flags = seen }
         }
-        let words = [Taps.leftWords(left), Spots.leftWords(spotsLeft), Chat.leftWords(chatLeft), Flags.leftWords(myFlags)].filter { !$0.isEmpty }.joined(separator: " ")
+        // The sources he built that are still on this iPad, and the Hub's waiting ones less those.
+        let myAdds = Adds.mine(addBook.load(), who: who)
+        if myAdds != addsWaiting { addsWaiting = myAdds }
+        if pending != nil {
+            let seen = Adds.shown(hubPending, myAdds)
+            if seen != pending { pending = seen }
+        }
+        let words = [Taps.leftWords(left), Spots.leftWords(spotsLeft), Chat.leftWords(chatLeft), Flags.leftWords(myFlags), Adds.leftWords(myAdds)].filter { !$0.isEmpty }.joined(separator: " ")
         if words != tapsWords { tapsWords = words }
         let late = left.late || left.refused > 0 || spotsLeft.late || spotsLeft.refused > 0 || chatLeft.late || chatLeft.refused > 0
         if late != tapsLate { tapsLate = late }
@@ -1062,6 +1086,85 @@ final class FieldStore: ObservableObject {
 
     private func changeSpots(_ how: ([FieldSpot]) -> [FieldSpot]) {
         _ = spotBook.save(how(spotBook.load()))
+    }
+
+    // MARK: - Add a source (Field/AddSource.swift)
+
+    /// Ask the Hub what is waiting for the office. When the map opens, when he comes back and after one is sent:
+    /// never on the clock. False: no answer came (the list is as it was).
+    @discardableResult
+    func askPending() async -> Bool {
+        guard stage == .map, !who.isEmpty else { return false }
+        let asker = who
+        guard case .ok(let data) = await door.ask("field_pending"), who == asker, let list = Adds.pending(data) else { return false }
+        hubPending = list
+        pendingDue = false
+        let seen = Adds.shown(hubPending, Adds.mine(addBook.load(), who: who))
+        if seen != pending { pending = seen }
+        return true
+    }
+
+    /// He built a source. It is KEPT on this iPad first, so it works with no signal, and sent at once if there is
+    /// signal. Not sent: it goes by itself when signal returns. He is never told to tap again.
+    func addSource(id: String, kind: String, at: [Double]?, corners: [[Double]], name: String, note: String) async -> AddOutcome {
+        guard let made = Adds.make(id: id, who: who, by: myName, kind: kind, at: at, corners: corners, name: name, note: note, now: Date()),
+              addBook.save(Adds.keep(addBook.load(), made)) else { return .notKept }
+        showTaps()
+        await sendAdds()
+        guard let still = addBook.load().first(where: { $0.id == made.id }) else { return .sent }
+        if still.refused {
+            // The Hub will not have it, and he is being told so now: nothing of it stays here.
+            _ = addBook.save(Adds.gone(addBook.load(), made.id))
+            showTaps()
+            return .refused
+        }
+        return .kept
+    }
+
+    /// He removed one of his own that is still on this iPad. (Once the office has it, it is the office's.)
+    func removeAdd(_ id: String) {
+        _ = addBook.save(Adds.gone(addBook.load(), id))
+        showTaps()
+    }
+
+    /// The waiting source with this id, for its card: one of the Hub's, or one of his own still on this iPad.
+    func pendingSource(_ id: String?) -> (source: HubPending, mine: Bool, refused: Bool)? {
+        guard let id = id else { return nil }
+        if let own = addsWaiting.first(where: { $0.id == id }) { return (Adds.asHub(own), true, own.refused) }
+        if let hub = pending?.first(where: { $0.id == id }) { return (hub, false, false) }
+        return nil
+    }
+
+    /// Send what is waiting. Safe to call at any time: one send at a time, a send that fails changes nothing,
+    /// and with nothing waiting the Hub is not asked anything.
+    func sendAdds() async {
+        guard stage == .map, !sendingAdds, !who.isEmpty else { return }
+        let asker = who
+        let out = Adds.toSend(Adds.mine(addBook.load(), who: asker))
+        guard !out.isEmpty else { return }
+        sendingAdds = true
+        defer { sendingAdds = false }
+        var told = false
+        sending: for one in out {
+            switch await door.ask("field_add_source", with: ["p_source": Adds.wire(one)]) {
+            case .ok:
+                // The office has it: drawn at once from what he sent; the Hub's own list follows.
+                hubPending = [Adds.asHub(one)] + hubPending.filter { $0.id != one.id }
+                _ = addBook.save(Adds.gone(addBook.load(), one.id))
+                told = true
+            case .hubSaidNo:
+                _ = addBook.save(Adds.refused(addBook.load(), one.id))
+            default:
+                break sending
+            }
+        }
+        guard who == asker else { return }
+        if told && pending == nil { pending = [] }
+        showTaps()
+        if told {
+            pendingDue = true
+            await askPending()
+        }
     }
 
     // MARK: - Finish my taps (Field/Finish.swift)

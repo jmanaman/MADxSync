@@ -337,6 +337,18 @@ final class SpotView: MKAnnotationView {
     @objc private func wasTapped() { tapped?() }
 }
 
+/// The outline of a ditch or a field that is waiting for the office (Field/AddSource.swift): its corners in order.
+struct MapOutline: Equatable {
+    let id: String
+    let lats: [Double]
+    let lons: [Double]
+    let closed: Bool
+    let sent: Bool            // the office has it (not sent: his own, still on this iPad)
+}
+
+/// A corner of the source he is building.
+final class DraftPin: MKPointAnnotation {}
+
 final class MarkPin: MKPointAnnotation {
     var letter = ""
     var color = ""
@@ -359,6 +371,8 @@ struct SourceMap: UIViewRepresentable {
     var fit: MapFit? = nil          // places the map is to show all of, once (a day's drains being looked over)
     var spots: [MapSpot] = []       // his larvae and pupae marks
     var bubbles: [MapBubble] = []   // the sources that have new chat
+    var outlines: [MapOutline] = [] // the ditches and fields waiting for the office
+    var draft = AddDraft()          // the source he is building: its corners so far, or its point
     var onSpot: (String) -> Void = { _ in }                        // he tapped one of them
     var onMiddle: (CLLocationCoordinate2D) -> Void = { _ in }      // tells the screen what place is in the middle of the map
 
@@ -401,6 +415,12 @@ struct SourceMap: UIViewRepresentable {
         if c.bubblesDrawn != bubbles {
             c.drawBubbles(bubbles, on: map)
         }
+        if c.outlinesDrawn != outlines {
+            c.drawOutlines(outlines, on: map)
+        }
+        if c.draftDrawn != draft {
+            c.drawDraft(draft, on: map)
+        }
         if let fit = fit, c.fitted != fit.n {
             c.fitted = fit.n
             c.show(fit, on: map)
@@ -427,6 +447,11 @@ struct SourceMap: UIViewRepresentable {
         var spotsDrawn: [MapSpot] = []
         private var spotPins: [SpotPin] = []
         var bubblesDrawn: [MapBubble] = []
+        var outlinesDrawn: [MapOutline] = []
+        private var outlineOverlays: [MKOverlay] = []
+        var draftDrawn = AddDraft()
+        private var draftOverlays: [MKOverlay] = []
+        private var draftPins: [DraftPin] = []
         private var bubblePins: [BubblePin] = []
         private var shapes: [MapShape] = []
         private var picture: MapPicture?
@@ -739,6 +764,56 @@ struct SourceMap: UIViewRepresentable {
             map.addAnnotations(spotPins)
         }
 
+        /// The ditches and fields waiting for the office: grey, dashed, nearly clear inside. They take no tap of their
+        /// own: the "+" on its stem at the first corner does.
+        func drawOutlines(_ now: [MapOutline], on map: MKMapView) {
+            map.removeOverlays(outlineOverlays)
+            outlinesDrawn = now
+            var made: [MKOverlay] = []
+            for one in now {
+                let path = zip(one.lats, one.lons).map { CLLocationCoordinate2D(latitude: $0, longitude: $1) }
+                guard path.count >= 2 else { continue }
+                if one.closed && path.count >= 3 {
+                    let piece = MKPolygon(coordinates: path, count: path.count)
+                    piece.title = "waiting"; piece.subtitle = one.sent ? "sent" : ""
+                    made.append(piece)
+                } else {
+                    let piece = MKPolyline(coordinates: path, count: path.count)
+                    piece.title = "waiting"; piece.subtitle = one.sent ? "sent" : ""
+                    made.append(piece)
+                }
+            }
+            outlineOverlays = made
+            map.addOverlays(outlineOverlays)
+        }
+
+        /// The source he is building: a dark dashed line through its corners so far, and a dot on each.
+        func drawDraft(_ now: AddDraft, on map: MKMapView) {
+            map.removeOverlays(draftOverlays)
+            map.removeAnnotations(draftPins)
+            draftDrawn = now
+            draftOverlays = []
+            let path = now.points.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
+            if path.count >= 2 {
+                if now.closed && path.count >= 3 {
+                    let piece = MKPolygon(coordinates: path, count: path.count)
+                    piece.title = "draft"
+                    draftOverlays.append(piece)
+                } else {
+                    let piece = MKPolyline(coordinates: path, count: path.count)
+                    piece.title = "draft"
+                    draftOverlays.append(piece)
+                }
+            }
+            draftPins = path.map { at in
+                let pin = DraftPin()
+                pin.coordinate = at
+                return pin
+            }
+            map.addOverlays(draftOverlays)
+            map.addAnnotations(draftPins)
+        }
+
         /// Move the map so every one of these places is on it, with room round them (and more at the bottom, where
         /// the words lie over the map).
         func show(_ fit: MapFit, on map: MKMapView) {
@@ -834,6 +909,16 @@ struct SourceMap: UIViewRepresentable {
                 let r = MKPolygonRenderer(polygon: piece)
                 if piece.title == "dim" {
                     r.fillColor = UIColor.black.withAlphaComponent(0.5)
+                } else if piece.title == "waiting" {
+                    r.strokeColor = HubColor.ui(Adds.color)
+                    r.fillColor = HubColor.ui("#e6e9ee", alpha: 0.25)
+                    r.lineWidth = 4
+                    r.lineDashPattern = piece.subtitle == "sent" ? [8, 6] : [3, 7]
+                } else if piece.title == "draft" {
+                    r.strokeColor = HubColor.ui(Adds.draftColor)
+                    r.fillColor = HubColor.ui(Adds.draftColor, alpha: 0.12)
+                    r.lineWidth = 4
+                    r.lineDashPattern = [6, 6]
                 } else if piece.title == "mark" {
                     // A source in the question: outlined in its letter's colour, over a white line so it shows on any ground.
                     r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
@@ -851,6 +936,14 @@ struct SourceMap: UIViewRepresentable {
                     r.strokeColor = HubColor.ui(picture?.borderColor ?? "#00d9ff", alpha: 0.8)
                     r.lineWidth = 2
                     r.lineDashPattern = [5, 5]
+                } else if piece.title == "waiting" {
+                    r.strokeColor = HubColor.ui(Adds.color)
+                    r.lineWidth = 4
+                    r.lineDashPattern = piece.subtitle == "sent" ? [8, 6] : [3, 7]
+                } else if piece.title == "draft" {
+                    r.strokeColor = HubColor.ui(Adds.draftColor)
+                    r.lineWidth = 4
+                    r.lineDashPattern = [6, 6]
                 } else if piece.title == "mark" {
                     r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
                     r.lineWidth = 7
@@ -892,6 +985,19 @@ struct SourceMap: UIViewRepresentable {
                 view.dress(spot)
                 let id = spot.id
                 view.tapped = { [weak self] in self?.owner.onSpot(id) }
+                return view
+            }
+            if annotation is DraftPin {
+                // A corner he has put down: a dark dot, ringed white. It takes no tap.
+                let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
+                view.canShowCallout = false
+                view.isUserInteractionEnabled = false
+                view.frame = CGRect(x: 0, y: 0, width: 14, height: 14)
+                view.layer.cornerRadius = 7
+                view.layer.borderWidth = 2
+                view.layer.borderColor = UIColor.white.cgColor
+                view.backgroundColor = HubColor.ui(Adds.draftColor)
+                view.displayPriority = .required
                 return view
             }
             if let mark = annotation as? MarkPin {

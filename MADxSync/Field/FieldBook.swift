@@ -275,6 +275,12 @@ final class FieldBook {
         return list.map { (($0["name"] as? String) ?? "", ($0["one"] as? String) ?? "") }
     }
 
+    /// The district's word for one of each kind of source a tech can add, by what the office's list calls the kind.
+    func kinds() throws -> [String: String] {
+        let text = try call("kindWords", [], doing: "reading the district's words")
+        return (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: String] ?? [:]
+    }
+
     /// The district's own numbers again (field_status().district, as the Hub sent it): asked when only the times
     /// changed. True if its "close by" distance is not what it was: the sprays are then to be counted again.
     func setClose(districtText: String) throws -> Bool {

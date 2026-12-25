@@ -171,6 +171,9 @@ struct FieldMapScreen: View {
     @State private var flagStep: FlagStep?           // he is dropping a flag (Field/FlagScreens.swift)
     @State private var flagAt: [Double]?             // ... where, once he has fixed the place: lat, lon
     @State private var flagOpen: String?             // the flag whose card is open
+    @State private var addStep: AddStep?             // he is adding a source (Field/AddScreens.swift)
+    @State private var addDraft = AddDraft()         // ... what he has put on the map of it so far
+    @State private var pendingOpen: String?          // the waiting source whose card is open
 
     var body: some View {
         VStack(spacing: 0) {
@@ -180,18 +183,20 @@ struct FieldMapScreen: View {
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
                 }, onHere: { place in store.here = place }, fit: fit,
-                   spots: mapSpots, bubbles: store.bubbles,
+                   spots: mapSpots, bubbles: store.bubbles, outlines: mapOutlines, draft: addDraft,
                    onSpot: { id in
                        // One of his larvae or pupae marks: its card, with the one thing he can do with it.
-                       guard overTaps == nil, !placing, flagStep == nil else { return }
+                       guard overTaps == nil, !placing, flagStep == nil, addStep == nil else { return }
                        store.picked = nil
                        sheet = nil
-                       // (A flag is drawn as a letter on a stem too; the map says which it is by the front of its id.)
-                       if id.hasPrefix(Flags.mapPrefix) { spotOpen = nil; flagOpen = String(id.dropFirst(Flags.mapPrefix.count)) }
-                       else { flagOpen = nil; spotOpen = id }
+                       spotOpen = nil; flagOpen = nil; pendingOpen = nil
+                       // (A flag and a waiting source are drawn as a letter on a stem too; the map says which by the front of its id.)
+                       if id.hasPrefix(Flags.mapPrefix) { flagOpen = String(id.dropFirst(Flags.mapPrefix.count)) }
+                       else if id.hasPrefix(Adds.mapPrefix) { pendingOpen = String(id.dropFirst(Adds.mapPrefix.count)) }
+                       else { spotOpen = id }
                    },
                    onMiddle: { at in store.middle = at })
-                .overlay { if placing || flagStep == .place { placePin } }
+                .overlay { if placing || flagStep == .place || addStep == .place { placePin } }
                 VStack(spacing: 8) {
                     if !store.trouble.isEmpty {
                         Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -217,10 +222,11 @@ struct FieldMapScreen: View {
                                 .accessibilityIdentifier("hint")
                         }
                         Spacer()
-                        if overTaps == nil && !placing && flagStep == nil && !store.showUnits {
-                            toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; flagAt = nil; flagStep = .place }
+                        if overTaps == nil && !placing && flagStep == nil && addStep == nil && !store.showUnits {
+                            toolButton(Adds.buttonWords, id: "add") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; addDraft = AddDraft(); addStep = .place }
+                            toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; flagAt = nil; flagStep = .place }
                             // He found larvae or pupae and has no DOT in his hand: a mark, anywhere on the map.
-                            Button(action: { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; placeSaid = ""; placing = true }) {
+                            Button(action: { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; placeSaid = ""; placing = true }) {
                                 Text(Spots.buttonWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
                                     .padding(.horizontal, 16).frame(height: 54)
                                     .background(FieldLook.back.opacity(0.95)).clipShape(Capsule())
@@ -239,11 +245,8 @@ struct FieldMapScreen: View {
                         overStrip(drains)
                     } else if placing {
                         placeStrip
-                    } else if flagStep != nil {
-                        FlagFlow(store: store, step: $flagStep, at: $flagAt)
-                    } else if let open = store.flag(flagOpen) {
-                        FlagCard(flag: open.flag, waiting: open.waiting, refused: open.refused,
-                                 remove: { store.removeFlag(open.flag.id); flagOpen = nil }, close: { flagOpen = nil })
+                    } else if toolOpen {
+                        toolPanel
                     } else if let spot = store.spots.first(where: { $0.id == spotOpen }) {
                         spotCard(spot)
                     } else if store.showUnits {
@@ -298,9 +301,10 @@ struct FieldMapScreen: View {
         .onChange(of: store.picked) { _, n in
             guard let n = n else { return }
             // Putting a larvae or pupae mark: a tap on the map opens nothing. Otherwise a source was tapped: a mark's card closes.
-            if placing || flagStep != nil { store.picked = nil; return }
+            if placing || flagStep != nil || addStep != nil { store.picked = nil; return }
             spotOpen = nil
             flagOpen = nil
+            pendingOpen = nil
             guard let drains = overTaps else { return }
             if let tapped = store.source(n) {
                 finishSaid = Finish.flip(finishSaid, drains, kind: tapped.kind, source: tapped.id)
@@ -333,11 +337,46 @@ struct FieldMapScreen: View {
         for flag in store.flagsWaiting {
             all.append(MapSpot(id: Flags.mapPrefix + flag.id, lat: flag.lat, lon: flag.lon, letter: Flags.letter, color: Flags.color, sent: false))
         }
+        // The sources waiting for the office: a grey "+", at the point or a shape's first corner. His own, still here: dashed.
+        for one in store.pending ?? [] {
+            if let foot = Adds.foot(one) { all.append(MapSpot(id: Adds.mapPrefix + one.id, lat: foot.lat, lon: foot.lon, letter: Adds.letter, color: Adds.color, sent: true)) }
+        }
+        for own in store.addsWaiting {
+            if let foot = Adds.foot(Adds.asHub(own)) { all.append(MapSpot(id: Adds.mapPrefix + own.id, lat: foot.lat, lon: foot.lon, letter: Adds.letter, color: Adds.color, sent: false)) }
+        }
         // (The place is fixed and the words are being typed: it is drawn where it will be.)
         if flagStep == .words, let at = flagAt, at.count == 2 {
             all.append(MapSpot(id: Flags.mapPrefix + "new", lat: at[0], lon: at[1], letter: Flags.letter, color: Flags.color, sent: false))
         }
         return all
+    }
+
+    /// Is he adding a source or dropping a flag, or is the card of a waiting source or a flag open?
+    private var toolOpen: Bool {
+        addStep != nil || flagStep != nil || store.pendingSource(pendingOpen) != nil || store.flag(flagOpen) != nil
+    }
+
+    @ViewBuilder private var toolPanel: some View {
+        if addStep != nil {
+            AddFlow(store: store, step: $addStep, draft: $addDraft)
+        } else if flagStep != nil {
+            FlagFlow(store: store, step: $flagStep, at: $flagAt)
+        } else if let open = store.pendingSource(pendingOpen) {
+            PendingCard(source: open.source, word: Adds.word(open.source.kind, store.kindWords), mine: open.mine, refused: open.refused,
+                        remove: { store.removeAdd(open.source.id); pendingOpen = nil }, close: { pendingOpen = nil })
+        } else if let open = store.flag(flagOpen) {
+            FlagCard(flag: open.flag, waiting: open.waiting, refused: open.refused,
+                     remove: { store.removeFlag(open.flag.id); flagOpen = nil }, close: { flagOpen = nil })
+        }
+    }
+
+    /// The outlines of the ditches and fields waiting for the office, and of his own still on this iPad.
+    private var mapOutlines: [MapOutline] {
+        func outline(_ p: HubPending, sent: Bool) -> MapOutline? {
+            guard p.points.count >= 2 else { return nil }
+            return MapOutline(id: p.id, lats: p.points.map { $0.first ?? 0 }, lons: p.points.map { $0.last ?? 0 }, closed: p.kind == "polygon", sent: sent)
+        }
+        return (store.pending ?? []).compactMap { outline($0, sent: true) } + store.addsWaiting.compactMap { outline(Adds.asHub($0), sent: false) }
     }
 
     private func toolButton(_ words: String, id: String, _ tap: @escaping () -> Void) -> some View {

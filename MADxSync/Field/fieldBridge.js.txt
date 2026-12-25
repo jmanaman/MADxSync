@@ -147,6 +147,11 @@ var MADxField = (function () {
                 return { name: SourceWords.nameOf(x.kind, found ? found.source.name : '', x.id), one: SourceWords.one(x.kind) };
             }));
         },
+        // "Add a source" (App 18): the district's word for one of each kind a tech can add, by what the office's list
+        // calls that kind (FieldPage.ADD_KINDS).
+        kindWords: function () {
+            return JSON.stringify({ pointsite: SourceWords.one('ps'), stormdrain: SourceWords.one('sd'), polyline: SourceWords.one('polyline'), polygon: SourceWords.one('polygon') });
+        },
         // The district's own numbers again (field_status().district), as text: asked when only the times changed, so
         // that a "close by" distance the office has just changed is used at once. Gives back '1' if that distance is
         // not what it was (the sprays are then counted again), else '0'. It reads the numbers only: no word changes.

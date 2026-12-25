@@ -178,6 +178,17 @@ final class FieldBookTests: XCTestCase {
         XCTAssertTrue(try book.names([]).isEmpty)
     }
 
+    /// "Add a source" (App 18): the district's own word for one of each kind a tech can add.
+    func testTheKindsATechCanAddAreSaidInTheDistrictsWords() throws {
+        let book = try FieldBook()
+        _ = try book.put(statusText: status(), kindsText: kinds())
+        let words = try book.kinds()
+        XCTAssertEqual(Set(words.keys), ["pointsite", "stormdrain", "polyline", "polygon"], "by what the office's list calls the kind")
+        XCTAssertEqual(words["polygon"], "Field")
+        XCTAssertEqual(words["stormdrain"], "Storm drain")
+        XCTAssertFalse(words.values.contains(""))
+    }
+
     // MARK: - The total put on a source (Hub 429)
 
     /// The card of Field 12 when the Hub says this about its last treatment.
