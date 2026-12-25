@@ -13,6 +13,7 @@
 
 import XCTest
 import Foundation
+import CoreLocation
 @testable import MADxSync
 
 @MainActor
@@ -199,6 +200,64 @@ final class FinishTests: XCTestCase {
         XCTAssertEqual(Finish.drainNote(asked: 14, gone: 10, refused: ""), "No signal: 4 not saved. Nothing is lost, and what you typed is still here. Tap Save again.")
         XCTAssertEqual(Finish.drainNote(asked: 14, gone: 0, refused: "field_drains_done: that product is not one of this district's."),
                        "The Hub would not take that: field_drains_done: that product is not one of this district's.")
+    }
+
+    // MARK: - A day's drains on the map (App 14)
+
+    private func drain(_ n: Int, source: String) -> LeftTap {
+        LeftTap(id: "id-\(n)", kind: "sd", source: source, tap: "treated", at: "2026-12-24T10:05:00+00:00")
+    }
+
+    func testATapOnADrainTakesItOutAndATapAgainPutsItBack() {
+        // Two taps on one drain (he tapped it twice that day), and one on another.
+        let day = [drain(1, source: "SD-1"), drain(2, source: "sd-1"), drain(3, source: "SD-2")]
+        var said = Finish.flip([:], day, kind: "sd", source: "SD-1")
+        XCTAssertEqual(said, ["id-1": false, "id-2": false], "every tap of that day on that drain, whatever the letter case")
+        said = Finish.flip(said, day, kind: "sd", source: "SD-2")
+        XCTAssertEqual(said, ["id-1": false, "id-2": false, "id-3": false])
+        said = Finish.flip(said, day, kind: "sd", source: "sd-1")
+        XCTAssertEqual(said, ["id-3": false], "tapped again: back in the answer")
+        // A tap on anything that is not one of the day's drains changes nothing.
+        XCTAssertEqual(Finish.flip(said, day, kind: "sd", source: "SD-9"), said)
+        XCTAssertEqual(Finish.flip(said, day, kind: "polygon", source: "SD-1"), said, "a field with the same id is not that drain")
+        XCTAssertEqual(Finish.flip(said, [], kind: "sd", source: "SD-1"), said)
+    }
+
+    func testTheWordsOverTheMap() {
+        let day = [drain(1, source: "SD-1"), drain(2, source: "SD-2"), drain(3, source: "SD-3")]
+        XCTAssertEqual(Finish.overWords(day, [:], onMap: 3), "3 of 3 will be saved. Tap one to remove it. Tap it again to undo.")
+        XCTAssertEqual(Finish.overWords(day, ["id-2": false], onMap: 3), "2 of 3 will be saved. 1 removed. Tap one to remove it. Tap it again to undo.")
+        XCTAssertEqual(Finish.overWords(day, ["id-2": false], onMap: 2), "2 of 3 will be saved. 1 removed. Tap one to remove it. Tap it again to undo. Some are not on this map.")
+        // Two taps on one drain are one drain on the map.
+        XCTAssertEqual(Finish.overWords([drain(1, source: "SD-1"), drain(2, source: "sd-1")], [:], onMap: 1), "2 of 2 will be saved. Tap one to remove it. Tap it again to undo.")
+        XCTAssertEqual(Finish.seeWords, "See them on the map")
+        XCTAssertEqual(Finish.backWords, "Back to the answer")
+    }
+
+    private func picture() -> MapPicture {
+        let spot = CLLocationCoordinate2D(latitude: 40, longitude: -100)
+        let sources = [MapSource(n: 0, kind: "polygon", id: "SD-1", color: "#00ff88", areas: [], lines: [], point: nil),
+                       MapSource(n: 1, kind: "sd", id: "SD-1", color: "#ff40ff", areas: [], lines: [], point: spot),
+                       MapSource(n: 2, kind: "sd", id: "SD-2", color: "#ff0000", areas: [], lines: [], point: spot),
+                       MapSource(n: 3, kind: "sd", id: "SD-3", color: "#9ca3af", areas: [], lines: [], point: spot),
+                       MapSource(n: 4, kind: "ps", id: "SD-2", color: "#ffff00", areas: [], lines: [], point: spot)]
+        return MapPicture(district: "Made-up District", office: false, sources: sources, border: [], many: [:], showFrom: [:], meZoom: 16,
+                          pickedColor: "#00d9ff", borderColor: "#00d9ff", fieldOutline: "#ffffff", fillOpacity: 0.5, tappedColor: "#ff40ff")
+    }
+
+    func testTheDaysDrainsStandOutOnTheMapAndTheOnesTakenOutAreHollow() {
+        let day = [drain(1, source: "sd-1"), drain(2, source: "SD-2")]
+        let over = Finish.overList(day, ["id-2": false])
+        XCTAssertEqual(over, ["sd-1": false, "sd-2": true])
+        let shown = Finish.dressOver(picture(), over)
+        XCTAssertEqual(shown.sources.map { $0.color }, ["#00ff88", "#ff40ff", "#14181f~", "#9ca3af", "#ffff00"],
+                       "in the answer: the tapped colour. Taken out: hollow, ringed dark. Not one of the day's drains (or not a drain at all): as it was")
+        XCTAssertTrue(TapLook.waits(shown.sources[2].color), "drawn hollow")
+        XCTAssertEqual(shown.always, [1, 2], "the day's drains are on the map, and can be tapped, at every zoom")
+        // Not looking over anything: the picture is untouched.
+        XCTAssertEqual(Finish.dressOver(picture(), nil).sources.map { $0.color }, picture().sources.map { $0.color })
+        XCTAssertTrue(Finish.dressOver(picture(), nil).always.isEmpty)
+        XCTAssertTrue(Finish.dressOver(picture(), [:]).always.isEmpty)
     }
 
     // MARK: - Sending

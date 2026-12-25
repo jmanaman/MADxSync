@@ -160,6 +160,11 @@ struct FieldMapScreen: View {
     @State private var atPut: Set<String> = []       // "What was it at?": the sources he has ticked, in the list or on the map
     @State private var atFor = ""                    // ... and the spray they are ticked for
     @State private var finishing = false             // "Finish my taps" is open (Field/FinishScreens.swift)
+    @State private var finishSaid: [String: Bool] = [:]          // ... what he has chosen in it so far
+    @State private var finishBoxes: [String: [DrainRow]] = [:]   // ... and what he has put in each day's box
+    @State private var overTaps: [LeftTap]?          // a day's drains he is looking over on the map ("See them on the map")
+    @State private var overOnMap = 0                 // ... how many of them are on this iPad's map
+    @State private var fit: MapFit?                  // ... and where the map is to go to show them
 
     var body: some View {
         VStack(spacing: 0) {
@@ -168,13 +173,13 @@ struct FieldMapScreen: View {
                 SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, swaths: store.tally.swaths, lookAt: lookAt, ticked: tickedLetters, onMark: { letter in tapMark(letter) }, onZoom: { now in
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
-                }, onHere: { place in store.here = place })
+                }, onHere: { place in store.here = place }, fit: fit)
                 VStack(spacing: 8) {
                     if !store.trouble.isEmpty {
                         Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                             .padding(10).background(FieldLook.practice).clipShape(RoundedRectangle(cornerRadius: 8))
                     }
-                    if let left = store.left, !left.isEmpty, !store.showUnits {
+                    if let left = store.left, !left.isEmpty, !store.showUnits, overTaps == nil {
                         // His taps nothing has answered: one button, to the list where each is finished with one press.
                         FinishButton(count: left.count, late: left.contains { Finish.isLate($0, now: Date()) },
                                      open: { store.picked = nil; sheet = nil; finishing = true })
@@ -201,7 +206,22 @@ struct FieldMapScreen: View {
                         .accessibilityLabel("Back to where I am")
                     }
                     .padding(.horizontal, 12)
-                    if store.showUnits {
+                    if let drains = overTaps {
+                        // A day's drains, by themselves: a tap on one takes it out of the answer, or puts it back.
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(Finish.overWords(drains, finishSaid, onMap: overOnMap)).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
+                                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("over-text")
+                            Button(action: { overTaps = nil; store.lookOver(nil); finishing = true }) {
+                                Text(Finish.backWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
+                                    .frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .accessibilityIdentifier("over-back")
+                        }
+                        .padding(14).frame(maxWidth: 520, alignment: .leading)
+                        .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+                        .padding(.horizontal, 12)
+                    } else if store.showUnits {
                         FieldUnitsSheet(store: store)
                     } else if sheet == .clean && !store.toAnswer.clean.isEmpty {
                         CleanAnswerSheet(store: store, close: { sheet = nil }, done: { sheet = nextQuestion })
@@ -233,7 +253,28 @@ struct FieldMapScreen: View {
             UnitPage(name: units.unit?.name ?? "", close: { units.pageOpen = false })
         }
         .sheet(isPresented: $finishing) {
-            FinishSheet(store: store, close: { finishing = false })
+            FinishSheet(store: store, said: $finishSaid, boxes: $finishBoxes,
+                        seeOnMap: { drains in
+                            // The list is put away; the map shows that day's drains and goes to them.
+                            finishing = false
+                            sheet = nil
+                            let places = store.lookOver(Finish.overList(drains, finishSaid))
+                            overOnMap = places.count
+                            overTaps = drains
+                            fit = MapFit(n: (fit?.n ?? 0) + 1, lats: places.map { $0.latitude }, lons: places.map { $0.longitude })
+                        },
+                        // (Closed: what he chose and did not save is let go, as on the field page. What he typed in a day's box is kept.)
+                        close: { finishing = false; finishSaid = [:] })
+        }
+        // While he looks over a day's drains, a tap on the map is about them: one of that day's drains is taken out
+        // or put back, and a tap on anything else does nothing.
+        .onChange(of: store.picked) { _, n in
+            guard let drains = overTaps, let n = n else { return }
+            if let tapped = store.source(n) {
+                finishSaid = Finish.flip(finishSaid, drains, kind: tapped.kind, source: tapped.id)
+                store.lookOver(Finish.overList(drains, finishSaid))
+            }
+            store.picked = nil
         }
         .onChange(of: units.watchedRows) { _, _ in count() }
         // The Hub took a log: ask it at once what it makes of his answers (Field/HubReview.swift).

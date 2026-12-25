@@ -27,8 +27,11 @@
 //  after a tap of his reached the Hub, when he opens the list and after he saves.
 //  NEVER on the clock by itself (build rule 9).
 //
-//  NOT here yet (the next build): "See them on the map", where one drain of a
-//  day's bunch is taken out with a tap on the map.
+//  A MISTAKE AMONG A DAY'S DRAINS IS FIXED ON THE MAP, where an odd one out is seen
+//  at a glance (App 14): "See them on the map" puts the list away and shows that
+//  day's drains, bigger, at every zoom. A tap on one takes it out of the answer; a
+//  tap again puts it back. "Back to the answer" brings the list back as he left it.
+//  Nothing is saved until Save.
 //
 //  Everything that decides something, and every word, is a plain function here.
 //  FinishScreens.swift draws it; FieldStore asks the Hub.
@@ -111,6 +114,10 @@ enum Finish {
     static let moreWords = "+ Add another product"
     static let lessWords = "Take this product off"
     static let undoWords = "Undo"
+    static let seeWords = "See them on the map"
+    static let backWords = "Back to the answer"
+    /// A drain he has taken out, on the map: hollow, ringed dark (the field page's look for it).
+    static let outColor = "#14181f"
 
     /// The units an amount can be given in. THE SAME LIST as the Hub's js/units.js (MadxUnits.LIST), which the
     /// database also holds: a unit that is not on it is refused. Change one, change all.
@@ -264,6 +271,49 @@ enum Finish {
         return gone < asked ? "No signal: \(asked - gone) not saved. Nothing is lost, and what you typed is still here. Tap Save again." : ""
     }
     static func savingWords(done: Int, of all: Int) -> String { "Saving... \(done) of \(all)" }
+
+    // ---- a day's drains on the map ----
+
+    /// He tapped a drain on the map: every tap of that day on that drain is taken out of the answer, or, if it was
+    /// out, put back. `said`: tap id to false for "Mistake". A tap on anything else changes nothing.
+    static func flip(_ said: [String: Bool], _ taps: [LeftTap], kind: String, source: String) -> [String: Bool] {
+        let mine = taps.filter { $0.kind == kind && Taps.key($0.source) == Taps.key(source) }
+        guard kind == "sd", let first = mine.first else { return said }
+        var out = said
+        let takeOut = said[first.id] != false
+        for t in mine { out[t.id] = takeOut ? false : nil }
+        return out
+    }
+
+    /// The words over the map: "12 of 14 will be saved. 2 removed. Tap one to remove it. Tap it again to undo."
+    /// onMap: how many of the day's drains are on this iPad's map. Fewer than there are: he is told.
+    static func overWords(_ taps: [LeftTap], _ said: [String: Bool], onMap: Int) -> String {
+        let out = taps.filter { said[$0.id] == false }.count
+        var words = "\(taps.count - out) of \(taps.count) will be saved." + (out > 0 ? " \(out) removed." : "") + " Tap one to remove it. Tap it again to undo."
+        if onMap < Set(taps.map { Taps.key($0.source) }).count { words += " Some are not on this map." }
+        return words
+    }
+
+    /// The day's drains as the map is to show them: each drain's id (in any letter case) to whether it is taken out.
+    static func overList(_ taps: [LeftTap], _ said: [String: Bool]) -> [String: Bool] {
+        var out: [String: Bool] = [:]
+        for t in taps { out[Taps.key(t.source)] = said[t.id] == false }
+        return out
+    }
+
+    /// The picture while he looks over a day's drains: each of them in the tapped colour (solid), or hollow and
+    /// ringed dark if he has taken it out; and all of them on the map, and open to a tap, at every zoom.
+    /// Everything else is as it was. over nil: he is not looking over anything.
+    static func dressOver(_ picture: MapPicture, _ over: [String: Bool]?) -> MapPicture {
+        guard let over = over, !over.isEmpty else { return picture }
+        var out = picture
+        for i in out.sources.indices where out.sources[i].kind == "sd" {
+            guard let taken = over[Taps.key(out.sources[i].id)] else { continue }
+            out.sources[i].color = taken ? TapLook.color(outColor, sent: false) : picture.tappedColor
+            out.always.insert(out.sources[i].n)
+        }
+        return out
+    }
 
     // ---- sending ----
 

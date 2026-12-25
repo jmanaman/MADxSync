@@ -18,10 +18,13 @@ import SwiftUI
 
 struct FinishSheet: View {
     @ObservedObject var store: FieldStore
+    // What he has chosen so far is the map screen's to keep: the list is put away while he looks at a day's drains
+    // on the map, and comes back as he left it.
+    @Binding var said: [String: Bool]                        // tap id: true "I treated it", false "Mistake". Not there: not answered
+    @Binding var boxes: [String: [DrainRow]]                 // what he has put in each day's box so far, by the day's words
+    let seeOnMap: ([LeftTap]) -> Void                        // "See them on the map", for one day's drains
     let close: () -> Void
 
-    @State private var said: [String: Bool] = [:]            // tap id: true "I treated it", false "Mistake". Not there: not answered
-    @State private var boxes: [String: [DrainRow]] = [:]     // what he has put in each day's box so far, by the day's words
     @State private var note = ""                             // the last thing to tell him, over the list
     @State private var saving = ""                           // which Save is running: "" none, "rows", or a day's words
     @State private var progress = ""
@@ -196,6 +199,9 @@ struct FinishSheet: View {
                 Button(action: { for t in out { said[t.id] = nil } }) { outlined(Finish.undoWords) }
                     .accessibilityIdentifier("drain-back")
             }
+            // A mistake is fixed on the MAP, where an odd one out is seen at a glance.
+            Button(action: { if saving.isEmpty { seeOnMap(taps) } }) { outlined(Finish.seeWords) }
+                .accessibilityIdentifier("drain-map")
             if asking {
                 if let products = store.products {
                     if products.isEmpty {

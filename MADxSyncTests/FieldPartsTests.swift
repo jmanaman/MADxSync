@@ -162,6 +162,15 @@ final class FieldPartsTests: XCTestCase {
         MapShape.hit(MKMapPoint(place), in: shapes, reach: reach, zoom: zoom, showFrom: showFrom)
     }
 
+    func testADrainHeIsLookingOverCanBeTappedAtEveryZoom() {
+        // (App 14.) Far out, a drain is not on the map and cannot be tapped. One of a day's drains being looked over is.
+        let plain = dot(0, "sd", at(40, -100))
+        let looked = MapShape(MapSource(n: 1, kind: "sd", color: "#ff40ff", areas: [], lines: [], point: at(40.01, -100)), always: true)
+        XCTAssertNil(hit(at(40, -100), [plain, looked], zoom: 11))
+        XCTAssertEqual(hit(at(40.01, -100), [plain, looked], zoom: 11), 1)
+        XCTAssertEqual(hit(at(40, -100), [plain, looked], zoom: 15), 0, "close in, both can")
+    }
+
     func testATapInsideAFieldIsThatFieldAndATapOutsideIsNothing() {
         let shapes = [field(0, [box(40, -100, 0.01)]), field(1, [box(40.02, -100, 0.01)])]
         XCTAssertEqual(hit(at(40.005, -99.995), shapes), 0)

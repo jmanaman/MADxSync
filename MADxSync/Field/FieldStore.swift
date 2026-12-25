@@ -150,6 +150,7 @@ final class FieldStore: ObservableObject {
     private var plain: MapPicture?               // the picture in the Hub's own colours: his marks are painted over it
     private var sendingTaps = false
     private var leftDue = true                   // ask the Hub for the list of taps not finished at the next chance
+    private var over: [String: Bool]?            // a day's drains he is looking over on the map: drain id to "taken out"
 
     init(door: FieldDoor = FieldDoor(), keep: FieldKeep = FieldKeep(shelf: HubChoice.shelf)) {
         self.door = door
@@ -177,7 +178,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -562,7 +563,30 @@ final class FieldStore: ObservableObject {
     /// Put a picture on the map: the Hub's colours, with his marks over them.
     private func setPicture(_ now: MapPicture) {
         plain = now
-        picture = Taps.dress(now, taps, now: Date())
+        picture = dressed(now, taps)
+    }
+
+    /// The Hub's colours, with his marks over them, and over those a day's drains if he is looking them over.
+    private func dressed(_ base: MapPicture, _ mine: [FieldTap]) -> MapPicture {
+        Finish.dressOver(Taps.dress(base, mine, now: Date()), over)
+    }
+
+    /// "See them on the map" (Field/Finish.swift): show these drains by themselves, each taken out or not.
+    /// nil: back to the map as it was. Gives the places of the ones that are on this iPad's map.
+    @discardableResult
+    func lookOver(_ drains: [String: Bool]?) -> [CLLocationCoordinate2D] {
+        over = drains
+        guard let base = plain else { return [] }
+        picture = dressed(base, taps)
+        drawn += 1
+        guard let drains = drains else { return [] }
+        return base.sources.filter { $0.kind == "sd" && drains[Taps.key($0.id)] != nil }.compactMap { $0.point }
+    }
+
+    /// The source with this number on the map, as a tap names it.
+    func source(_ n: Int) -> (kind: String, id: String)? {
+        guard let found = plain?.sources.first(where: { $0.n == n }) else { return nil }
+        return (found.kind, found.id)
     }
 
     /// Read his marks off this iPad, let go of the ones that have done their job, and show them:
@@ -580,9 +604,9 @@ final class FieldStore: ObservableObject {
         let late = left.late || left.refused > 0
         if late != tapsLate { tapsLate = late }
         guard let base = plain else { return }
-        let dressed = Taps.dress(base, mine, now: now)
-        if dressed.sources.map({ $0.color }) != (picture?.sources.map { $0.color } ?? []) {
-            picture = dressed
+        let made = dressed(base, mine)
+        if made.sources.map({ $0.color }) != (picture?.sources.map { $0.color } ?? []) {
+            picture = made
             drawn += 1
         }
     }

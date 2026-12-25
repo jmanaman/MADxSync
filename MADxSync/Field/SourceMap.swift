@@ -91,10 +91,12 @@ struct MapShape {
     let lines: [[MKMapPoint]]
     let point: MKMapPoint?
     let box: MKMapRect
+    let always: Bool          // a point that can be tapped at every zoom (a day's drains being looked over)
 
-    init(_ s: MapSource) {
+    init(_ s: MapSource, always: Bool = false) {
         n = s.n
         kind = s.kind
+        self.always = always
         areas = s.areas.map { $0.map { $0.map { MKMapPoint($0) } } }
         lines = s.lines.map { $0.map { MKMapPoint($0) } }
         point = s.point.map { MKMapPoint($0) }
@@ -113,7 +115,7 @@ struct MapShape {
     static func hit(_ p: MKMapPoint, in shapes: [MapShape], reach: Double, zoom: Double, showFrom: [String: Double]) -> Int? {
         var best: (n: Int, d: Double)?
         for s in shapes {
-            guard let at = s.point, zoom >= (showFrom[s.kind] ?? 0) else { continue }
+            guard let at = s.point, s.always || zoom >= (showFrom[s.kind] ?? 0) else { continue }
             let d = hypot(at.x - p.x, at.y - p.y)
             if d <= reach && d < (best?.d ?? .infinity) { best = (s.n, d) }
         }
@@ -143,8 +145,12 @@ class SourceDotsOverlay: NSObject, MKOverlay {
         let color: String
     }
 
+    /// The points that are on the map at every zoom are a piece of their own. No zoom is set for this "kind", so
+    /// SourceMap.Coordinator.fitDots always shows it.
+    static let alwaysKind = "always"
+
     let dots: [Dot]
-    let kind: String              // every dot in one of these is of one kind (ps or sd)
+    let kind: String              // every dot in one of these is of one kind (ps or sd), or alwaysKind
     /// How many screen points one of the map's own units covers RIGHT NOW (SourceMap.Coordinator.fitDots sets it).
     /// The dots are sized from this, so a dot is the same size on the glass at every zoom.
     var scale: Double = 0
@@ -183,7 +189,8 @@ class SourceDotsRenderer: MKOverlayRenderer {
             guard seen.contains(dot.at) else { continue }
             // The Hub's look: the first kind of point a little bigger with a dark edge, the second with a grey edge.
             let first = dot.kind == "ps"
-            let radius = (first ? 7.0 : 6.0) / scale
+            // (A day's drains being looked over are drawn bigger, as on the field page: they are what he is here to see.)
+            let radius = (overlay.kind == SourceDotsOverlay.alwaysKind ? 9.0 : first ? 7.0 : 6.0) / scale
             let centre = point(for: dot.at)
             let box = CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)
             if TapLook.waits(dot.color) {
@@ -228,6 +235,13 @@ struct MapMark: Equatable {
 
 /// What the map is asked to show while one spray is asked about by itself: the middle of that spray, and the
 /// sources in the question, each with its letter.
+/// Places the map is to show all of. `n` goes up each time it is to move again.
+struct MapFit: Equatable {
+    let n: Int
+    let lats: [Double]
+    let lons: [Double]
+}
+
 struct MapLook: Equatable {
     let lat: Double
     let lon: Double
@@ -254,6 +268,7 @@ struct SourceMap: UIViewRepresentable {
     let onMark: (String) -> Void    // he tapped a letter on the map, or inside its field
     let onZoom: (Double) -> Void    // tells the screen how close in the map is
     let onHere: (TapPlace) -> Void  // tells the screen where the iPad is (a mark carries it)
+    var fit: MapFit? = nil          // places the map is to show all of, once (a day's drains being looked over)
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -288,6 +303,10 @@ struct SourceMap: UIViewRepresentable {
             c.toMe = toMe
             c.goToMe(on: map)
         }
+        if let fit = fit, c.fitted != fit.n {
+            c.fitted = fit.n
+            c.show(fit, on: map)
+        }
         if c.looked != lookAt {
             c.looked = lookAt
             c.ticked = ticked
@@ -306,6 +325,7 @@ struct SourceMap: UIViewRepresentable {
         var looked: MapLook?
         var ticked: Set<String> = []
         var ringed: Int?
+        var fitted = 0
         private var shapes: [MapShape] = []
         private var picture: MapPicture?
         private var sourceOverlays: [MKOverlay] = []
@@ -335,7 +355,8 @@ struct SourceMap: UIViewRepresentable {
             dotOverlays = []
             dotsShown = []
             picture = now
-            shapes = (now?.sources ?? []).map { MapShape($0) }
+            let always = now?.always ?? []
+            shapes = (now?.sources ?? []).map { MapShape($0, always: always.contains($0.n)) }
             guard let now = now else { ring(nil, on: map); everFit = false; return }
 
             // The border, under everything: outside the district dimmed, a dashed line round it.
@@ -371,7 +392,10 @@ struct SourceMap: UIViewRepresentable {
                 for part in s.lines {
                     lines[s.color, default: []].append(MKPolyline(coordinates: part, count: part.count))
                 }
-                if let at = s.point { dots[s.kind, default: []].append(SourceDotsOverlay.Dot(at: MKMapPoint(at), kind: s.kind, color: s.color)) }
+                if let at = s.point {
+                    let piece = now.always.contains(s.n) ? SourceDotsOverlay.alwaysKind : s.kind
+                    dots[piece, default: []].append(SourceDotsOverlay.Dot(at: MKMapPoint(at), kind: s.kind, color: s.color))
+                }
             }
             for (color, list) in fields.sorted(by: { $0.key < $1.key }) {
                 let piece = MKMultiPolygon(list)
@@ -384,7 +408,11 @@ struct SourceMap: UIViewRepresentable {
                 sourceOverlays.append(piece)
             }
             map.addOverlays(sourceOverlays)
-            for (kind, list) in dots.sorted(by: { $0.key < $1.key }) { dotOverlays.append(SourceDotsOverlay(dots: list, kind: kind)) }
+            // (The points that are always on the map go on last: on top of the others.)
+            let last = SourceDotsOverlay.alwaysKind
+            for (kind, list) in dots.sorted(by: { ($0.key == last ? 1 : 0, $0.key) < ($1.key == last ? 1 : 0, $1.key) }) {
+                dotOverlays.append(SourceDotsOverlay(dots: list, kind: kind))
+            }
 
             // The sprays go back over the sources.
             let again = swathsDrawn
@@ -569,6 +597,23 @@ struct SourceMap: UIViewRepresentable {
                 j = i
             }
             return odd
+        }
+
+        /// Move the map so every one of these places is on it, with room round them (and more at the bottom, where
+        /// the words lie over the map).
+        func show(_ fit: MapFit, on map: MKMapView) {
+            var all = MKMapRect.null
+            for (lat, lon) in zip(fit.lats, fit.lons) {
+                let p = MKMapPoint(CLLocationCoordinate2D(latitude: lat, longitude: lon))
+                all = all.union(MKMapRect(x: p.x, y: p.y, width: 0, height: 0))
+            }
+            guard !all.isNull else { return }
+            // (One place, or places on one spot: about a block of ground round it, not the closest the map can go.)
+            let least = 300 * MKMapPointsPerMeterAtLatitude(fit.lats.first ?? 0)
+            if all.size.width < least || all.size.height < least {
+                all = all.insetBy(dx: -max(0, least - all.size.width) / 2, dy: -max(0, least - all.size.height) / 2)
+            }
+            map.setVisibleMapRect(all, edgePadding: UIEdgeInsets(top: 70, left: 50, bottom: 190, right: 50), animated: true)
         }
 
         func goToMe(on map: MKMapView) {

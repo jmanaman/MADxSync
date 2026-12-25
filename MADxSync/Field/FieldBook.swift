@@ -64,6 +64,9 @@ struct MapPicture {
     var fieldOutline: String
     var fillOpacity: Double
     var tappedColor: String = "#ff40ff"                // a source he has marked (Field/Taps.swift)
+    /// Points drawn, a little bigger, and open to a tap at EVERY zoom: the day's storm drains he is looking over
+    /// (Field/Finish.swift, "See them on the map"). By their numbers.
+    var always: Set<Int> = []
 }
 
 /// One source a spray touched, as the Hub's review hands it over.
