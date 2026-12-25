@@ -166,6 +166,18 @@ final class FieldBookTests: XCTestCase {
         XCTAssertEqual(try book.colors(), colors, "asked again with nothing changed, the colours are the same")
     }
 
+    // MARK: - Names for "Finish my taps" (App 13)
+
+    func testASourceIsNamedAsTheFieldPageNamesIt() throws {
+        let book = try FieldBook()
+        _ = try book.put(statusText: status(), kindsText: kinds())
+        let named = try book.names([(kind: "polygon", id: "f-11"), (kind: "polygon", id: "gone-9"), (kind: "sd", id: "F-11")])
+        XCTAssertEqual(named.map { $0.name }, ["Field 11", "Field #one9", "Storm drain #f11"],
+                       "its own name, whatever the letter case of the id; one that is not on this map, or is another kind, by its kind and the end of its id")
+        XCTAssertEqual(named.map { $0.one }, ["Field", "Field", "Storm drain"])
+        XCTAssertTrue(try book.names([]).isEmpty)
+    }
+
     // MARK: - The total put on a source (Hub 429)
 
     /// The card of Field 12 when the Hub says this about its last treatment.

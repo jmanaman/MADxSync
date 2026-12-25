@@ -37,7 +37,7 @@ enum DoorAnswer {
     case notSetUp            // this login is in no district's list
     case noSignal            // nothing came back
     case hubRefused          // the Hub answered, with a refusal
-    case hubSaidNo           // the Hub answered and refused by a rule of its own: asking again will not change it
+    case hubSaidNo(String)   // the Hub answered and refused by a rule of its own (its words): asking again will not change it
 }
 
 final class FieldDoor {
@@ -138,7 +138,7 @@ final class FieldDoor {
         // A refusal by one of the Hub's own rules carries one of these codes (as the field page reads them: _refusal).
         // Anything else (a fault, a door that is not there) may be different the next time it is asked.
         let code = (top["code"] as? String) ?? ""
-        if code.hasPrefix("P0001") || code.hasPrefix("22") || code.hasPrefix("23") { return .hubSaidNo }
+        if code.hasPrefix("P0001") || code.hasPrefix("22") || code.hasPrefix("23") { return .hubSaidNo(message) }
         return .hubRefused
     }
 

@@ -113,11 +113,17 @@ final class FieldStore: ObservableObject {
     @Published private(set) var hubSaid = ""
     /// The sources he has marked Treated or Observed, kept on this iPad until the Hub holds them (Field/Taps.swift).
     @Published private(set) var taps: [FieldTap] = []
-    /// "2 marks waiting to send." Empty when there is nothing to say. `tapsLate`: say it in red.
+    /// "2 taps waiting to send." Empty when there is nothing to say. `tapsLate`: say it in red.
     @Published private(set) var tapsWords = ""
     @Published private(set) var tapsLate = false
     /// Where the iPad is, as the map last knew it. A mark carries it.
     var here: TapPlace?
+    /// "Finish my taps" (Field/Finish.swift): his taps nothing has answered, as the Hub last listed them. nil: not known yet.
+    @Published private(set) var left: [LeftTap]?
+    /// The name of each of those sources and the word for its kind, by the tap's id.
+    @Published private(set) var leftNames: [String: (name: String, one: String)] = [:]
+    /// The district's products, for the storm drain tool. nil: not known yet.
+    @Published private(set) var products: [HubProduct]?
 
     private let door: FieldDoor
     private let keep: FieldKeep
@@ -143,6 +149,7 @@ final class FieldStore: ObservableObject {
     private let tapBook = TapBook(shelf: HubChoice.shelf)
     private var plain: MapPicture?               // the picture in the Hub's own colours: his marks are painted over it
     private var sendingTaps = false
+    private var leftDue = true                   // ask the Hub for the list of taps not finished at the next chance
 
     init(door: FieldDoor = FieldDoor(), keep: FieldKeep = FieldKeep(shelf: HubChoice.shelf)) {
         self.door = door
@@ -170,7 +177,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; tapsWords = ""; tapsLate = false; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -215,6 +222,9 @@ final class FieldStore: ObservableObject {
         myName = typed
         myUnits = list
         showUnits = false
+        // Whose taps are his has changed: the list of taps not finished is asked for again.
+        leftDue = true
+        Task { await askLeft() }
         return nil
     }
 
@@ -239,9 +249,11 @@ final class FieldStore: ObservableObject {
     func cameBack() async {
         guard stage == .map else { return }
         newDay()
+        leftDue = true            // he came back to the app: his taps not finished are asked for again (never on the clock)
         if let last = tried, Date().timeIntervalSince(last) < FieldStore.againAfter {
             // Too soon to ask for the map again. A mark still on this iPad is tried all the same (and only then).
             if !Taps.toSend(taps).isEmpty || !Taps.toTakeBack(taps).isEmpty { await sendTaps() }
+            if leftDue { await askLeft() }
             return
         }
         await refresh()
@@ -288,6 +300,7 @@ final class FieldStore: ObservableObject {
         setStatus(.ok)
         // There is signal: anything he marked that is still on this iPad goes now.
         await sendTaps()
+        if leftDue { await askLeft() }
     }
 
     /// Unwraps an answer from a door. Nothing came of it: says why, and gives nothing back.
@@ -433,7 +446,8 @@ final class FieldStore: ObservableObject {
         if counted?.serial == serial { settle(answerBook.load(serial)) }
         // The Hub took answers: ask it for the map again now, so the source he treated turns green and its card
         // shows the total, without waiting for the next look.
-        if took { await refresh() }
+        // (And an answer may have used one of his taps: the list of taps not finished is asked for again with it.)
+        if took { leftDue = true; await refresh() }
     }
 
     /// One round with the Hub for one unit. Nothing on the iPad changes unless the Hub answered every step.
@@ -623,11 +637,12 @@ final class FieldStore: ObservableObject {
             switch await door.ask("field_tap", with: ["p_taps": out.map { Taps.wire($0) }]) {
             case .ok(let data):
                 changeTaps { Taps.held($0, Taps.ids(data)) }
+                leftDue = true
             case .hubSaidNo:
                 // One mark in the bunch is one the Hub will not take. Send them one at a time, so the rest get through.
                 oneByOne: for tap in out {
                     switch await door.ask("field_tap", with: ["p_taps": [Taps.wire(tap)]]) {
-                    case .ok(let data): changeTaps { Taps.held($0, Taps.ids(data)) }
+                    case .ok(let data): changeTaps { Taps.held($0, Taps.ids(data)) }; leftDue = true
                     case .hubSaidNo: changeTaps { Taps.refused($0, [tap.id]) }
                     default: break oneByOne
                     }
@@ -639,8 +654,101 @@ final class FieldStore: ObservableObject {
         let back = Taps.toTakeBack(Taps.mine(tapBook.load(), who: asker))
         if !back.isEmpty, case .ok(let data) = await door.ask("field_tap_back", with: ["p_ids": back.map { $0.id }]) {
             let gone = Taps.ids(data)
-            if !gone.isEmpty { changeTaps { Taps.gone($0, gone) } }
+            if !gone.isEmpty { changeTaps { Taps.gone($0, gone) }; leftDue = true }
         }
+        // A tap of his just reached the Hub, or left it: his count of taps not finished is asked for now.
+        if leftDue { await askLeft() }
+    }
+
+    // MARK: - Finish my taps (Field/Finish.swift)
+
+    /// Ask the Hub which of his taps nothing has answered. False: no answer came (the list is as it was).
+    @discardableResult
+    func askLeft() async -> Bool {
+        guard stage == .map, !who.isEmpty else { return false }
+        // He has not said who he is yet: there are no taps of his to list.
+        guard let mine = myUnits, !myName.isEmpty else { setLeft([]); leftDue = false; return true }
+        let asker = who
+        guard case .ok(let data) = await door.ask("field_taps_left", with: ["p_units": mine, "p_by": myName]),
+              who == asker, stage == .map, let list = Finish.list(data) else { return false }
+        setLeft(list)
+        leftDue = false
+        return true
+    }
+
+    private func setLeft(_ list: [LeftTap]) {
+        if list != left { left = list }
+        let found = (try? book?.names(list.map { (kind: $0.kind, id: $0.source) })) ?? []
+        var names: [String: (name: String, one: String)] = [:]
+        for (i, t) in list.enumerated() where i < found.count { names[t.id] = found[i] }
+        leftNames = names
+    }
+
+    /// He opened the list: what is waiting on this iPad goes first, then the Hub is asked. False: no answer came.
+    func openFinish() async -> Bool {
+        await sendTaps()
+        return await askLeft()
+    }
+
+    /// The district's products, for the storm drain tool. False: no answer came.
+    func askProducts() async -> Bool {
+        guard case .ok(let data) = await door.ask("field_products"), let list = Finish.products(data) else { return false }
+        products = list
+        return true
+    }
+
+    /// Send ids to one of the doors that answer with the ids they dealt with, in bunches the Hub takes.
+    /// Stops at the first bunch that gets no answer.
+    private func sendIds(_ doorName: String, _ ids: [String]) async -> [String] {
+        var done: [String] = []
+        for some in Finish.bunches(ids) {
+            guard case .ok(let data) = await door.ask(doorName, with: ["p_ids": some]) else { break }
+            done.append(contentsOf: Taps.ids(data))
+        }
+        return done
+    }
+
+    /// He saved plain rows: `yes` are finished ("I treated it"), `no` are taken back ("Mistake").
+    func finish(yes: [String], no: [String]) async -> FinishOutcome {
+        let did = await sendIds("field_tap_done", yes)
+        let undid = await sendIds("field_tap_back", no)
+        return await finished(FinishOutcome(gone: did + undid, did: did.count))
+    }
+
+    /// He saved a day's storm drains: `keep` carry what went in each, `out` are taken back.
+    /// `progress`: told how many are saved so far, bunch by bunch.
+    func finishDrains(keep: [String], out: [String], doses: [DrainDose], progress: (Int) -> Void) async -> FinishOutcome {
+        var result = FinishOutcome()
+        var did: [String] = []
+        // In bunches the Hub takes. A bunch that reached the Hub is done for good: sending it again changes nothing.
+        saving: for some in Finish.bunches(keep) {
+            switch await door.ask("field_drains_done", with: ["p_ids": some, "p_what": doses.map { $0.wire }]) {
+            case .ok(let data):
+                did.append(contentsOf: Taps.ids(data))
+                progress(did.count)
+            case .hubSaidNo(let words):
+                result.refused = words
+                break saving
+            default:
+                break saving
+            }
+        }
+        // (A mistake is a mistake whatever the Hub said of the rest.)
+        let undid = await sendIds("field_tap_back", out)
+        result.gone = did + undid
+        result.did = did.count
+        return await finished(result)
+    }
+
+    /// After any Save: what the Hub answered for is off this iPad's own list of taps (its tapped colour goes), the
+    /// Hub is asked for the list again, and if a source was finished the map is asked for again (it changes colour).
+    private func finished(_ result: FinishOutcome) async -> FinishOutcome {
+        if !result.gone.isEmpty { changeTaps { Taps.gone($0, result.gone) } }
+        let answered = await askLeft()
+        if !answered, let list = left { setLeft(list.filter { !result.gone.contains($0.id) }) }
+        showTaps()
+        if result.did > 0 { await refresh() }
+        return result
     }
 
     /// Change the kept list in one go (read, change, write), so a send that comes back late cannot undo a new mark.

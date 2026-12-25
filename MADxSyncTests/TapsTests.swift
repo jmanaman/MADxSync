@@ -177,18 +177,18 @@ final class TapsTests: XCTestCase {
         XCTAssertEqual(left.waiting, 2, "one never sent, and one taken back that the Hub still holds")
         XCTAssertEqual(left.refused, 0)
         XCTAssertFalse(left.late)
-        XCTAssertEqual(Taps.leftWords(left), "2 marks waiting to send.")
-        XCTAssertEqual(Taps.leftWords(Taps.left([tap(1, source: "F-11")], now: noon)), "1 mark waiting to send.")
+        XCTAssertEqual(Taps.leftWords(left), "2 taps waiting to send.")
+        XCTAssertEqual(Taps.leftWords(Taps.left([tap(1, source: "F-11")], now: noon)), "1 tap waiting to send.")
         XCTAssertEqual(Taps.leftWords(Taps.left([tap(2, source: "F-12", sent: true)], now: noon)), "", "nothing waiting: nothing is said")
         // After a day it is said louder.
         let late = Taps.left([tap(1, source: "F-11", at: "2026-12-23T11:00:00.000Z")], now: noon)
         XCTAssertTrue(late.late)
-        XCTAssertEqual(Taps.leftWords(late), "1 mark waiting to send, for more than a day. Get signal.")
+        XCTAssertEqual(Taps.leftWords(late), "1 tap waiting to send, for more than a day. Get signal.")
         // One the Hub would not take is not counted as waiting. It is said apart.
         let refused = Taps.left([tap(1, source: "F-11", refused: true), tap(2, source: "F-12")], now: noon)
         XCTAssertEqual(refused.waiting, 1)
         XCTAssertEqual(refused.refused, 1)
-        XCTAssertEqual(Taps.leftWords(refused), "1 mark waiting to send. The Hub would not take 1 mark. Tell the office.")
+        XCTAssertEqual(Taps.leftWords(refused), "1 tap waiting to send. The Hub would not take 1 tap. Tell the office.")
     }
 
     func testTheCardsLineForAMarkedSource() {

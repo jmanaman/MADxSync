@@ -21,8 +21,8 @@
 //    * The iPad shows only its own marks, by the login that made them.
 //    * A mark alone never turns a source green.
 //
-//  NOT here yet (the next build): "Finish my taps", where a mark that no unit's
-//  work answered is finished with one press.
+//  A mark that no unit's work answered is finished in "Finish my taps"
+//  (Finish.swift, App 13). On his screen a mark is called a tap, as on the field page.
 //
 //  IN THE APP, A SPRAY IS STILL ANSWERED FROM THE COUNT. On the Hub's own review a
 //  mark answers a spray that touched the marked source, with no question. The app
@@ -82,7 +82,7 @@ enum Taps {
     static let markWords = "Mark it"
     static let backWords = "Take back"
     static let noteWords = "Marks the source only: no product, no amount. Sprays your unit recorded are still answered from the count below."
-    static let notKeptWords = "This iPad would not keep the mark. Free some space and try again."
+    static let notKeptWords = "This iPad would not keep the tap. Free some space and try again."
 
     static let sendMost = 200                            // marks in one send (the Hub takes no more at a time)
     static let lateAfter: TimeInterval = 24 * 3600       // still on the iPad after this long: said in red
@@ -184,9 +184,9 @@ enum Taps {
         return (going.count, mine.filter { $0.refused }.count, late)
     }
 
-    /// "2 marks waiting to send." Empty when there is nothing to say. (The field page's line, with "mark" for "tap".)
+    /// "2 taps waiting to send." Empty when there is nothing to say. (The field page's line, word for word.)
     static func leftWords(_ left: (waiting: Int, refused: Int, late: Bool)) -> String {
-        func n(_ count: Int) -> String { count == 1 ? "1 mark" : "\(count) marks" }
+        func n(_ count: Int) -> String { count == 1 ? "1 tap" : "\(count) taps" }
         var parts: [String] = []
         if left.waiting > 0 { parts.append(n(left.waiting) + " waiting to send" + (left.late ? ", for more than a day. Get signal." : ".")) }
         if left.refused > 0 { parts.append("The Hub would not take " + n(left.refused) + ". Tell the office.") }

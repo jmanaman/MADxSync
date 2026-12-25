@@ -21,6 +21,7 @@
 // It keeps to plain old JavaScript on purpose (no "?." and no "??").
 var MADxField = (function () {
     var items = [];      // every source that can be drawn: { kind, source, key, last, color }
+    var where = {};      // 'kind/key' -> its number in items (for names: "Finish my taps")
     var last = {};       // key -> { id, at, how, observed }
 
     function readLast(list) {
@@ -94,6 +95,7 @@ var MADxField = (function () {
             FieldMap.setCycles(status.cycles);
             readLast(status.last);
             items = [];
+            where = {};
             var out = [];
             FieldMap.KINDS.forEach(function (kind) {
                 (Array.isArray(kinds[kind]) ? kinds[kind] : []).forEach(function (source) {
@@ -102,6 +104,7 @@ var MADxField = (function () {
                     var key = FieldMap.key(source.id), was = last[key] || null;
                     var item = { kind: kind, source: source, key: key, last: was, color: FieldMap.colorFor(kind, source.id, was && was.at) };
                     out.push({ n: items.length, kind: kind, id: String(source.id), color: item.color, shape: shape });
+                    where[kind + '/' + key] = items.length;
                     items.push(item);
                 });
             });
@@ -133,6 +136,16 @@ var MADxField = (function () {
             readLast(JSON.parse(lastText));
             items.forEach(function (item) { item.last = last[item.key] || null; });
             return this.colors();
+        },
+        // "Finish my taps" (App 13): the name of each of these sources as the field page says it (FieldPage.sourceName),
+        // and the district's word for one of its kind. A source that is not on this map any more is named by its
+        // kind and the end of its id, as on the page. listText: [{ kind, id }]. Gives [{ name, one }], in that order.
+        names: function (listText) {
+            var list = JSON.parse(listText) || [];
+            return JSON.stringify(list.map(function (x) {
+                var n = where[x.kind + '/' + FieldMap.key(x.id)], found = n == null ? null : items[n];
+                return { name: SourceWords.nameOf(x.kind, found ? found.source.name : '', x.id), one: SourceWords.one(x.kind) };
+            }));
         },
         // The district's own numbers again (field_status().district), as text: asked when only the times changed, so
         // that a "close by" distance the office has just changed is used at once. Gives back '1' if that distance is

@@ -159,6 +159,7 @@ struct FieldMapScreen: View {
     @State private var sheet: AnswerSheet?
     @State private var atPut: Set<String> = []       // "What was it at?": the sources he has ticked, in the list or on the map
     @State private var atFor = ""                    // ... and the spray they are ticked for
+    @State private var finishing = false             // "Finish my taps" is open (Field/FinishScreens.swift)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -172,6 +173,11 @@ struct FieldMapScreen: View {
                     if !store.trouble.isEmpty {
                         Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                             .padding(10).background(FieldLook.practice).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    if let left = store.left, !left.isEmpty, !store.showUnits {
+                        // His taps nothing has answered: one button, to the list where each is finished with one press.
+                        FinishButton(count: left.count, late: left.contains { Finish.isLate($0, now: Date()) },
+                                     open: { store.picked = nil; sheet = nil; finishing = true })
                     }
                     if !store.tapsWords.isEmpty {
                         // Marks still on this iPad (Field/Taps.swift). In red after a day, or if the Hub would not take one.
@@ -225,6 +231,9 @@ struct FieldMapScreen: View {
         // The unit's own page, over everything, until he goes back to the map.
         .fullScreenCover(isPresented: $units.pageOpen) {
             UnitPage(name: units.unit?.name ?? "", close: { units.pageOpen = false })
+        }
+        .sheet(isPresented: $finishing) {
+            FinishSheet(store: store, close: { finishing = false })
         }
         .onChange(of: units.watchedRows) { _, _ in count() }
         // The Hub took a log: ask it at once what it makes of his answers (Field/HubReview.swift).

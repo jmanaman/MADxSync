@@ -262,6 +262,16 @@ final class FieldBook {
         try colorList(call("setLast", [lastText], doing: "reading the new last-treated times"))
     }
 
+    /// The name of each of these sources, and the district's word for one of its kind, as the field page says them
+    /// ("Finish my taps"). In the order asked.
+    func names(_ sources: [(kind: String, id: String)]) throws -> [(name: String, one: String)] {
+        let asking = sources.map { ["kind": $0.kind, "id": $0.id] }
+        guard let data = try? JSONSerialization.data(withJSONObject: asking), let listText = String(data: data, encoding: .utf8) else { return [] }
+        let text = try call("names", [listText], doing: "naming the sources")
+        let list = (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [[String: Any]] ?? []
+        return list.map { (($0["name"] as? String) ?? "", ($0["one"] as? String) ?? "") }
+    }
+
     /// The district's own numbers again (field_status().district, as the Hub sent it): asked when only the times
     /// changed. True if its "close by" distance is not what it was: the sprays are then to be counted again.
     func setClose(districtText: String) throws -> Bool {
