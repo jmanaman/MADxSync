@@ -6,7 +6,8 @@
 //
 //  Two short steps, as on the field page (the Hub's js/fieldPage.js, showFlag):
 //  WHERE (a low strip; the pin stands still and he moves the map), then a few WORDS.
-//  Every word and rule is in Flags.swift. A flag needs signal: nothing is kept here.
+//  Every word and rule is in Flags.swift. With no signal the flag is kept on this iPad
+//  and sent by itself: he is never told to tap again.
 //
 //  Added Dec 24 2026 with App 17.
 //
@@ -29,12 +30,12 @@ struct FlagFlow: View {
     @State private var note = ""
     @State private var said = ""
     @State private var sending = false
-    @State private var sent = false
+    @State private var sent = ""                  // what he is told once it is dropped or kept
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if sent {
-                Text(Flags.sentWords).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.on)
+            if !sent.isEmpty {
+                Text(sent).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.on)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("flag-sent")
                 big("Done", id: "flag-done") { close() }
             } else if step == .place {
@@ -88,10 +89,13 @@ struct FlagFlow: View {
             sending = false
             switch came {
             case .dropped:
-                at = nil          // the Hub's own flag is on the map now: the one being placed comes off
-                sent = true
+                at = nil          // the flag itself is on the map now: the one being placed comes off
+                sent = Flags.sentWords
+            case .kept:
+                at = nil
+                sent = Flags.keptWords
             case .refused: said = Flags.refusedWords
-            case .noSignal: said = Flags.notSentWords
+            case .notKept: said = Flags.notKeptWords
             }
         }
     }
@@ -115,11 +119,10 @@ struct FlagFlow: View {
 /// A flag he tapped: what it says, who dropped it and when, and the one thing anyone can do with it.
 struct FlagCard: View {
     let flag: HubFlag
-    let remove: () async -> Bool
+    let waiting: Bool             // one of his own, still on this iPad
+    let refused: Bool             // ... that the Hub will not take
+    let remove: () -> Void
     let close: () -> Void
-
-    @State private var removing = false
-    @State private var failed = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -131,18 +134,15 @@ struct FlagCard: View {
                 }
                 Text(Flags.whoWords(flag, now: Date())).font(.system(size: 15)).foregroundColor(FieldLook.text)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("flag-who")
+                if waiting {
+                    Text(refused ? Flags.refusedWords : Flags.waitingWords).font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(refused ? FieldLook.bad : FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("flag-state")
+                }
                 Text(Flags.cardNote).font(.system(size: 13)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
-                Button(action: {
-                    guard !removing else { return }
-                    removing = true
-                    Task {
-                        let gone = await remove()
-                        removing = false
-                        if gone { close() } else { failed = true }
-                    }
-                }) {
-                    Text(removing ? Flags.removingWords : failed ? Flags.notRemovedWords : Flags.removeWords)
-                        .font(.system(size: 16, weight: .semibold)).foregroundColor(failed && !removing ? FieldLook.bad : FieldLook.text)
+                Button(action: remove) {
+                    Text(Flags.removeWords)
+                        .font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
                         .padding(.horizontal, 18).frame(minHeight: 44)
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
                 }

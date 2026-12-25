@@ -48,13 +48,13 @@ enum Flags {
     static let sendingWords = "Sending..."
     static let backWords = "Back: move it"
     static let refusedWords = "The Hub would not take it. Tell the office."
-    static let notSentWords = "No signal. Not sent. Tap again."
+    static let keptWords = "No signal. The flag is kept on this iPad. It drops by itself when signal returns."
+    static let notKeptWords = "This iPad would not keep it. Not dropped."
+    static let waitingWords = "Waiting for signal. Nobody else sees it yet."
     static let sentWords = "Flag dropped. Everyone in the district sees it on their map."
     static let cardName = "Flag"
     static let cardNote = "A marker for the techs. Not a source, not a treatment."
     static let removeWords = "Remove this flag"
-    static let removingWords = "Removing..."
-    static let notRemovedWords = "No signal. Not removed. Tap again."
 
     static let noteMost = 140                            // letters in a flag's words (the Hub keeps no more)
     static let defaultDays = 7.0
@@ -116,9 +116,111 @@ enum Flags {
     }
 }
 
+// MARK: - Kept on this iPad until there is signal
+//
+//  THE APP NEVER SAYS "TAP AGAIN" (his words, Dec 24 2026: "a dog chasing its tail").
+//  A flag dropped with no signal is KEPT here, drawn dashed, and sent by itself when
+//  signal returns. Removing one with no signal is kept the same way: it comes off this
+//  map at once and the Hub is told later. One id for one flag: sent twice is one flag.
+//  (The field page needs signal for both. The app does not.)
+
+/// One thing about a flag still to tell the Hub: a flag to drop, or (`remove`) a flag to remove.
+struct KeptFlag: Codable, Equatable, Identifiable {
+    let id: String
+    let who: String           // the login that did it
+    let by: String            // his name
+    var lat = 0.0
+    var lon = 0.0
+    var note = ""
+    let at: String
+    var remove = false        // not a flag to drop: a flag of the Hub's to remove
+    var refused = false       // the Hub will not take it
+}
+
+extension Flags {
+
+    static func mine(_ all: [KeptFlag], who: String) -> [KeptFlag] { who.isEmpty ? [] : all.filter { $0.who == who } }
+
+    /// He dropped a flag. Nothing comes back if it cannot be one: nobody signed in, no name, or a place not on the earth.
+    static func make(id: String, who: String, name: String, lat: Double, lon: Double, note: String, now: Date) -> KeptFlag? {
+        guard !who.isEmpty, !name.isEmpty, lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 else { return nil }
+        let words = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(noteMost))
+        return KeptFlag(id: id.lowercased(), who: who, by: name, lat: lat, lon: lon, note: words, at: Taps.stamp(now))
+    }
+
+    /// The book with this flag in it, once (dropped again after the Hub refused it: the new one stands).
+    static func keep(_ all: [KeptFlag], _ made: KeptFlag) -> [KeptFlag] { all.filter { $0.id != made.id } + [made] }
+
+    /// He removed a flag. One still waiting here was never at the Hub: it is forgotten. One of the Hub's: kept, to tell the Hub.
+    static func removed(_ all: [KeptFlag], id: String, who: String, name: String, now: Date) -> [KeptFlag] {
+        let key = id.lowercased()
+        if all.contains(where: { $0.id == key && !$0.remove }) { return all.filter { $0.id != key } }
+        if all.contains(where: { $0.id == key }) || who.isEmpty { return all }
+        return all + [KeptFlag(id: key, who: who, by: name, at: Taps.stamp(now), remove: true)]
+    }
+
+    static func gone(_ all: [KeptFlag], _ id: String) -> [KeptFlag] { all.filter { $0.id != id } }
+    static func refused(_ all: [KeptFlag], _ id: String) -> [KeptFlag] {
+        all.map { one in
+            var changed = one
+            if one.id == id { changed.refused = true }
+            return changed
+        }
+    }
+
+    static func toDrop(_ mine: [KeptFlag]) -> [KeptFlag] { mine.filter { !$0.remove && !$0.refused } }
+    static func toRemove(_ mine: [KeptFlag]) -> [KeptFlag] { mine.filter { $0.remove } }
+    /// His flags still on this iPad, as the map and the card take them.
+    static func waiting(_ mine: [KeptFlag]) -> [KeptFlag] { mine.filter { !$0.remove } }
+    static func asHub(_ k: KeptFlag) -> HubFlag { HubFlag(id: k.id, lat: k.lat, lon: k.lon, note: k.note, by: k.by, at: k.at) }
+
+    /// The Hub's flags as he sees them: one he removed is off this map at once, and one of his own still listed
+    /// as waiting is drawn once (as waiting), not twice.
+    static func shown(_ hub: [HubFlag], _ mine: [KeptFlag]) -> [HubFlag] {
+        let hidden = Set(mine.map { $0.id })
+        return hub.filter { !hidden.contains($0.id) }
+    }
+
+    /// "1 flag waiting to send." Empty when there is nothing to say.
+    static func leftWords(_ mine: [KeptFlag]) -> String {
+        let drops = toDrop(mine).count, removes = toRemove(mine).count, no = mine.filter { !$0.remove && $0.refused }.count
+        var parts: [String] = []
+        if drops > 0 { parts.append((drops == 1 ? "1 flag" : "\(drops) flags") + " waiting to send.") }
+        if removes > 0 { parts.append((removes == 1 ? "1 removed flag" : "\(removes) removed flags") + " waiting to send.") }
+        if no > 0 { parts.append("The Hub would not take " + (no == 1 ? "1 flag" : "\(no) flags") + ". Tell the office.") }
+        return parts.joined(separator: " ")
+    }
+}
+
+/// The flags still to tell the Hub about, kept on this iPad (one file for each Hub).
+struct FlagBook {
+    let shelf: String
+
+    private func dir() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Flags-" + shelf, isDirectory: true)
+    }
+
+    func load() -> [KeptFlag] {
+        guard let at = dir()?.appendingPathComponent("flags.json"), let data = try? Data(contentsOf: at) else { return [] }
+        return (try? JSONDecoder().decode([KeptFlag].self, from: data)) ?? []
+    }
+
+    func save(_ flags: [KeptFlag]) -> Bool {
+        guard let dir = dir(), let data = try? JSONEncoder().encode(flags) else { return false }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return (try? data.write(to: dir.appendingPathComponent("flags.json"), options: .atomic)) != nil
+    }
+
+    /// Remove everything (for tests).
+    func empty() {
+        if let dir = dir() { try? FileManager.default.removeItem(at: dir) }
+    }
+}
+
 /// What dropping a flag came to.
 enum FlagDrop: Equatable {
-    case dropped
+    case dropped          // the Hub has it
+    case kept             // no signal: kept on this iPad, and sent by itself
     case refused          // the Hub answered and would not take it
-    case noSignal
+    case notKept          // this iPad could not keep it
 }

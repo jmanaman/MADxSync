@@ -760,8 +760,11 @@ struct SourceMap: UIViewRepresentable {
             guard let here = map.userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(here) else { return }
             // As close as the Hub's map goes for "back to me".
             let scale = pow(2.0, (picture?.meZoom ?? 16) - 20)
-            let width = Double(max(map.bounds.width, 1)) / scale
-            let height = Double(max(map.bounds.height, 1)) / scale
+            var width = Double(max(map.bounds.width, 1)) / scale
+            var height = Double(max(map.bounds.height, 1)) / scale
+            // NEVER FURTHER OUT than he already is: closer in than that, the map only slides to him.
+            let now = map.visibleMapRect
+            if now.size.width > 0, now.size.width < width { width = now.size.width; height = now.size.height }
             let centre = MKMapPoint(here)
             map.setVisibleMapRect(MKMapRect(x: centre.x - width / 2, y: centre.y - height / 2, width: width, height: height), animated: true)
         }

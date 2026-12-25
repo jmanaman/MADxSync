@@ -218,9 +218,9 @@ struct FieldMapScreen: View {
                         }
                         Spacer()
                         if overTaps == nil && !placing && flagStep == nil && !store.showUnits {
-                            toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; flagAt = nil; flagStep = .place; toMe += 1 }
+                            toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; flagAt = nil; flagStep = .place }
                             // He found larvae or pupae and has no DOT in his hand: a mark, anywhere on the map.
-                            Button(action: { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; placeSaid = ""; placing = true; toMe += 1 }) {
+                            Button(action: { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; placeSaid = ""; placing = true }) {
                                 Text(Spots.buttonWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
                                     .padding(.horizontal, 16).frame(height: 54)
                                     .background(FieldLook.back.opacity(0.95)).clipShape(Capsule())
@@ -241,9 +241,9 @@ struct FieldMapScreen: View {
                         placeStrip
                     } else if flagStep != nil {
                         FlagFlow(store: store, step: $flagStep, at: $flagAt)
-                    } else if let flag = store.flags?.first(where: { $0.id == flagOpen }) {
-                        FlagCard(flag: flag, remove: { await store.removeFlag(flag.id) }, close: { flagOpen = nil })
-                            .id(flag.id)
+                    } else if let open = store.flag(flagOpen) {
+                        FlagCard(flag: open.flag, waiting: open.waiting, refused: open.refused,
+                                 remove: { store.removeFlag(open.flag.id); flagOpen = nil }, close: { flagOpen = nil })
                     } else if let spot = store.spots.first(where: { $0.id == spotOpen }) {
                         spotCard(spot)
                     } else if store.showUnits {
@@ -329,7 +329,11 @@ struct FieldMapScreen: View {
         for flag in store.flags ?? [] {
             all.append(MapSpot(id: Flags.mapPrefix + flag.id, lat: flag.lat, lon: flag.lon, letter: Flags.letter, color: Flags.color, sent: true))
         }
-        // (The place is fixed and the words are being typed: it is drawn where it will be, dashed until the Hub has it.)
+        // (His own, still on this iPad: dashed until the Hub has it.)
+        for flag in store.flagsWaiting {
+            all.append(MapSpot(id: Flags.mapPrefix + flag.id, lat: flag.lat, lon: flag.lon, letter: Flags.letter, color: Flags.color, sent: false))
+        }
+        // (The place is fixed and the words are being typed: it is drawn where it will be.)
         if flagStep == .words, let at = flagAt, at.count == 2 {
             all.append(MapSpot(id: Flags.mapPrefix + "new", lat: at[0], lon: at[1], letter: Flags.letter, color: Flags.color, sent: false))
         }
