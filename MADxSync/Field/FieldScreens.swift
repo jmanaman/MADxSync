@@ -168,6 +168,9 @@ struct FieldMapScreen: View {
     @State private var placing = false               // he is putting a larvae or pupae mark: the pin is on the map (Field/Spots.swift)
     @State private var placeSaid = ""                // ... what went wrong, if it was not kept
     @State private var spotOpen: String?             // the larvae or pupae mark whose card is open
+    @State private var flagStep: FlagStep?           // he is dropping a flag (Field/FlagScreens.swift)
+    @State private var flagAt: [Double]?             // ... where, once he has fixed the place: lat, lon
+    @State private var flagOpen: String?             // the flag whose card is open
 
     var body: some View {
         VStack(spacing: 0) {
@@ -180,10 +183,15 @@ struct FieldMapScreen: View {
                    spots: mapSpots, bubbles: store.bubbles,
                    onSpot: { id in
                        // One of his larvae or pupae marks: its card, with the one thing he can do with it.
-                       if overTaps == nil && !placing { store.picked = nil; sheet = nil; spotOpen = id }
+                       guard overTaps == nil, !placing, flagStep == nil else { return }
+                       store.picked = nil
+                       sheet = nil
+                       // (A flag is drawn as a letter on a stem too; the map says which it is by the front of its id.)
+                       if id.hasPrefix(Flags.mapPrefix) { spotOpen = nil; flagOpen = String(id.dropFirst(Flags.mapPrefix.count)) }
+                       else { flagOpen = nil; spotOpen = id }
                    },
                    onMiddle: { at in store.middle = at })
-                .overlay { if placing { placePin } }
+                .overlay { if placing || flagStep == .place { placePin } }
                 VStack(spacing: 8) {
                     if !store.trouble.isEmpty {
                         Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -209,9 +217,10 @@ struct FieldMapScreen: View {
                                 .accessibilityIdentifier("hint")
                         }
                         Spacer()
-                        if overTaps == nil && !placing && !store.showUnits {
+                        if overTaps == nil && !placing && flagStep == nil && !store.showUnits {
+                            toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; flagAt = nil; flagStep = .place; toMe += 1 }
                             // He found larvae or pupae and has no DOT in his hand: a mark, anywhere on the map.
-                            Button(action: { store.picked = nil; sheet = nil; spotOpen = nil; placeSaid = ""; placing = true; toMe += 1 }) {
+                            Button(action: { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; placeSaid = ""; placing = true; toMe += 1 }) {
                                 Text(Spots.buttonWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
                                     .padding(.horizontal, 16).frame(height: 54)
                                     .background(FieldLook.back.opacity(0.95)).clipShape(Capsule())
@@ -230,6 +239,11 @@ struct FieldMapScreen: View {
                         overStrip(drains)
                     } else if placing {
                         placeStrip
+                    } else if flagStep != nil {
+                        FlagFlow(store: store, step: $flagStep, at: $flagAt)
+                    } else if let flag = store.flags?.first(where: { $0.id == flagOpen }) {
+                        FlagCard(flag: flag, remove: { await store.removeFlag(flag.id) }, close: { flagOpen = nil })
+                            .id(flag.id)
                     } else if let spot = store.spots.first(where: { $0.id == spotOpen }) {
                         spotCard(spot)
                     } else if store.showUnits {
@@ -284,8 +298,9 @@ struct FieldMapScreen: View {
         .onChange(of: store.picked) { _, n in
             guard let n = n else { return }
             // Putting a larvae or pupae mark: a tap on the map opens nothing. Otherwise a source was tapped: a mark's card closes.
-            if placing { store.picked = nil; return }
+            if placing || flagStep != nil { store.picked = nil; return }
             spotOpen = nil
+            flagOpen = nil
             guard let drains = overTaps else { return }
             if let tapped = store.source(n) {
                 finishSaid = Finish.flip(finishSaid, drains, kind: tapped.kind, source: tapped.id)
@@ -308,8 +323,27 @@ struct FieldMapScreen: View {
 
     // MARK: - Larvae and pupae marks, and a day's drains on the map (kept out of `body`, which is long enough)
 
+    /// The letters on stems: his larvae and pupae marks, the district's flags, and the flag he is putting down.
     private var mapSpots: [MapSpot] {
-        store.spots.map { MapSpot(id: $0.id, lat: $0.lat, lon: $0.lon, letter: Spots.letters[$0.kind] ?? "", color: Spots.colors[$0.kind] ?? "", sent: $0.sent) }
+        var all = store.spots.map { MapSpot(id: $0.id, lat: $0.lat, lon: $0.lon, letter: Spots.letters[$0.kind] ?? "", color: Spots.colors[$0.kind] ?? "", sent: $0.sent) }
+        for flag in store.flags ?? [] {
+            all.append(MapSpot(id: Flags.mapPrefix + flag.id, lat: flag.lat, lon: flag.lon, letter: Flags.letter, color: Flags.color, sent: true))
+        }
+        // (The place is fixed and the words are being typed: it is drawn where it will be, dashed until the Hub has it.)
+        if flagStep == .words, let at = flagAt, at.count == 2 {
+            all.append(MapSpot(id: Flags.mapPrefix + "new", lat: at[0], lon: at[1], letter: Flags.letter, color: Flags.color, sent: false))
+        }
+        return all
+    }
+
+    private func toolButton(_ words: String, id: String, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            Text(words).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+                .padding(.horizontal, 16).frame(height: 54)
+                .background(FieldLook.back.opacity(0.95)).clipShape(Capsule())
+                .overlay(Capsule().stroke(FieldLook.line, lineWidth: 1))
+        }
+        .accessibilityIdentifier(id)
     }
 
     /// Putting a larvae or pupae mark: the pin stands still in the middle and he moves the map under it.

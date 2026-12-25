@@ -127,6 +127,8 @@ final class FieldStore: ObservableObject {
     @Published private(set) var tapsLate = false
     /// Where the iPad is, as the map last knew it. A mark carries it.
     var here: TapPlace?
+    /// The flags standing in the district (Field/Flags.swift). nil: not told yet.
+    @Published private(set) var flags: [HubFlag]?
     /// Chat on a source (Field/Chat.swift). How many lines the Hub holds on each source. nil: not told yet.
     @Published private(set) var chatCounts: [ChatCount]?
     /// His own lines still on this iPad.
@@ -171,6 +173,9 @@ final class FieldStore: ObservableObject {
     private let tapBook = TapBook(shelf: HubChoice.shelf)
     private var plain: MapPicture?               // the picture in the Hub's own colours: his marks are painted over it
     private var sendingTaps = false
+    private var flagsDue = true                  // ask for the whole list of flags at the next look
+    private var flagsStamp: String?
+    private var flagDays = Flags.defaultDays
     private let chatBook = ChatBook(shelf: HubChoice.shelf)
     private var sendingChat = false
     private var chatDue = true                   // ask for every count at the next look (not only "anything since?")
@@ -207,7 +212,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsDue = true; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -280,12 +285,14 @@ final class FieldStore: ObservableObject {
         guard stage == .map else { return }
         newDay()
         leftDue = true            // he came back to the app: his taps not finished are asked for again (never on the clock)
+        flagsDue = true           // ... and the whole list of flags
         if let last = tried, Date().timeIntervalSince(last) < FieldStore.againAfter {
             // Too soon to ask for the map again. A mark still on this iPad is tried all the same (and only then).
             if !Taps.toSend(taps).isEmpty || !Taps.toTakeBack(taps).isEmpty { await sendTaps() }
             await sendSpots()
             await sendChat()
             if leftDue { await askLeft() }
+            await askFlags()
             return
         }
         await refresh()
@@ -336,6 +343,8 @@ final class FieldStore: ObservableObject {
         await sendChat()
         // By the clock: "anything said or cleared in the district's chat since?" (Nothing comes back when there was not.)
         await askChat()
+        // And: "any flag dropped or removed since?"
+        await askFlags()
         if leftDue { await askLeft() }
     }
 
@@ -730,6 +739,64 @@ final class FieldStore: ObservableObject {
         }
         // A tap of his just reached the Hub, or left it: his count of taps not finished is asked for now.
         if leftDue { await askLeft() }
+    }
+
+    // MARK: - Flags (Field/Flags.swift)
+
+    /// Ask the Hub for the flags. The first time, on coming back, and after he drops or removes one: the whole list.
+    /// By the clock only "any dropped or removed since?", and nothing comes back when there was none. False: no answer.
+    @discardableResult
+    func askFlags() async -> Bool {
+        guard stage == .map, !who.isEmpty else { return false }
+        let asker = who
+        var since: Any = NSNull()
+        if !flagsDue, let stamp = flagsStamp { since = stamp }
+        guard case .ok(let data) = await door.ask("field_flags_live", with: ["p_since": since]), who == asker,
+              let answer = Flags.answer(data) else { return false }
+        switch answer {
+        case .fresh(let list, let stamp, let days):
+            flagsStamp = stamp.isEmpty ? nil : stamp
+            flagDays = days
+            setFlags(list)
+        case .unchanged:
+            if flags == nil { return false }
+            setFlags(flags ?? [])          // (one that has stood its days comes off, with nothing asked)
+        }
+        flagsDue = false
+        return true
+    }
+
+    private func setFlags(_ list: [HubFlag]) {
+        let standing = Flags.standing(list, days: flagDays, now: Date())
+        if standing != flags { flags = standing }
+    }
+
+    /// He dropped a flag. It needs signal: nothing of a flag is kept on this iPad. `id` is the same if he has to
+    /// send it again, so it is one flag, not two.
+    func dropFlag(id: String, lat: Double, lon: Double, note: String) async -> FlagDrop {
+        guard !myName.isEmpty else { return .refused }
+        switch await door.ask("field_flag_add", with: ["p_flag": Flags.wire(id: id, lat: lat, lon: lon, note: note, by: myName)]) {
+        case .ok:
+            // Drawn at once from what he sent; the Hub's own list follows.
+            setFlags(Flags.dropped(flags ?? [], id: id, lat: lat, lon: lon, note: note, by: myName, now: Date()))
+            flagsDue = true
+            await askFlags()
+            return .dropped
+        case .hubSaidNo:
+            return .refused
+        default:
+            return .noSignal
+        }
+    }
+
+    /// He removed a flag (anyone of the district can). It needs signal. False: not removed.
+    func removeFlag(_ id: String) async -> Bool {
+        guard case .ok = await door.ask("field_flag_remove", with: ["p_id": id, "p_by": myName]) else { return false }
+        // Gone from this map at once (whether he removed it or someone had already); the Hub's own list follows.
+        setFlags((flags ?? []).filter { $0.id != id })
+        flagsDue = true
+        await askFlags()
+        return true
     }
 
     // MARK: - Chat on a source (Field/Chat.swift)
