@@ -279,8 +279,6 @@ final class HubReviewTests: XCTestCase {
         XCTAssertEqual(String(AtAnswerSheet.question.characters), "What was it at? Tap every one it was at.")
         XCTAssertEqual(AtAnswerSheet.leftWords(1), "1 spray to place.")
         XCTAssertEqual(AtAnswerSheet.leftWords(3), "3 sprays to place.")
-        XCTAssertEqual(UnitStrip.atWords(1), "spray to place")
-        XCTAssertEqual(UnitStrip.atWords(3), "sprays to place")
     }
 
     // MARK: - Only where the Hub sees the very same sources

@@ -191,11 +191,11 @@ struct FieldMapScreen: View {
                     if store.showUnits {
                         FieldUnitsSheet(store: store)
                     } else if sheet == .clean && !store.toAnswer.clean.isEmpty {
-                        CleanAnswerSheet(store: store, close: { sheet = nil })
+                        CleanAnswerSheet(store: store, close: { sheet = nil }, done: { sheet = nextQuestion })
                     } else if sheet == .mixed && !store.toAnswer.mixed.isEmpty {
-                        MixedAnswerSheet(store: store, close: { sheet = nil })
+                        MixedAnswerSheet(store: store, close: { sheet = nil }, done: { sheet = nextQuestion })
                     } else if sheet == .at && !store.toAnswer.none.isEmpty {
-                        AtAnswerSheet(store: store, put: $atPut, forSpray: $atFor, close: { sheet = nil })
+                        AtAnswerSheet(store: store, put: $atPut, forSpray: $atFor, close: { sheet = nil }, done: { sheet = nextQuestion })
                     } else if sheet == .answered && !store.answers.isEmpty {
                         AnsweredSheet(store: store, close: { sheet = nil })
                     } else if !store.card.isEmpty {
@@ -205,10 +205,9 @@ struct FieldMapScreen: View {
                 .padding(.bottom, 10)
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
-            // (An answer still waiting on "What was it at?" is in the count, not among the answered.)
-            UnitStrip(units: units, mine: store.myUnits ?? [], tally: store.toAnswer, answered: store.answers.count - store.answersHeld,
-                      needLog: store.answersNeedLog, toGo: store.answers.count - store.answersHeld - store.answersNeedLog, hubSaid: store.hubSaid,
-                      open: { which in store.picked = nil; sheet = (sheet == which ? nil : which) },
+            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts,
+                      answer: { store.picked = nil; sheet = (sheet == nil || sheet == .answered) ? nextQuestion : nil },
+                      change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
                       openPage: { units.pageOpen = true })
         }
         .onAppear { units.start(); count() }
@@ -238,6 +237,43 @@ struct FieldMapScreen: View {
         if sheet == .mixed, let spray = store.toAnswer.mixed.first { return store.look(spray, spray.sources) }
         if sheet == .at, let spray = store.toAnswer.none.first { return store.look(spray, spray.near ?? []) }
         return nil
+    }
+
+    /// The next kind of question that has any, in the order he is led through them: the sprays that touched one
+    /// source each, then each that touched several, then each to place. None: he is done, back to the map.
+    private var nextQuestion: AnswerSheet? {
+        if !store.toAnswer.clean.isEmpty { return .clean }
+        if !store.toAnswer.mixed.isEmpty { return .mixed }
+        if !store.toAnswer.none.isEmpty { return .at }
+        return nil
+    }
+
+    /// Everything the strip is told (Unit/UnitStrip.swift decides what to show from it).
+    private var stripFacts: StripFacts {
+        let open = store.toAnswer
+        // (An answer still waiting on "What was it at?" is among what is to answer, not among the answered.)
+        let answered = store.answers.count - store.answersHeld
+        var facts = StripFacts()
+        facts.toAnswer = open.clean.count + open.mixed.count + open.none.count
+        facts.names = UnitStrip.names(open.cleanNames)
+        facts.answered = answered
+        facts.needLog = store.answersNeedLog
+        facts.toGo = answered - store.answersNeedLog
+        facts.noSource = open.noSource
+        facts.asksNow = open.asks
+        facts.unitName = units.watched?.name ?? units.unit?.name ?? ""
+        facts.inReach = units.unit != nil
+        facts.valveOpen = units.valveOpen
+        facts.taking = units.taking
+        facts.sending = units.sending
+        facts.waitingLogs = units.waiting.count
+        facts.waitingWhy = units.waiting.first(where: { !$0.said.isEmpty })?.said ?? ""
+        facts.hasNew = UnitStrip.hasNew(newestSprayMs: store.tally.swaths.compactMap { Answers.ms($0.start) }.max(), lastTaken: units.lastTaken)
+        facts.anySprays = !store.tally.swaths.isEmpty
+        facts.hubSaid = store.hubSaid
+        facts.trouble = units.said
+        facts.troubleIsBad = units.saidColor == "red"
+        return facts
     }
 
     /// He tapped a letter on the map while "What was it at?" is open: the same as tapping its row.
@@ -437,10 +473,14 @@ struct SourceCard: View {
                 RoundedRectangle(cornerRadius: 2).fill(Color(uiColor: HubColor.ui(line.color))).frame(width: 6, height: 22)
                 Text(line.text).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
             }
+        } else if line.cls == "total" {
+            // The total put on it at its last treatment (the Hub adds it up): the line he came back to read.
+            Text(line.text).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("card-total")
         } else if !line.label.isEmpty {
             Text(SourceCard.labelled(line)).foregroundColor(FieldLook.text)
         } else {
-            Text(line.text).font(.system(size: 15)).foregroundColor(line.cls == "sub" || line.cls == "facts" ? FieldLook.quiet : FieldLook.text)
+            Text(line.text).font(.system(size: 15)).foregroundColor(line.cls == "sub" || line.cls == "facts" || line.cls == "shared" ? FieldLook.quiet : FieldLook.text)
         }
     }
 }

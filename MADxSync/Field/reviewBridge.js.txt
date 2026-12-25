@@ -30,6 +30,12 @@
 // builds it (totals()): Yes for each source he put the spray on; and for a spray that touched nothing
 // where he said "Not at a source", No for every source the HUB'S view shows close by.
 //
+// ASKED BEFORE THE SEND (App 11, Dec 24 2026; Hub 429). The Hub's field_status() now hands over the
+// district's own distance too (SourceWords.pickFeet(); null: a Hub that does not say). With it, tally()
+// below sorts the iPad's own rows as the Hub's review will: a spray that touched nothing with a source
+// close by is in "none", and every spray carries its "near" list, so "What was it at?" is asked while he
+// is still in the field. What he says is kept and only sent where the Hub's own view agrees (hubAnswers).
+//
 // THE LETTERS ON THE MAP (App 8). A list of "A, B, C" means nothing unless each letter can be seen on
 // the ground. marks() gives, for each lettered source the iPad holds, its outline and one place inside
 // it (or on it) nearest the spray, for the letter to stand. It is for the eye only: it decides nothing,
@@ -200,18 +206,26 @@ var MADxReview = (function () {
         // Gives back the sprays sorted the way the Hub's review sorts them, and each spray's swath to draw.
         tally: function (textsText, serial, truck) {
             var rows = readRows(JSON.parse(textsText), String(serial), String(truck));
-            var out = { rows: rows.length, clean: [], mixed: [], noSource: 0, dry: 0, swaths: [] };
+            // asks: the district's "close by" distance is known (0 is known too: this district never asks), so
+            // "What was it at?" can be asked from the iPad's own rows. Not known: it is asked after the send, as before.
+            var feet = SourceWords.pickFeet(), asks = feet != null;
+            var out = { rows: rows.length, clean: [], mixed: [], none: [], asks: asks, noSource: 0, dry: 0, swaths: [] };
             if (rows.length === 0) return JSON.stringify(out);
-            var data = { rows: rows, sources: map, answers: [], taps: [], source_pick_feet: 0,
+            var data = { rows: rows, sources: map, answers: [], taps: [], source_pick_feet: asks ? feet : 0,
                          new_from: rows[0].timestamp_iso, new_to: rows[rows.length - 1].timestamp_iso };
             var plan = SprayReview.plan(data, TruckBand, DotReach);
-            out.clean = plan.clean.map(item);
-            out.mixed = plan.mixed.map(item);
-            out.noSource = plan.none.length + plan.touchedNothing;
+            var withNear = function (i) { var one = item(i); if (asks) one.near = closeBy(i, data); return one; };
+            out.clean = plan.clean.map(withNear);
+            out.mixed = plan.mixed.map(withNear);
+            out.none = asks ? plan.none.map(withNear) : [];
+            // noSource: touched no source and is NOT asked about here. (Distance known: nothing is close by, so the Hub
+            // will not ask either. Not known: the Hub may still ask once it holds the log.)
+            out.noSource = asks ? plan.touchedNothing : plan.none.length + plan.touchedNothing;
             out.dry = plan.nothingCameOut;
             var kind = {};
             plan.clean.forEach(function (i) { kind[i.start] = 'clean'; });
             plan.mixed.forEach(function (i) { kind[i.start] = 'mixed'; });
+            if (asks) plan.none.forEach(function (i) { kind[i.start] = 'at'; });
             // Every real spray's swath, for the map: the ones that touched nothing too.
             TruckBand.buildSprays(rows).forEach(function (spray) {
                 if (TruckBand.isRealSpray && !TruckBand.isRealSpray(spray)) return;

@@ -18,7 +18,7 @@
 //     amber (a new unit, or a file   the Hub SAVED the file and is holding it for
 //       the Hub cannot read yet)     the office. Copy removed.
 //     "not a MADx log" /             the Hub will never take this file. Copy removed;
-//       "not complete"               the tech is told to take the log again.
+//       "not complete"               the tech is told to send again.
 //     anything else, or no answer    kept, and tried again later.
 //
 //  Kept on this iPad, one shelf for each Hub (practice and real never mix): each

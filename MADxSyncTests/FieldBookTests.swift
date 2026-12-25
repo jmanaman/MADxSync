@@ -164,6 +164,57 @@ final class FieldBookTests: XCTestCase {
         XCTAssertEqual(try book.colors(), colors, "asked again with nothing changed, the colours are the same")
     }
 
+    // MARK: - The total put on a source (Hub 429)
+
+    /// The card of Field 12 when the Hub says this about its last treatment.
+    private func totalLines(_ sum: [String: Any]?) throws -> [String] {
+        var line: [String: Any] = ["id": "F-12", "at": iso(Date()), "how": "truck"]
+        if let sum = sum { line["sum"] = sum }
+        let book = try FieldBook()
+        _ = try book.put(statusText: status(last: [line]), kindsText: kinds())
+        return try book.card(1).filter { $0.cls == "total" || $0.cls == "shared" }.map { $0.cls + ": " + $0.text }
+    }
+
+    func testTheCardSaysTheTotalPutOnTheSourceInOneLine() throws {
+        // Ten sprays are one line. The Hub added them up; the app only says it. (The same words as the field page:
+        // the Hub's own files gave these, run outside the app.)
+        XCTAssertEqual(try totalLines(["n": 10, "gal": 4.9, "oz": 12.25, "chem": "BTI"]), ["total: Total (10 sprays): 4.90 gal \u{00B7} BTI 12.25 oz"])
+        XCTAssertEqual(try totalLines(["n": 1, "gal": 1.5, "oz": 2]), ["total: Total (1 spray): 1.50 gal \u{00B7} 2.00 oz"])
+        XCTAssertEqual(try totalLines(["n": 2, "gal": 3, "chem": "BTI"]), ["total: Total (2 sprays): 3.00 gal \u{00B7} BTI"])
+        XCTAssertEqual(try totalLines(["n": 3, "gal": 3.5, "oz": 2, "chem": "BTI", "oil": "Oil"]), ["total: Total (3 sprays): 3.50 gal \u{00B7} BTI 2.00 oz \u{00B7} oil line: Oil"])
+        XCTAssertEqual(try totalLines(["n": 1, "chem": "BTI"]), ["total: Total (1 spray): BTI"])
+    }
+
+    func testASprayAlsoPutOnAnotherSourceIsSaidUnderTheTotal() throws {
+        XCTAssertEqual(try totalLines(["n": 10, "gal": 4.9, "oz": 12.25, "chem": "BTI", "shared": 1]),
+                       ["total: Total (10 sprays): 4.90 gal \u{00B7} BTI 12.25 oz", "shared: 1 of them was also put on another source."])
+        XCTAssertEqual(try totalLines(["n": 4, "gal": 2, "shared": 3]), ["total: Total (4 sprays): 2.00 gal", "shared: 3 of them were also put on another source."])
+        XCTAssertEqual(try totalLines(["n": 1, "gal": 1, "shared": 1]), ["total: Total (1 spray): 1.00 gal", "shared: This spray was also put on another source."])
+    }
+
+    func testWithNothingMeasuredThereIsNoTotalLineAtAll() throws {
+        // Never "0.00 gal": a nought on the card would read as something measured.
+        XCTAssertEqual(try totalLines(nil), [])
+        XCTAssertEqual(try totalLines(["n": 1]), [])
+        XCTAssertEqual(try totalLines(["n": 2, "gal": 0, "oz": 0]), [])
+        XCTAssertEqual(try totalLines(["gal": 5]), [], "a total that does not say how many sprays it is of is not said")
+        XCTAssertEqual(try totalLines(["n": 1, "shared": 1]), [], "and no note stands under a total that is not there")
+    }
+
+    func testTheTotalStandsStraightUnderTheLastLine() throws {
+        var line: [String: Any] = ["id": "F-12", "at": iso(Date()), "how": "truck"]
+        line["sum"] = ["n": 2, "gal": 1.25] as [String: Any]
+        let book = try FieldBook()
+        _ = try book.put(statusText: status(last: [line]), kindsText: kinds())
+        let classes = try book.card(1).map { $0.cls }
+        XCTAssertEqual(Array(classes.prefix(5)), ["name", "sub", "state", "last", "total"])
+        // New times with no total: the line is gone again.
+        let plain: [[String: Any]] = [["id": "F-12", "at": iso(Date()), "how": "truck"]]
+        _ = try book.setLast(lastText: text(plain))
+        let after = try book.card(1).map { $0.cls }
+        XCTAssertFalse(after.contains("total"))
+    }
+
     func testTheSourcesOwnIdIsMatchedInAnyLetterCase() throws {
         // The database hands "last treated" by the source's ID; the Hub matches it whatever case it is written in.
         let book = try FieldBook()

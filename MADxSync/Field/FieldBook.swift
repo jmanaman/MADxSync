@@ -81,8 +81,8 @@ struct TallySpray: Codable, Equatable {
     let end: String
     let gallons: Double
     let sources: [TallySource]
-    /// The sources close by that it did NOT touch, nearest first: for "What was it at?". Only known for a spray
-    /// the Hub holds (the distance that counts as close is the district's own, and the Hub hands it over).
+    /// The sources close by that it did NOT touch, nearest first: for "What was it at?". The distance that counts
+    /// as close is the district's own. nil: that distance is not known on this iPad (a Hub older than 429).
     var near: [TallySource]? = nil
     /// Half way along the truck's path, [lat, lon]: where the map looks when he is asked about it.
     var mid: [Double]? = nil
@@ -98,7 +98,7 @@ struct SwathPiece {
 /// One spray's swath, to draw on the map.
 struct MapSwath: Equatable {
     let start: String
-    let kind: String         // clean (one source), mixed (more than one) or none
+    let kind: String         // clean (one source), mixed (more than one), at ("What was it at?") or none
     let pieces: [SwathPiece]
 
     static func == (a: MapSwath, b: MapSwath) -> Bool {
@@ -132,6 +132,9 @@ struct SprayTally: Equatable {
     var mixed: [TallySpray] = []      // touched more than one source
     var none: [TallySpray] = []       // "What was it at?": touched no source, or he said No to all it touched, with sources close by
     var noSource = 0                  // touched no source, and not asked about (yet)
+    /// The district's "close by" distance is known on this iPad, so "What was it at?" is asked from the iPad's own
+    /// rows, before the log is sent. false: it is only asked once the Hub holds the log (a Hub older than 429).
+    var asks = false
     var dry = 0                       // a click of the switch with nothing coming out: not a spray
     var swaths: [MapSwath] = []
 
@@ -152,7 +155,7 @@ struct SprayTally: Equatable {
 /// One line of the card for a tapped source.
 struct CardLine: Identifiable, Equatable {
     let id: Int
-    let cls: String          // name, sub, state, last, facts or text
+    let cls: String          // name, sub, state, last, total, shared, facts or text
     let label: String        // "Location", or nothing
     let text: String
     let color: String        // the state line carries the source's colour; else nothing
@@ -172,7 +175,7 @@ final class FieldBook {
         "utils.js": "bf25a128d7f95921f5ddb61bf40314965daf0e2cbb3a858020cbdb4ee525b84b",
         "sourceWords.js": "b0311de071d8631bfe1728f6c46b70b6324eefca4afd44809ccf626533dc0618",
         "sourceNotes.js": "975f5821fb901c9b63af2907604240f34baa712e1725f362c6049987c3220c5f",
-        "fieldMap.js": "c8de442c9164193fcf6b13b511cdcd73152e6c17a133fd1d0e7ebcfa4b4b2f82",
+        "fieldMap.js": "c31a35d87eebc1e5e3a0d24230968eab7068533d526b0ea44fd25d5bd56e3dbe",
         "dotReach.js": "03c9711300f4e6cee248754cbc3c2191bf0da7947333f7b06201c2052cb482e5",
         "sprayReview.js": "b70ce4d0092c3e0e9e97c13214e02000dbd1e72c373e86496f450bc4834d4f12"
     ]
@@ -256,6 +259,12 @@ final class FieldBook {
         try colorList(call("setLast", [lastText], doing: "reading the new last-treated times"))
     }
 
+    /// The district's own numbers again (field_status().district, as the Hub sent it): asked when only the times
+    /// changed. True if its "close by" distance is not what it was: the sprays are then to be counted again.
+    func setClose(districtText: String) throws -> Bool {
+        try call("setClose", [districtText], doing: "reading the district's close-by distance") == "1"
+    }
+
     /// Every source's colour as of right now, by its number. (The days keep counting with no signal.)
     func colors() throws -> [String] {
         try colorList(call("colors", [], doing: "working out the colours"))
@@ -292,7 +301,8 @@ final class FieldBook {
             if !pieces.isEmpty { swaths.append(MapSwath(start: (raw["start"] as? String) ?? "", kind: (raw["kind"] as? String) ?? "", pieces: pieces)) }
         }
         return SprayTally(rows: (top["rows"] as? NSNumber)?.intValue ?? 0, clean: FieldBook.sprays(top["clean"]), mixed: FieldBook.sprays(top["mixed"]),
-                          noSource: (top["noSource"] as? NSNumber)?.intValue ?? 0, dry: (top["dry"] as? NSNumber)?.intValue ?? 0, swaths: swaths)
+                          none: FieldBook.sprays(top["none"]), noSource: (top["noSource"] as? NSNumber)?.intValue ?? 0,
+                          asks: (top["asks"] as? Bool) ?? false, dry: (top["dry"] as? NSNumber)?.intValue ?? 0, swaths: swaths)
     }
 
     // MARK: - The Hub's own view (App 7)

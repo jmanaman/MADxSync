@@ -192,6 +192,86 @@ final class AnswersTests: XCTestCase {
 
     // MARK: - Kept on the iPad
 
+    // MARK: - "What was it at?" before the log is sent (App 11, Hub 429)
+
+    func testASprayThatTouchedNothingIsAnsweredOnTheiPadBeforeTheLogIsSent() {
+        let field = source("F11", "Field 11", letter: "A"), line = source("D1", "North ditch", type: "polyline", letter: "B")
+        var lost = spray(20, 0.5, [])
+        lost.near = [field, line]
+        var tally = SprayTally(rows: 10, clean: [], mixed: [], none: [lost], noSource: 1, asks: true, dry: 0, swaths: [swath(lost, "at")])
+        // Not answered yet: it is among what is to answer. The one with nothing close by is only counted.
+        var sorted = Answers.sort(tally, [])
+        XCTAssertEqual(sorted.open.none.map { $0.start }, [lost.start])
+        XCTAssertEqual(sorted.open.noSource, 1)
+        XCTAssertTrue(sorted.open.asks)
+        // He puts it on the field: the answer stands, and the spray has left the count.
+        let put = Answers.said(at: lost, put: ["F11"], now: now)
+        sorted = Answers.sort(tally, [put])
+        XCTAssertTrue(sorted.open.none.isEmpty)
+        XCTAssertEqual(sorted.stand, [put])
+        XCTAssertTrue(sorted.held.isEmpty)
+        XCTAssertTrue(sorted.stale.isEmpty)
+        // "Not at a source" is an answer too.
+        let nowhere = Answers.said(at: lost, put: [], now: now)
+        sorted = Answers.sort(tally, [nowhere])
+        XCTAssertTrue(sorted.open.none.isEmpty)
+        XCTAssertEqual(sorted.stand, [nowhere])
+        // The office moves the field away: what he said was about a different question. It is dropped and asked again.
+        var moved = lost
+        moved.near = [line]
+        tally.none = [moved]
+        sorted = Answers.sort(tally, [put])
+        XCTAssertEqual(sorted.stale, [lost.start])
+        XCTAssertEqual(sorted.open.none, [moved])
+        XCTAssertTrue(sorted.stand.isEmpty)
+    }
+
+    func testANoToEverythingIsFollowedByWhatWasItAtBeforeTheLogIsSent() {
+        var one = spray(1, 1.5, [f11])
+        one.near = [source("D1", "North ditch", type: "polyline", letter: "A")]
+        let tally = SprayTally(rows: 5, clean: [one], mixed: [], noSource: 0, asks: true, dry: 0, swaths: [swath(one, "clean")])
+        let groups = Answers.groups(tally.clean, now: now)
+        let no = Answers.said(groups: groups, no: Set(groups.map { $0.id }), now: now)
+        var sorted = Answers.sort(tally, no)
+        XCTAssertEqual(sorted.held.count, 1, "his No stands, and waits on what it was at")
+        XCTAssertEqual(sorted.open.none.map { $0.start }, [one.start])
+        XCTAssertTrue(sorted.open.clean.isEmpty)
+        // He says the ditch: nothing is left to ask.
+        sorted = Answers.sort(tally, [Answers.said(at: one, put: ["D1"], now: now)])
+        XCTAssertTrue(sorted.held.isEmpty)
+        XCTAssertTrue(sorted.open.none.isEmpty)
+        XCTAssertEqual(sorted.stand.first?.picks?.map { $0.id }, ["D1"])
+        XCTAssertEqual(sorted.stand.first?.said.map { $0.treated }, [false])
+        // With nothing close by, a No is just a No.
+        var alone = one
+        alone.near = []
+        let lone = SprayTally(rows: 5, clean: [alone], mixed: [], noSource: 0, asks: true, dry: 0, swaths: [swath(alone, "clean")])
+        sorted = Answers.sort(lone, no)
+        XCTAssertTrue(sorted.held.isEmpty)
+        XCTAssertTrue(sorted.open.none.isEmpty)
+        XCTAssertEqual(sorted.stand.count, 1)
+    }
+
+    func testOnceTheHubHoldsASprayTheHubsListOfWhatIsCloseByIsTheOneAsked() throws {
+        // Two sprays that touched nothing. The Hub holds the first (its view reaches 18:30) and sees a different
+        // source close by than the iPad did. The second is still the iPad's own.
+        var early = spray(20, 0.5, []), late = spray(50, 0.4, [])
+        early.near = [source("F11", "Field 11", letter: "A")]
+        late.near = [source("F12", "Field 12", letter: "A")]
+        let tally = SprayTally(rows: 10, clean: [], mixed: [], none: [early, late], noSource: 0, asks: true, dry: 0, swaths: [swath(early, "at"), swath(late, "at")])
+        var hubs = early
+        hubs.near = [source("D1", "North ditch", type: "polyline", letter: "A")]
+        let hub = HubView(upload: "u1", toMs: try XCTUnwrap(Answers.ms("2026-12-23T18:30:00Z")), clean: [], mixed: [], none: [hubs], more: false, at: 0)
+        var sorted = Answers.sort(tally, [], hub: hub)
+        XCTAssertEqual(sorted.open.none, [hubs, late], "each spray once: the Hub's view of the one it holds, the iPad's of the other")
+        XCTAssertEqual(sorted.open.noSource, 0, "a spray that is asked about is not also counted as one that is not")
+        // What he picked from the iPad's list is not close by in the Hub's view: dropped, and asked again from the Hub's.
+        sorted = Answers.sort(tally, [Answers.said(at: early, put: ["F11"], now: now), Answers.said(at: late, put: ["F12"], now: now)], hub: hub)
+        XCTAssertEqual(sorted.stale, [early.start])
+        XCTAssertEqual(sorted.open.none, [hubs])
+        XCTAssertEqual(sorted.stand.map { $0.start }, [late.start])
+    }
+
     func testAnswersAreKeptByUnitAndComeBackAsTheyWere() throws {
         let book = AnswerBook(shelf: "test-" + UUID().uuidString)
         defer { book.empty() }

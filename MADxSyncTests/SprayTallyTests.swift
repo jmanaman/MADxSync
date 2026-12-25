@@ -226,27 +226,98 @@ final class SprayTallyTests: XCTestCase {
         XCTAssertEqual(try made.tally(texts: [morning()], serial: "A0B1C2D3E4F5", name: "HEN made up").noSource, 4)
     }
 
+    // MARK: - "What was it at?" asked before the send (App 11, Hub 429)
+
+    /// The same made-up district, with the Hub saying how far "close by" reaches (field_status().district.source_pick_feet).
+    /// nil: a Hub that does not say.
+    private func book(closeBy feet: Any?) throws -> FieldBook {
+        let none: [Any] = []
+        var district: [String: Any] = ["name": "Made-up District"]
+        if let feet = feet { district["source_pick_feet"] = feet }
+        let top: [String: Any] = ["stamp": "s", "district": district, "cycles": none, "last": none]
+        let book = try FieldBook()
+        _ = try book.put(statusText: try text(top), kindsText: sources())
+        return book
+    }
+
+    /// One more spray, later that morning: about 120 ft south of the south field. It touches nothing.
+    private func southOfTheField() -> String {
+        var n = 200
+        func row(_ time: String, _ action: String, _ gallons: String, _ lon: Double) -> String {
+            n += 1
+            return "\(time),7,\(n),\(action),\(gallons),0,60,2.560,001,39.999300,\(String(format: "%.6f", lon))\r\n"
+        }
+        return row("2026-12-23T18:10:00Z", on, "0", -99.9998) + row("2026-12-23T18:10:05Z", "SPRAY5_TICK", "0.2", -99.9996)
+            + row("2026-12-23T18:10:09Z", "SPRAY", "0.5", -99.9995) + row("2026-12-23T18:10:09Z", "SPRAY5_STOP", "0", -99.9995) + row("2026-12-23T18:10:09Z", off(9000), "0", -99.9995)
+    }
+    private func near(_ spray: TallySpray) -> [String]? { spray.near.map { $0.map { "\($0.letter) \($0.id) \($0.type) \(Int(($0.feet ?? -1).rounded()))" } } }
+
+    func testASprayThatTouchedNothingIsAskedAboutBeforeTheSendOnceTheHubSaysHowCloseIsCloseBy() throws {
+        let tally = try book(closeBy: 500).tally(texts: [morning(), southOfTheField()], serial: "A0B1C2D3E4F5", name: "HEN made up")
+        XCTAssertTrue(tally.asks)
+        XCTAssertEqual(tally.none.map { $0.start }, ["2026-12-23T18:10:00Z"], "touched nothing, with sources close by: it is asked about now")
+        XCTAssertEqual(tally.none[0].sources, [])
+        XCTAssertEqual(tally.none[0].gallons, 0.5)
+        XCTAssertEqual(near(tally.none[0]), ["A S polygon 120", "B X polyline 170", "C Q ps 190", "D D polyline 235", "E N polygon 240", "F P ps 245", "G F polygon 314"],
+                       "the sources close by, nearest first, lettered across every kind, as the Hub's review lists them")
+        XCTAssertEqual(tally.none[0].mid, [39.9993, -99.9995], "where the map looks when he is asked")
+        XCTAssertEqual(tally.noSource, 1, "the spray a long way from everything has nothing close by: there is nothing to ask, now or later")
+        XCTAssertEqual(tally.swaths.map { $0.kind }, ["mixed", "clean", "clean", "at", "none"])
+        // The sprays that did touch something carry their close-by sources too: for after a No to everything.
+        XCTAssertEqual(tally.clean.map { $0.start }, ["2026-12-23T18:05:00Z", "2026-12-23T18:06:00Z"])
+        XCTAssertEqual(tally.clean[0].near?.map { $0.id }, ["X", "Q", "D", "N", "P", "F"], "never the source it touched")
+        XCTAssertEqual(tally.mixed[0].near?.map { $0.id }, ["S", "Q", "X", "F"])
+    }
+
+    func testCloseByReachesOnlyAsFarAsTheDistrictSays() throws {
+        let tally = try book(closeBy: 150).tally(texts: [morning(), southOfTheField()], serial: "A0B1C2D3E4F5", name: "HEN made up")
+        XCTAssertEqual(near(tally.none[0]), ["A S polygon 120"], "the ditch 170 ft away is not close by in a district that says 150")
+        XCTAssertEqual(tally.noSource, 1)
+    }
+
+    func testADistrictThatNeverAsksIsNeverAsked() throws {
+        // 0 is the district's own choice: "What was it at?" is never asked there, on the Hub or here.
+        let tally = try book(closeBy: 0).tally(texts: [morning(), southOfTheField()], serial: "A0B1C2D3E4F5", name: "HEN made up")
+        XCTAssertTrue(tally.asks, "the distance is known: it is nothing")
+        XCTAssertTrue(tally.none.isEmpty)
+        XCTAssertEqual(tally.noSource, 2)
+        XCTAssertEqual(tally.clean[0].near, [], "nothing is close by, so a No to everything is not followed by a question")
+        XCTAssertEqual(tally.swaths.map { $0.kind }, ["mixed", "clean", "clean", "none", "none"])
+    }
+
+    func testWithAHubThatDoesNotSayHowCloseItIsAskedAfterTheSendAsBefore() throws {
+        for told in [nil, "far", -5, 9000] as [Any?] {
+            let tally = try book(closeBy: told).tally(texts: [morning(), southOfTheField()], serial: "A0B1C2D3E4F5", name: "HEN made up")
+            XCTAssertFalse(tally.asks, "\(String(describing: told)) is not a distance")
+            XCTAssertTrue(tally.none.isEmpty)
+            XCTAssertEqual(tally.noSource, 2, "both sprays that touched nothing wait for the Hub's own view")
+            XCTAssertNil(tally.clean[0].near, "not known is not the same as nothing close by")
+            XCTAssertEqual(tally.swaths.map { $0.kind }, ["mixed", "clean", "clean", "none", "none"])
+        }
+    }
+
+    func testADistanceTheOfficeChangesIsUsedFromTheNextLook() throws {
+        // Only the times changed, so the sources are not handed over again: the district's numbers still are.
+        let made = try book(closeBy: nil)
+        XCTAssertFalse(try made.setClose(districtText: text(["name": "Made-up District"] as [String: Any])), "still not told: nothing to count again")
+        XCTAssertTrue(try made.setClose(districtText: text(["name": "Made-up District", "source_pick_feet": 500] as [String: Any])), "told for the first time: count again")
+        XCTAssertEqual(try made.tally(texts: [morning(), southOfTheField()], serial: "A0B1C2D3E4F5", name: "HEN made up").none.count, 1)
+        XCTAssertFalse(try made.setClose(districtText: text(["name": "Made-up District", "source_pick_feet": 500] as [String: Any])), "the same again: nothing to count again")
+        XCTAssertTrue(try made.setClose(districtText: text(["name": "Made-up District", "source_pick_feet": 150] as [String: Any])))
+        XCTAssertEqual(try made.tally(texts: [morning(), southOfTheField()], serial: "A0B1C2D3E4F5", name: "HEN made up").none[0].near?.count, 1)
+        XCTAssertFalse(try made.setClose(districtText: "null"), "an answer with no district in it changes nothing")
+        XCTAssertEqual(try made.tally(texts: [morning(), southOfTheField()], serial: "A0B1C2D3E4F5", name: "HEN made up").none[0].near?.count, 1)
+    }
+
     // MARK: - The words of the count
 
     func testTheWordsOfTheCount() {
         XCTAssertEqual(UnitStrip.cleanWords(1), "spray touched one source")
         XCTAssertEqual(UnitStrip.cleanWords(12), "sprays, one source each")
-        XCTAssertEqual(UnitStrip.mixedWords(1), "spray touched more than one source")
-        XCTAssertEqual(UnitStrip.mixedWords(2), "sprays touched more than one source")
-        XCTAssertEqual(UnitStrip.noSourceWords(1), "spray touched no source")
-        XCTAssertEqual(UnitStrip.noSourceWords(3), "sprays touched no source")
         XCTAssertEqual(UnitStrip.names(["Field 11"]), "Field 11")
         XCTAssertEqual(UnitStrip.names(["Field 11", "Field 12", "North ditch"]), "Field 11, Field 12, North ditch")
         XCTAssertEqual(UnitStrip.names(["Field 11", "Field 12", "North ditch", "Pump", "Field 9"]), "Field 11, Field 12 and 3 more")
         XCTAssertEqual(UnitStrip.names([]), "")
-        let unit = UnitIdentity(serial: "A0B1C2D3E4F5", name: "HEN made up", version: "")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 0, toGo: 0), "HEN made up \u{00B7} counting as you work. Tap a line to answer.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 4, toGo: 0), "HEN made up \u{00B7} counting as you work. Take the log to send your answers.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: true, needLog: 0, toGo: 33), "HEN made up \u{00B7} counting as you work. Your answers go to the Hub by themselves, in a moment.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 0, toGo: 0), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 4, toGo: 0), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Your answers go after its next log.")
-        XCTAssertEqual(UnitStrip.watchWords(unit, inReach: false, needLog: 0, toGo: 2), "HEN made up \u{00B7} not in reach now. This is the count up to when it last was. Your answers go to the Hub by themselves, in a moment.")
-        XCTAssertEqual(UnitStrip.watchWords(nil, inReach: false, needLog: 0, toGo: 0), "")
     }
 
     // MARK: - Reading a unit's new rows, piece by piece

@@ -21,10 +21,13 @@
 //
 //  "WHAT WAS IT AT?" (App 8). A spray that touched no source, or where he said No
 //  to everything it touched, with sources close by: he says which source it was
-//  at, or "Not at a source". That is the answer's `picks`. The sources close by
-//  are only known for a spray the Hub holds (the Hub hands them over), so this
-//  is asked once the unit's log is at the Hub. A spray he said No to everything
-//  for is NOT sent until he has answered this too, as on the Hub's own review.
+//  at, or "Not at a source". That is the answer's `picks`. How far "close by"
+//  reaches is the district's own number. Since App 11 (Hub 429) the Hub hands
+//  it to the field map, so this is asked from the iPad's own rows, BEFORE the
+//  log is sent (SprayTally.asks). With an older Hub it is asked once the log is
+//  at the Hub, as before. A spray he said No to everything for is NOT sent
+//  until he has answered this too, as on the Hub's own review. What he picked
+//  only goes where the Hub's own view shows that source close by too.
 //
 //  AN ANSWER ONLY STANDS WHILE THE SPRAY STILL TOUCHES THE SAME SOURCES. If the
 //  office changes the sources so that the spray touches something else, what he
@@ -131,7 +134,8 @@ enum Answers {
         }
         let clean = (hub?.clean ?? []) + tally.clean.filter { !hubs($0.start) }
         let mixed = (hub?.mixed ?? []) + tally.mixed.filter { !hubs($0.start) }
-        let none = hub?.none ?? []
+        // (Touched nothing, with sources close by: the Hub's for a spray it holds, the iPad's own for a later one.)
+        let none = (hub?.none ?? []) + tally.none.filter { !hubs($0.start) }
         var counted: [String: TallySpray] = [:]
         for spray in clean + mixed + none { counted[moment(spray.start)] = spray }
         let drawn = Set(tally.swaths.map { moment($0.start) })
@@ -154,6 +158,8 @@ enum Answers {
         open.mixed = mixed.filter { !answered.contains(moment($0.start)) }
         open.none = (none.filter { !answered.contains(moment($0.start)) } + (clean + mixed).filter { held.contains(moment($0.start)) })
             .sorted { (ms($0.start) ?? 0) < (ms($1.start) ?? 0) }
+        // (A spray that touched nothing and is not asked about, among those the Hub does not hold yet. Its swath
+        // says which: "none". One that IS asked about here is "at", and is counted in `none` above.)
         if hub != nil { open.noSource = tally.swaths.filter { $0.kind == "none" && !hubs($0.start) }.count }
         return (open, stand, stale, held)
     }

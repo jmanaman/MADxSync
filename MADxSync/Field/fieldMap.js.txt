@@ -593,7 +593,9 @@ const FieldMap = {
     describe: function(item) {
         const at = item.last ? item.last.at : null, days = this.daysSince(at), cycle = this.cycleDays(item.kind, item.source.id);
         return { kind: item.kind, source: item.source, color: item.color, days: days, cycle: cycle, state: this.stateOf(days, cycle),
-                 at: at, how: item.last ? item.last.how : null, observed: !!(item.last && item.last.observed) };
+                 at: at, how: item.last ? item.last.how : null, observed: !!(item.last && item.last.observed),
+                 // the total put on it at that treatment, as the Hub added it up (field_status().last[].sum). null: none handed over.
+                 sum: item.last && item.last.sum ? item.last.sum : null };
     },
     // One word for where a source stands. The steps are the Hub's own (Utils.getTreatmentStatus).
     stateOf: function(days, cycle) {

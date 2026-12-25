@@ -8,7 +8,7 @@
 //  until the unit's log is there: the Hub checks every answer against its own
 //  rows of that spray. So the order is always:
 //
-//     1. He taps "Take the log". The log goes to the Hub's upload door (Outbox.swift).
+//     1. He taps "Send to the Hub". The log goes to the Hub's upload door (Outbox.swift).
 //     2. The Hub's green receipt carries a pass for that upload: the same pass the
 //        upload page is handed to open its review. The app keeps it (PassBook).
 //     3. The app asks the Hub what the upload page asks it ("review_data"): the

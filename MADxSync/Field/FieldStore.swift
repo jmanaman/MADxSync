@@ -316,6 +316,12 @@ final class FieldStore: ObservableObject {
                 FieldStore.paint(&now, colors)
                 picture = now
                 writeCard()
+                // The district's "close by" distance comes with every answer (Hub 429). If the office changed it, or
+                // this is the first answer that carries it, the sprays are counted again with it.
+                if let district = top["district"] as? [String: Any], let districtData = try? JSONSerialization.data(withJSONObject: district),
+                   try book.setClose(districtText: String(data: districtData, encoding: .utf8) ?? "{}") {
+                    recount()
+                }
             }
             day = FieldStore.dayWord(Date())
             drawn += 1
@@ -401,32 +407,38 @@ final class FieldStore: ObservableObject {
                            lastTry: roundTried, holdUntil: roundHold, now: now) else { return }
         rounding = true; roundTried = now; roundTimes.append(now)
         defer { rounding = false }
-        await hubRound(serial: serial, pass: pass)
+        let took = await hubRound(serial: serial, pass: pass)
         // (The unit being counted is still that one: show what the round came to. If he has moved to another
         // unit meanwhile, what was kept for the first is on its own files and is shown when he is back at it.)
         if counted?.serial == serial { settle(answerBook.load(serial)) }
+        // The Hub took answers: ask it for the map again now, so the source he treated turns green and its card
+        // shows the total, without waiting for the next look.
+        if took { await refresh() }
     }
 
     /// One round with the Hub for one unit. Nothing on the iPad changes unless the Hub answered every step.
-    private func hubRound(serial: String, pass: KeptPass) async {
+    /// True if the Hub took any answers (the map is then asked for again).
+    private func hubRound(serial: String, pass: KeptPass) async -> Bool {
+        var gave = false          // the Hub took at least one request of answers in this round
         // 1. The Hub's own view of that unit's sprays.
-        guard let first = await hubView(pass, serial: serial) else { return }
+        guard let first = await hubView(pass, serial: serial) else { return gave }
         // 2. What he said, for the sprays that view reaches: built by the Hub's review file, only where the
         //    Hub's view shows the very same sources. (Straight after reading the view: the two go together.)
         //    (Not one he said No to everything for and has not yet said what it was at: that goes when he has.)
         let asked = HubRound.within(ready(answerBook.load(serial), first.clean + first.mixed), toMs: first.toMs)
         var built = HubBuilt()
         if !asked.isEmpty {
-            guard let book = book, let made = try? book.hubAnswers(asked) else { return }
+            guard let book = book, let made = try? book.hubAnswers(asked) else { return gave }
             built = made
         }
         for request in HubRound.requests(built.groups) {
-            guard case .yes = await hubAsk("review_answers", pass, serial: serial, ["answers": request]) else { return }
+            guard case .yes = await hubAsk("review_answers", pass, serial: serial, ["answers": request]) else { return gave }
+            gave = true
         }
         // 3. Ask again: what the Hub is STILL asking about is what the count shows from now on.
         var last = first
         if !built.groups.isEmpty {
-            guard let again = await hubView(pass, serial: serial) else { return }
+            guard let again = await hubView(pass, serial: serial) else { return gave }
             last = again
         }
         // 4. Tell the Hub how far back everything is settled, as the upload page does (a failure only means
@@ -438,12 +450,13 @@ final class FieldStore: ObservableObject {
         //    asking about that spray in its own way and the spray is back in the count.
         //    (A Hub that holds no spray of this unit reaches back to nothing: every spray stays the iPad's to count.)
         let view = HubView(upload: pass.upload, toMs: last.toMs ?? 0, clean: last.clean, mixed: last.mixed, none: last.none, more: last.more, at: Date().timeIntervalSince1970)
-        guard views.save(serial, view) else { return }
+        guard views.save(serial, view) else { return gave }
         let gone = Set(asked.map { $0.start })
         if !gone.isEmpty { _ = answerBook.save(serial, answerBook.load(serial).filter { !gone.contains($0.start) }) }
         let came = HubRound.outcome(asked: asked, sent: built.sent, stillAsked: view.clean + view.mixed + (view.none ?? []))
         let words = HubRound.words(took: came.took, again: came.again, notAsked: came.notAsked)
         if !words.isEmpty { hubSaid = words; hubSaidAt = Date() }
+        return gave
     }
 
     /// The answers that can go: every one but those waiting on "What was it at?" for a spray in `sprays`.

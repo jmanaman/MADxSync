@@ -178,8 +178,6 @@ final class UnitLogTests: XCTestCase {
         XCTAssertTrue(UnitLink.valveOpen(from: Data(#"{"days":3,"busy":1,"last":0}"#.utf8)))
         XCTAssertFalse(UnitLink.valveOpen(from: Data(#"{"days":3,"busy":0,"last":0}"#.utf8)))
         XCTAssertFalse(UnitLink.valveOpen(from: Data("not an answer".utf8)), "not known is not open: the unit itself still refuses")
-        XCTAssertEqual(UnitStrip.takeWords(valveOpen: true), "Close the valve first")
-        XCTAssertEqual(UnitStrip.takeWords(valveOpen: false), "Take the log")
     }
 
     func testAFileTheHubSavedAndIsHoldingIsNotSentAgain() throws {
@@ -241,38 +239,13 @@ final class UnitLogTests: XCTestCase {
 
     // MARK: - The words on the strip
 
-    func testTheWordsForWhenALogWasLastTaken() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
-        let at = { (month: Int, day: Int, hour: Int) -> Date in calendar.date(from: DateComponents(year: 2027, month: month, day: day, hour: hour)) ?? Date() }
-        let words = { (then: Date, now: Date) in UnitStore.lastTakenWords(then.timeIntervalSince1970, now: now, calendar: calendar) }
-        XCTAssertEqual(words(at(6, 10, 6), at(6, 10, 22)), "log last taken today")
-        XCTAssertEqual(words(at(6, 9, 23), at(6, 10, 1)), "log last taken yesterday")
-        XCTAssertEqual(words(at(6, 7, 12), at(6, 10, 12)), "log last taken 3 days ago")
-        // Across the spring clock change the count is not a day short.
-        XCTAssertEqual(words(at(3, 1, 12), at(3, 17, 9)), "log last taken 16 days ago")
-        XCTAssertEqual(UnitStore.lastTakenWords(nil, now: Date()), "")
-    }
-
     func testTheStripsOtherWords() {
-        XCTAssertEqual(UnitStore.waitingWords(1), "1 log waiting to send")
-        XCTAssertEqual(UnitStore.waitingWords(3), "3 logs waiting to send")
         let unit = UnitIdentity(serial: "A0B1C2D3E4F5", name: "HEN made up", version: "v1.0.8-c3-hen")
         XCTAssertTrue(UnitStore.isMine(unit, mine: ["a0b1c2d3e4f5 "]))
         XCTAssertFalse(UnitStore.isMine(unit, mine: ["FFFFFFFFFFFF"]))
         XCTAssertFalse(UnitStore.isMine(unit, mine: []))
-        XCTAssertEqual(UnitStrip.unitDetail(unit, mine: ["A0B1C2D3E4F5"], lastTaken: nil, now: Date()), "one of your units")
-        XCTAssertEqual(UnitStrip.unitDetail(unit, mine: [], lastTaken: Date().timeIntervalSince1970, now: Date()), "NOT one of your units today \u{00B7} log last taken today")
-        XCTAssertEqual(UnitStrip.seconds(since: Date(timeIntervalSince1970: 100), now: Date(timeIntervalSince1970: 112.7)), "12 s")
-        XCTAssertEqual(UnitStrip.seconds(since: nil, now: Date()), "")
+        XCTAssertEqual(UnitStrip.unitDetail(unit, mine: ["A0B1C2D3E4F5"]), "one of your units")
+        XCTAssertEqual(UnitStrip.unitDetail(unit, mine: []), "NOT one of your units today")
     }
 
-    func testTheWordsBesideTheWaitingCount() {
-        let a = WaitingLog(id: "1", serial: "A0B1C2D3E4F5", name: "HEN made up", takenAt: 1, bytes: 10, rows: 1, tries: 0, said: "")
-        var b = WaitingLog(id: "2", serial: "A0B1C2D3E4F5", name: "HEN made up", takenAt: 2, bytes: 10, rows: 1, tries: 1, said: "")
-        XCTAssertEqual(UnitStrip.waitingDetail([a, b], sending: false), "HEN made up \u{00B7} It sends by itself when there is signal.")
-        b.said = "Too many uploads. Try again in an hour."
-        XCTAssertEqual(UnitStrip.waitingDetail([a, b], sending: false), "HEN made up \u{00B7} Too many uploads. Try again in an hour.")
-        XCTAssertEqual(UnitStrip.waitingDetail([a, b], sending: true), "Sending\u{2026}")
-    }
 }

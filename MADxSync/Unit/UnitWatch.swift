@@ -13,7 +13,7 @@
 //  of sprays survives closing the app and being out of the unit's reach.
 //
 //  THIS IS NOT THE LOG THAT IS SENT. What goes to the Hub is the unit's own whole,
-//  checked file, taken with "Take the log" (Outbox.swift). These rows are only
+//  checked file, taken with "Send to the Hub" (Outbox.swift). These rows are only
 //  for counting sprays and drawing them as he works.
 //
 //  Only whole lines are kept. A line the unit was still writing is left for the

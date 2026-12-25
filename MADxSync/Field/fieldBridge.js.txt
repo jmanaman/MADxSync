@@ -12,9 +12,9 @@
 // OUT:  text the app can read: every source with its shape and its colour, and the lines
 //       of the card for one source.
 //
-// TWIN (the Hub's BUILD_RULES.md, "Code that exists twice"): cardLines, stateLine, lastLine
-// and sizeText below say the same words, in the same order, as the functions of the same
-// names in the Hub's js/fieldPage.js. The field page's file is not carried here (it is the
+// TWIN (the Hub's BUILD_RULES.md, "Code that exists twice"): cardLines, stateLine, lastLine,
+// sizeText, amountText, totalLine and sharedLine below say the same words, in the same order,
+// as the functions of the same names in the Hub's js/fieldPage.js. The field page's file is not carried here (it is the
 // whole page: buttons, taps, chat). MADxSyncTests/FieldBookTests.swift holds these words to
 // what the field page said on the day this was written.
 //
@@ -45,6 +45,23 @@ var MADxField = (function () {
         var day = new Date(item.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
         return 'Last: ' + day + (how ? ', ' + how : '') + (item.observed ? ' (observed)' : '');
     }
+    // THE TOTAL PUT ON THE SOURCE AT ITS LAST TREATMENT (Hub 429): one line, however many sprays it took.
+    // The Hub adds it up (field_status().last[].sum) from what the unit measured and a tech said Yes to.
+    // Nothing is worked out here.
+    function amountText(n) { var v = Number(n); return isFinite(v) && v > 0 ? v.toFixed(2) : ''; }
+    function totalLine(item) {
+        var t = item.sum; if (!t || !(Number(t.n) > 0)) return '';
+        var gal = amountText(t.gal), oz = amountText(t.oz), name = function (v) { return v != null && String(v).trim() !== '' ? String(v).trim() : ''; };
+        var parts = [gal ? gal + ' gal' : '', oz ? (name(t.chem) ? name(t.chem) + ' ' : '') + oz + ' oz' : name(t.chem), name(t.oil) ? 'oil line: ' + name(t.oil) : ''].filter(function (x) { return x; });
+        if (parts.length === 0) return '';
+        return 'Total (' + (Number(t.n) === 1 ? '1 spray' : Number(t.n) + ' sprays') + '): ' + parts.join(' \u00b7 ');
+    }
+    // A spray a tech put on two sources is counted whole on each (nobody measured the split): the card says so.
+    function sharedLine(item) {
+        var t = item.sum, k = t ? Number(t.shared) : 0; if (!(k > 0) || !totalLine(item)) return '';
+        if (Number(t.n) === 1) return 'This spray was also put on another source.';
+        return k === 1 ? '1 of them was also put on another source.' : k + ' of them were also put on another source.';
+    }
     function sizeText(kind, s) {
         var acres = Number(s.acres), feet = Number(s.length_ft);
         if (kind === 'polyline' && feet > 0) return Math.round(feet).toLocaleString('en-US') + ' ft';
@@ -58,6 +75,8 @@ var MADxField = (function () {
             { cls: 'sub', text: join([SourceWords.one(kind), sizeText(kind, s)]) },
             { cls: 'state', text: stateLine(item), color: item.color },
             { cls: 'last', text: lastLine(item) },
+            { cls: 'total', text: totalLine(item) },
+            { cls: 'shared', text: sharedLine(item) },
             { cls: 'facts', text: kind === 'sd' ? join([s.type, s.jurisdiction]) : join([s.habitat, s.priority, s.use_type]) },
             { cls: 'text', label: 'Location', text: has(s.description) ? String(s.description).trim() : '' },
             { cls: 'text', label: 'Access', text: has(s.access_desc) ? String(s.access_desc).trim() : '' },
@@ -112,6 +131,14 @@ var MADxField = (function () {
             readLast(JSON.parse(lastText));
             items.forEach(function (item) { item.last = last[item.key] || null; });
             return this.colors();
+        },
+        // The district's own numbers again (field_status().district), as text: asked when only the times changed, so
+        // that a "close by" distance the office has just changed is used at once. Gives back '1' if that distance is
+        // not what it was (the sprays are then counted again), else '0'. It reads the numbers only: no word changes.
+        setClose: function (districtText) {
+            var was = SourceWords.pickFeet();
+            SourceWords.setDrainSettings(JSON.parse(districtText) || {});
+            return SourceWords.pickFeet() === was ? '0' : '1';
         },
         // Every source's colour as of right now, in the order put() gave them. The days keep counting
         // with no signal, so the app asks this again when it is opened on a new day.

@@ -11,7 +11,8 @@
 //       every source. A source the swath barely touched starts at No.
 //    3. "What was it at?": a spray that touched no source, or where he said No to
 //       everything it touched, with sources close by. He ticks what it was at, or
-//       says "Not at a source". Asked once the Hub holds the spray (Answers.swift).
+//       says "Not at a source". Asked before the log is sent (since Hub 429 the app is
+//       told how far "close by" reaches); with an older Hub, once the Hub holds the spray.
 //    4. What he has answered and not yet sent, where he can take an answer back.
 //
 //  While a spray is asked about by itself (2 and 3) the map moves to that spray.
@@ -19,6 +20,10 @@
 //  The words are the Hub's review's own ("Did you treat these?", "Untick any you
 //  did not treat.", "Which did you treat? Tap Yes or No for every one."), so a
 //  tech who has done the review on the upload page reads the same thing here.
+//
+//  THEY COME ONE AFTER ANOTHER (App 10). He taps one button, "Answer 3 sprays", and
+//  is led through every kind of question in turn: when the last of one kind is
+//  answered, the next kind opens by itself. "Not now" stops and goes back to the map.
 //
 //  "Not now" is on every one. What he says is kept on the iPad (Answers.swift).
 //  Nothing is sent to the Hub from these screens: that happens by itself once the
@@ -67,7 +72,8 @@ private struct QuietButton: View {
 
 struct CleanAnswerSheet: View {
     @ObservedObject var store: FieldStore
-    let close: () -> Void
+    let close: () -> Void           // "Not now": back to the map
+    let done: () -> Void            // the last of these is answered: on to the next kind of question, if there is one
     @State private var no: Set<String> = []
     @State private var said = ""
 
@@ -117,7 +123,7 @@ struct CleanAnswerSheet: View {
     }
 
     private func save(_ groups: [CleanGroup]) {
-        if store.say(Answers.said(groups: groups, no: no, now: Date())) { close() }
+        if store.say(Answers.said(groups: groups, no: no, now: Date())) { done() }
         else { said = "This iPad would not keep that. Nothing was saved. Try again." }
     }
 }
@@ -126,7 +132,8 @@ struct CleanAnswerSheet: View {
 
 struct MixedAnswerSheet: View {
     @ObservedObject var store: FieldStore
-    let close: () -> Void
+    let close: () -> Void           // "Not now": back to the map
+    let done: () -> Void            // the last of these is answered: on to the next kind of question, if there is one
     @State private var said: [String: Bool] = [:]
     @State private var forSpray = ""
     @State private var nudge = false
@@ -195,7 +202,7 @@ struct MixedAnswerSheet: View {
         let last = store.toAnswer.mixed.count <= 1
         if store.say([answer]) {
             said = [:]; forSpray = ""; nudge = false
-            if last { close() }
+            if last { done() }
         } else {
             trouble = "This iPad would not keep that. Nothing was saved. Try again."
         }
@@ -222,7 +229,8 @@ struct AtAnswerSheet: View {
     /// ticks it too.
     @Binding var put: Set<String>
     @Binding var forSpray: String
-    let close: () -> Void
+    let close: () -> Void           // "Not now": back to the map
+    let done: () -> Void            // the last of these is answered: on to the next kind of question, if there is one
     @State private var trouble = ""
 
     var body: some View {
@@ -291,7 +299,7 @@ struct AtAnswerSheet: View {
         let last = store.toAnswer.none.count <= 1
         if store.say([Answers.said(at: spray, put: on, now: Date())]) {
             put = []; forSpray = ""
-            if last { close() }
+            if last { done() }
         } else {
             trouble = "This iPad would not keep that. Nothing was saved. Try again."
         }
