@@ -366,6 +366,21 @@ final class FieldBook {
         return try? JSONDecoder().decode(DotStep.self, from: data)
     }
 
+    /// Everything he answered, as the upload function saves it, cut into the sends it will take (the review's own
+    /// answers() and sends()). Each is { slots, work, sources, added }, as JSON, with how many pieces of work are in
+    /// it. Nothing unless the review is at its last screen.
+    func dotSends(_ said: DotSaid) throws -> [(body: Data, work: Int)]? {
+        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("sends", [wire], doing: "putting the DOT answers together", on: "MADxDot")
+        guard let data = text.data(using: .utf8), let all = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+        var out: [(body: Data, work: Int)] = []
+        for one in all {
+            guard let body = try? JSONSerialization.data(withJSONObject: one) else { return nil }
+            out.append((body, (one["work"] as? [Any])?.count ?? 0))
+        }
+        return out
+    }
+
     /// He answered a bunch of drains: each drain's answer goes on every press that reached it, as the review keeps it.
     /// Gives the whole of his Yes and No with the bunch's in it. Nothing when that bunch is not being asked.
     func dotBunchKeep(_ said: DotSaid, bunch: String, answers: [String: Bool]) throws -> [String: [String: Bool]]? {

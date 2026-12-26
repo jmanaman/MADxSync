@@ -98,6 +98,14 @@ var MADxDot = (function () {
     function choicesOf(st) {
         var c = blank(), yes = st.yes || {};
         c.product = st.product || {}; c.kind = st.kind || {}; c.drains = st.drains || {}; c.spotFor = st.spotFor || {};
+        // An amount the DOT was never given, typed here (said.fix: { work id: { typed, unit, mistake } }): kept as the
+        // review keeps it. Only a number a DOT could mean, with its unit, is an amount (the review's amountTyped).
+        Object.keys(st.fix || {}).forEach(function (id) {
+            var f = st.fix[id] || {}, amount = DotReview.amountTyped(f.typed), out = {};
+            if (amount !== null && f.unit) { out.amount = amount; out.unit = String(f.unit); }
+            if (f.mistake === true) out.mistake = true;
+            if (Object.keys(out).length) c.fix[id] = out;
+        });
         (st.at || []).forEach(function (a) {
             var item = atItem(DotReview.plan(held, c), c, yes, String(a.id));
             if (!item) return;
@@ -129,6 +137,10 @@ var MADxDot = (function () {
         if (severalAt < plan.several.length) { out.screen = 'several'; out.item = plan.several[severalAt]; return out; }
         var again = DotReview.afterNo(held, plan, choices, yes).filter(function (x) { return !x.answered; })[0];
         if (again) { out.screen = 'at'; out.item = Object.assign({}, again.item, { near: again.near, around: again.around, picks: again.picks, afterNo: true }); return out; }
+        // Amounts the DOT was never given: each must be typed, or the work marked a mistake, before the last screen.
+        // (Once it has been shown it stays until he taps its button, though the last amount is now in.)
+        if (DotReview.fixable(held, choices).some(function (f) { return f.missing; }) || (st.amountsAsked === true && st.amountsDone !== true)) { out.screen = 'amounts'; return out; }
+        out.screen = 'done';
         return out;
     }
 
@@ -161,7 +173,7 @@ var MADxDot = (function () {
         //             bunch: { bunch id: { drain id: true | false } }, bunchEach: { bunch id: true },
         //             slotsDone, kindsDone, oneDone, severalAt }. The app keeps that; this file keeps nothing of his.
         // Gives { screen, ... }: slots, crumbs, sources (breadcrumbs he changed to "source": their sources have to be
-        // fetched), drains, mixed, at ("What was it at?"), bunch, one, several, or end. TWIN: the sentences are the
+        // fetched), drains, mixed, at ("What was it at?"), bunch, one, several, amounts, or done. TWIN: the sentences are the
         // review's own screens' (_showSlots, _showKinds, _showDrains, _showMixed, ReviewAt.what, _showBunch, _showOne,
         // _showSeveral, _ynWire).
         step: function (saidText) {
@@ -220,6 +232,46 @@ var MADxDot = (function () {
                     askEach: 'Which did you ' + verb + '?', hint: 'Tap Yes or No for every one.',
                     drains: b.drains.map(function (d) { return String(d.id); }), rows: ynRows(b.drains, said, null), ready: yn.ready, next: yn.next };
             }
+            if (at.screen === 'amounts') {
+                var fixes = st.fix || {}, list = DotReview.fixable(data, choices).filter(function (f) { return !f.saidOnDot && (f.missing || fixes[f.id]); });
+                var left = list.filter(function (f) { return f.missing; });
+                out.amounts = { title: left.length === 0 ? 'Amounts' : left.length === 1 ? 'One amount is missing' : left.length + ' amounts are missing',
+                    rows: list.map(function (f) {
+                        var fix = fixes[f.id] || {}, pid = choices.product[f.day + '|' + (Number(f.slot) || 0)], prod = products.filter(function (x) { return x.id === pid; })[0];
+                        return { id: f.id, head: DotReview.timeText(f.time, plan.manyDays) + ' \u00b7 ' + DotReview.productName(f.day, f.slot, choices, products, f.id),
+                                 small: (f.what === 'breadcrumb' ? 'Breadcrumb' : 'Spot') + ' \u00b7 ' + DotReview.methodText(f.rec.method) + '. No amount was entered on the DOT.',
+                                 typed: String(fix.typed || ''), unit: String(fix.unit || (prod && prod.unit) || f.rec.unit || ''), mistake: f.rec.mistake === true, missing: f.missing,
+                                 bad: !!fix.typed && DotReview.amountTyped(fix.typed) === null };
+                    }),
+                    ready: left.length === 0,
+                    next: left.length === 0 ? 'Next' : left.length === 1 ? 'Enter the amount for ' + DotReview.timeText(left[0].time, plan.manyDays) + ' first' : 'Enter the ' + left.length + ' amounts first' };
+            }
+            if (at.screen === 'done') {
+                // THE LAST SCREEN: "Check, then save" (the review's _showDone), with the day by product and what else was in the file.
+                var t = DotReview.totals(data, plan, choices, yes, {}), green = t.treated + t.observed, also = [];
+                var dips = data.dips || {}, nDips = (dips.larvae || 0) + (dips.pupae || 0);
+                if (nDips) also.push(count(nDips, 'dip', 'dips') + ' counted: ' + (dips.larvae || 0) + ' larvae, ' + (dips.pupae || 0) + ' pupae. Dips are not asked about.');
+                if (data.new_sources) also.push(count(data.new_sources, 'new source', 'new sources') + ' sent to the office.');
+                if (plan.routes) also.push(count(plan.routes, 'fog/WALS route', 'fog/WALS routes') + '. A route turns no source green.');
+                var saidNo = plan.one.concat(plan.several, plan.drainsOnly, plan.stood).filter(function (i) { return i.drainsSaid === false; }), nDrains = saidNo.reduce(function (sum, i) { return sum + i.drainCount; }, 0);
+                if (nDrains) also.push(nDrains + ' ' + word(nDrains, true) + ' on ' + count(saidNo.length, 'breadcrumb', 'breadcrumbs') + ': you said none ' + (nDrains === 1 ? 'was' : 'were') + ' treated.');
+                var auto = DotReview.asked(plan).filter(function (i) { return (i.autoNo || []).length > 0; });
+                var forDrains = auto.filter(function (i) { return i.forSaid === 'drains'; }), forOthers = auto.filter(function (i) { return i.forSaid === 'others'; });
+                if (forDrains.length) also.push(count(forDrains.length, 'press', 'presses') + ' you said ' + (forDrains.length === 1 ? 'was' : 'were') + ' for ' + word(2, true) + ': the other sources in reach are saved as No.');
+                if (forOthers.length) also.push(count(forOthers.length, 'press', 'presses') + ' you said ' + (forOthers.length === 1 ? 'was' : 'were') + ' for other sources: the ' + word(2, true) + ' in reach are saved as No.');
+                var put = plan.stood.filter(function (i) { return i.grouped !== true; }).map(function (i) { return i.sources; }).concat(DotReview.afterNo(data, plan, choices, yes).map(function (x) { return x.picks; })).filter(function (l) { return l.length > 0; });
+                var allSd = function (l) { return l.every(function (p) { return p.type === 'sd'; }); }, stood = put.filter(allSd).length, other = put.length - stood;
+                if (other) also.push(count(other, 'piece of work', 'pieces of work') + ' you put on a source close by yourself: saved as Yes for ' + (other === 1 && put.filter(function (l) { return !allSd(l); })[0].length === 1 ? 'it' : 'them') + '.');
+                if (stood) also.push(count(stood, 'press', 'presses') + ' you said ' + (stood === 1 ? 'was' : 'were') + ' at a ' + word(1, true) + ' past your reach: saved as Yes for ' + (stood === 1 ? 'it' : 'them') + '.');
+                if (plan.none) also.push(plan.none + ' touched no source. ' + (plan.none === 1 ? 'It is' : 'They are') + ' kept as work not on a source.');
+                if (plan.mistakes) also.push(count(plan.mistakes, 'mistake', 'mistakes') + ' left out.');
+                if (t.taps.work) also.push('Your taps answered ' + count(t.taps.work, 'piece of work', 'pieces of work') + ': Yes for ' + count(t.taps.yes, 'source', 'sources') + (t.taps.no ? '. No for ' + t.taps.no + ' you reached that you did not tap' : '') + '.');
+                var saidLine = green === 0 ? 'No source is marked.' : 'You said Yes for ' + count(green, 'source', 'sources') + ': ' + t.treated + ' treated, ' + t.observed + ' observed.';
+                out.done = { title: 'Check, then save', green: green === 0 ? 'No source is marked.' : 'Yes for ' + count(green, 'source', 'sources') + '.',
+                    counts: t.treated + ' treated, ' + t.observed + ' observed. You said Yes ' + t.yes + ' ' + (t.yes === 1 ? 'time' : 'times') + ' and No ' + t.no + ' ' + (t.no === 1 ? 'time' : 'times') + '.',
+                    days: t.days.map(function (d) { return { label: d.label + ', by product', products: d.products.map(function (p) { return { name: String(p.name), amount: String(p.amount) + (p.unit ? ' ' + p.unit : '') }; }) }; }),
+                    also: also, said: saidLine, more: data.more === true };
+            }
             if (at.screen === 'several') {
                 var it = at.item, itSaid = yes[it.id] || {}, sy = ynNext(it.sources, itSaid);
                 out.several = { id: it.id, count: it.sources.length, band: (at.severalAt + 1) + ' of ' + plan.several.length + '. Answer Yes or No for each one.',
@@ -228,6 +280,14 @@ var MADxDot = (function () {
                     rows: ynRows(it.sources, itSaid, it), ready: sy.ready, next: sy.next };
             }
             return JSON.stringify(out);
+        },
+        // EVERYTHING HE ANSWERED, as the upload function saves it, cut into the sends it will take (the review's own
+        // answers() and sends()). Each: { slots, work, sources, added }. null unless the review is at its last screen.
+        sends: function (saidText) {
+            if (!held) return 'null';
+            var st = JSON.parse(saidText) || {}, at = ladder(st);
+            if (at.screen !== 'done') return 'null';
+            return JSON.stringify(DotReview.sends(DotReview.answers(held, at.plan, at.choices, at.yes, {})));
         },
         // He answered a bunch: each drain's answer is kept on every press that reached it (the review's keepBunch).
         // saidAllText: { drain id: true | false }. Gives the whole of his Yes and No, with the bunch's in it; null if

@@ -138,6 +138,11 @@ final class FieldStore: ObservableObject {
     /// Why a breadcrumb's sources could not be fetched ("" when they were, or nothing was asked). `dotGetting`: being fetched now.
     @Published private(set) var dotTrouble = ""
     @Published private(set) var dotGetting = false
+    /// How the last Save went (nil: no save to tell of). `dotSaving`: on its way now.
+    @Published private(set) var dotResult: DotResult?
+    @Published private(set) var dotSaving = false
+    /// Pieces of DOT work whose answers are still on this iPad.
+    @Published private(set) var dotWaiting = 0
     /// "Show me the map": the piece of DOT work the main map is showing now (nil: none).
     @Published private(set) var dotLook: MapLook?
     /// Can he step back a screen?
@@ -191,6 +196,10 @@ final class FieldStore: ObservableObject {
     private var dotOpened: Data?                 // ... the work the review now open was opened with
     private var dotPass: (serial: String, pass: KeptPass)?
     private var dotBefore: [DotSaid] = []        // what he had answered at each screen before this one: Back
+    private let dotQueue = DotQueue(shelf: HubChoice.shelf)
+    private let dotKept = HubShelves.dotSaid(HubChoice.shelf)
+    private var dotSending = false
+    private var dotTried: Date?
     private var rounding = false
     private var roundTried: Date?
     private var roundTimes: [Date] = []          // when the Hub was asked for the upload in hand (HubRound.due)
@@ -246,7 +255,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotStep = nil; dotSaid = DotSaid(); dotData = nil; dotOpened = nil; dotPass = nil; dotBefore = []; dotCanBack = false; dotTrouble = ""; dotLook = nil; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotStep = nil; dotSaid = DotSaid(); dotData = nil; dotOpened = nil; dotPass = nil; dotBefore = []; dotCanBack = false; dotTrouble = ""; dotLook = nil; dotResult = nil; dotWaiting = 0; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -614,6 +623,11 @@ final class FieldStore: ObservableObject {
         guard stage == .map, !askingDot, let dot = dot, let pass = dotPasses.load(dot.serial) else { return }
         askingDot = true
         defer { askingDot = false }
+        // Answers from an earlier review that never got out go first: until the Hub has them it would hand the
+        // same work over again. While any still wait, the review is not offered.
+        dotName = dot.name
+        _ = await sendDotWaiting()
+        if dotWaiting > 0 { dotOffer = nil; dotData = nil; return }
         switch await review.ask("dot_review_data", pass) {
         case .yes(let data, _):
             do {
@@ -641,10 +655,13 @@ final class FieldStore: ObservableObject {
     func openDot() -> Bool {
         guard let data = dotData, let book = book, let filled = try? book.dotOpen(data) else { return false }
         if dotOpened != data || dotStep == nil {
-            dotSaid = DotSaid(product: filled)
+            // What he had answered for this same upload before the app was closed is as he left it.
+            if let with = dotPass, let kept = dotKept.load(with.serial), kept.upload == with.pass.upload { dotSaid = kept.said }
+            else { dotSaid = DotSaid(product: filled) }
             dotBefore = []
             dotOpened = data
         }
+        dotResult = nil
         // (The review file now holds the work as the Hub first handed it over: sources fetched for a breadcrumb he
         //  changed to "source" went with the last opening, and are asked for again when that screen comes.)
         dotTrouble = ""
@@ -663,6 +680,7 @@ final class FieldStore: ObservableObject {
     func dot(forward: Bool = false, _ change: (inout DotSaid) -> Void) {
         if forward { dotBefore.append(dotSaid) }
         change(&dotSaid)
+        keepDot()
         showDot()
     }
 
@@ -683,6 +701,7 @@ final class FieldStore: ObservableObject {
         back.ticks = dotSaid.ticks
         dotSaid = back
         dotTrouble = ""
+        keepDot()
         showDot()
     }
 
@@ -693,6 +712,84 @@ final class FieldStore: ObservableObject {
         return true
     }
     func dotHideMap() { dotLook = nil }
+
+    /// What he has answered so far is kept on this iPad, so closing the app loses nothing.
+    private func keepDot() {
+        guard let with = dotPass else { return }
+        _ = dotKept.save(with.serial, DotKept(upload: with.pass.upload, said: dotSaid))
+    }
+
+    // MARK: Saving the DOT review
+
+    /// He tapped Save. Everything he answered is put together by the review file, kept on this iPad, and sent.
+    /// Nothing is erased here until the Hub says it has it.
+    func saveDot() async {
+        guard !dotSaving, let book = book, let with = dotPass, let done = dotStep?.done, let sends = try? book.dotSends(dotSaid), !sends.isEmpty else { return }
+        dotSaving = true
+        defer { dotSaving = false }
+        let fresh = sends.map { DotSend(id: UUID().uuidString, serial: with.serial, upload: with.pass.upload, key: with.pass.key, body: $0.body, work: $0.work) }
+        guard dotQueue.save(dotQueue.load() + fresh) else {
+            dotResult = DotResult(words: DotWork.notKeptWords, small: "", good: false, refused: "", more: false)
+            return
+        }
+        // His answers are in the queue now: the half-done review is finished with.
+        dotKept.remove(with.serial)
+        dotBefore = []
+        dotCanBack = false
+        let tally = await sendDotWaiting()
+        dotResult = DotWork.result(tally, said: done.said, more: done.more)
+        dotOffer = nil
+        dotData = nil
+        dotOpened = nil
+        dotStep = nil
+        dotSaid = DotSaid()
+    }
+
+    /// Send the DOT answers waiting on this iPad, oldest first, each with the pass it was answered under. Once one
+    /// has failed, the ones after it wait too: they go in order, or not at all (the review's own sendWaiting).
+    @discardableResult
+    func sendDotWaiting() async -> DotTally {
+        var tally = DotTally()
+        let all = dotQueue.load()
+        guard !dotSending, !all.isEmpty else { dotWaiting = all.reduce(0) { $0 + $1.work }; return tally }
+        dotSending = true
+        dotTried = Date()
+        defer { dotSending = false }
+        var keep: [DotSend] = []
+        for entry in all {
+            if !keep.isEmpty { keep.append(entry); tally.waiting += entry.work; continue }
+            let body = ((try? JSONSerialization.jsonObject(with: entry.body)) as? [String: Any]) ?? [:]
+            switch await review.ask("dot_review_answers", KeptPass(upload: entry.upload, key: entry.key, at: 0), body) {
+            case .yes(_, let top):
+                tally.saved += entry.work
+                tally.refused += (top["refused"] as? NSNumber)?.intValue ?? 0
+            case .closed:
+                tally.tooLate += entry.work                 // the Hub will never take these: they are not kept asking
+            case .tooMany:
+                keep.append(entry); tally.waiting += entry.work; tally.busy = true
+            case .noSignal:
+                keep.append(entry); tally.waiting += entry.work
+            }
+        }
+        _ = dotQueue.save(keep)
+        dotWaiting = tally.waiting
+        return tally
+    }
+
+    /// Asked every ten seconds while the map is up: answers still waiting are tried again, at most every half
+    /// minute. With nothing waiting the Hub is asked nothing. When the last have gone, the DOT's work is asked for.
+    func dotSendDue(_ dot: LastDot?) async {
+        guard stage == .map, dotWaiting > 0 || !dotQueue.load().isEmpty else { return }
+        if let tried = dotTried, Date().timeIntervalSince(tried) < 30 { return }
+        let tally = await sendDotWaiting()
+        if tally.waiting == 0 { await askDot(dot) }
+    }
+
+    /// He tapped Finish on the save's result: the DOT's work is asked for again (there may be more of it).
+    func dotFinish(_ dot: LastDot?) async {
+        dotResult = nil
+        await askDot(dot)
+    }
 
     func dotTickWords(_ ticked: Int, of all: Int) -> String { book?.dotTickWords(ticked, of: all) ?? "" }
 

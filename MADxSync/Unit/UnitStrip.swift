@@ -96,11 +96,14 @@ struct UnitStrip: View {
             unitRow(plan)
             if !dotWork.isEmpty {
                 HStack(spacing: 12) {
-                    Button(action: checkDot) {
-                        Text(dotCheck).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo)
-                            .padding(.horizontal, 18).padding(.vertical, 11).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                    // (No button while his answers wait on this iPad: the review opens again once they have gone.)
+                    if !dotCheck.isEmpty {
+                        Button(action: checkDot) {
+                            Text(dotCheck).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo)
+                                .padding(.horizontal, 18).padding(.vertical, 11).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .accessibilityIdentifier("dot-check")
                     }
-                    .accessibilityIdentifier("dot-check")
                     Text(dotWork).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("dot-work")
                     Spacer(minLength: 0)

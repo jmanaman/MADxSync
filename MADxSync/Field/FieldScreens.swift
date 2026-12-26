@@ -271,8 +271,8 @@ struct FieldMapScreen: View {
                 .padding(.bottom, 10)
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
-            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: DotWork.line(store.dotOffer, name: store.dotName),
-                      dotCheck: DotWork.checkWords(store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName),
+            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: store.dotWaiting > 0 ? DotWork.waitingLine(store.dotWaiting, name: store.dotName) : DotWork.line(store.dotOffer, name: store.dotName),
+                      dotCheck: store.dotWaiting > 0 ? "" : DotWork.checkWords(store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName),
                       checkDot: { if store.openDot() { dotOpen = true } },
                       answer: { store.picked = nil; sheet = (sheet == nil || sheet == .answered) ? nextQuestion : nil },
                       change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
@@ -321,17 +321,20 @@ struct FieldMapScreen: View {
         // The Hub took a DOT's log: ask it for that DOT's work. And once when the map opens.
         .onChange(of: units.dotDelivered) { _, _ in Task { await store.askDot(units.lastDot) } }
         .task { await store.askDot(units.lastDot) }
+        // (He swiped the review away with a save's result still on it: the same as Finish.)
+        .onChange(of: dotOpen) { _, open in if !open && store.dotResult != nil { Task { await store.dotFinish(units.lastDot) } } }
         .sheet(isPresented: $dotOpen) {
             DotSheet(store: store, close: { dotOpen = false }, showMap: { work in
                 // The question steps aside and the map shows that piece of work; one button brings the question back.
                 if store.dotShowMap(work: work) { store.picked = nil; sheet = nil; dotOpen = false }
-            })
+            }, finish: { dotOpen = false })
         }
         // And every ten seconds while the map is up, in case there is something to send or a try failed.
         // (Nothing is asked of the Hub unless there is a reason: HubRound.due.)
         .task {
             while !Task.isCancelled {
                 await store.roundIfDue()
+                await store.dotSendDue(units.lastDot)
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
         }

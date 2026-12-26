@@ -29,6 +29,67 @@ struct DotOffer: Equatable {
     let unit: String          // the DOT's name, as the Hub says it
 }
 
+/// How a save went, counted in pieces of work (the review's own tally).
+struct DotTally: Equatable {
+    var saved = 0             // reached the Hub
+    var refused = 0           // answers in them the Hub would not keep
+    var waiting = 0           // still on this iPad
+    var tooLate = 0           // the Hub will no longer take them (a review open 14 days)
+    var busy = false          // the Hub's brake
+}
+
+/// What he is told after Save.
+struct DotResult: Equatable {
+    let words: String
+    let small: String
+    let good: Bool
+    let refused: String
+    let more: Bool
+}
+
+/// One send of answers still on this iPad: whose, with which pass, and the answers as the upload function takes them.
+struct DotSend: Codable, Equatable, Identifiable {
+    let id: String
+    let serial: String
+    let upload: String
+    let key: String
+    let body: Data            // { slots, work, sources, added } as JSON
+    let work: Int             // pieces of work in it
+}
+
+/// The answers he was in the middle of, kept so that closing the app loses nothing.
+struct DotKept: Codable, Equatable {
+    let upload: String        // the upload whose review this is: answers are never carried to another
+    let said: DotSaid
+}
+
+/// DOT answers that have not reached the Hub yet, kept on this iPad in the order they were saved (one file for each Hub).
+struct DotQueue {
+    let shelf: String
+
+    private func file() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let dir = base.appendingPathComponent("DotAnswers-" + shelf, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("waiting.json")
+    }
+
+    func load() -> [DotSend] {
+        guard let at = file(), let data = try? Data(contentsOf: at) else { return [] }
+        return (try? JSONDecoder().decode([DotSend].self, from: data)) ?? []
+    }
+
+    func save(_ sends: [DotSend]) -> Bool {
+        guard let at = file(), let data = try? JSONEncoder().encode(sends) else { return false }
+        return (try? data.write(to: at, options: .atomic)) != nil
+    }
+
+    /// Remove everything (for tests).
+    func empty() {
+        if let at = file() { try? FileManager.default.removeItem(at: at.deletingLastPathComponent()) }
+    }
+}
+
 /// The DOT whose log this iPad last got to the Hub.
 struct LastDot: Codable, Equatable {
     let serial: String
@@ -236,15 +297,62 @@ struct DotBunch: Decodable, Equatable {
     let next: String
 }
 
+/// A piece of work the DOT was never given an amount for: he types it, or marks the work a mistake.
+struct DotAmountRow: Decodable, Equatable, Identifiable {
+    let id: String
+    let head: String          // "9:58 AM · BVA 2"
+    let small: String
+    let typed: String         // what he has typed so far
+    let unit: String          // the unit picked, else the product's own, else ""
+    let mistake: Bool
+    let missing: Bool         // still without an amount (and not a mistake)
+    let bad: Bool             // what he typed is not an amount
+}
+
+struct DotAmounts: Decodable, Equatable {
+    let title: String
+    let rows: [DotAmountRow]
+    let ready: Bool
+    let next: String
+}
+
+struct DotDayProduct: Decodable, Equatable {
+    let name: String
+    let amount: String        // "15.5 oz"
+}
+
+struct DotDay: Decodable, Equatable {
+    let label: String         // "Sunday Nov 8, by product"
+    let products: [DotDayProduct]
+}
+
+/// The last screen: "Check, then save".
+struct DotDone: Decodable, Equatable {
+    let title: String
+    let green: String         // "Yes for 5 sources."
+    let counts: String
+    let days: [DotDay]
+    let also: [String]        // what else was in the file, a line each
+    let said: String          // for after the save: "You said Yes for 5 sources: 5 treated, 0 observed."
+    let more: Bool            // the Hub holds more of this DOT's work than one review takes
+}
+
+/// What he typed for a piece of work with no amount (or that he marked it a mistake).
+struct DotFix: Codable, Equatable {
+    var typed = ""
+    var unit = ""
+    var mistake = false
+}
+
 /// One "What was it at?" he has answered: the piece of work, and the sources he put it on (none: not at a source).
-struct DotAtSaid: Equatable {
+struct DotAtSaid: Codable, Equatable {
     let id: String
     let picks: [String]
 }
 
 /// The review's next screen, by the review's own ladder, with every screen's words.
 struct DotStep: Decodable, Equatable {
-    let screen: String        // slots, crumbs, sources, drains, mixed, at, bunch, one, several or end
+    let screen: String        // slots, crumbs, sources, drains, mixed, at, bunch, one, several, amounts or done
     let unit: String
     let products: [DotProduct]
     let slots: DotSlots
@@ -256,11 +364,13 @@ struct DotStep: Decodable, Equatable {
     var several: DotSeveral? = nil
     var at: DotAt? = nil
     var bunch: DotBunch? = nil
+    var amounts: DotAmounts? = nil
+    var done: DotDone? = nil
     let later: Int            // what the review still has to ask that the app does not yet
 }
 
 /// What he has answered so far in the DOT review (the review's own "choices", his Yes and No, and how far he is).
-struct DotSaid: Equatable {
+struct DotSaid: Codable, Equatable {
     var product: [String: String] = [:]       // slot key: product id
     var kind: [String: String] = [:]          // breadcrumb id: source or route
     var drains: [String: Bool] = [:]          // breadcrumb id: did he treat the drains on it
@@ -274,12 +384,17 @@ struct DotSaid: Equatable {
     var kindsDone = false
     var oneDone = false
     var severalAt = 0
+    var fix: [String: DotFix] = [:]           // piece of work: the amount he typed, or a mistake
+    var amountsAsked = false                  // the amounts screen has been shown (it stays until he taps its button)
+    var amountsDone = false
 
     /// As the review file takes it.
     var wire: [String: Any] {
         ["product": product, "kind": kind, "drains": drains, "spotFor": spotFor, "yes": yes,
          "at": at.map { ["id": $0.id, "picks": $0.picks] as [String: Any] }, "bunch": bunch, "bunchEach": bunchEach,
-         "slotsDone": slotsDone, "kindsDone": kindsDone, "oneDone": oneDone, "severalAt": severalAt]
+         "fix": fix.mapValues { ["typed": $0.typed, "unit": $0.unit, "mistake": $0.mistake] as [String: Any] },
+         "slotsDone": slotsDone, "kindsDone": kindsDone, "oneDone": oneDone, "severalAt": severalAt,
+         "amountsAsked": amountsAsked, "amountsDone": amountsDone]
     }
 }
 
@@ -291,10 +406,37 @@ extension DotWork {
     static let noProductsWords = "No products are listed for your district. Tell the office. You can go on without them."
     static let lastTimeWords = "Last time\u{2019}s answers are filled in. Check each one."
     static let pickWords = "Pick the product for each one."
-    static let endTitle = "That is as far as this build goes."
-    static let endWords = "Every question is answered. Nothing has been sent to the Hub: Save is being built next."
-    /// "3 more questions are still to come." What the review asks that the app does not yet.
-    static func laterWords(_ n: Int) -> String { n <= 0 ? "" : (n == 1 ? "1 more question is" : "\(n) more questions are") + " still to be built into the app." }
+    // ---- saving (the review's _saveAll, with the app's own rule: it never says "tap again") ----
+    static let saveWords = "Save"
+    static let savingWords = "Saving\u{2026}"
+    static let savedWords = "Saved."
+    static let keptWords = "No signal. Your answers are kept on this iPad. They send by themselves when there is signal."
+    static let busyKeptWords = "The Hub is busy. Your answers are kept on this iPad. They send by themselves within the hour."
+    static let tooLateWords = "Too late to save these answers. You will be asked again after your next upload."
+    static let notKeptWords = "This iPad would not keep your answers. Nothing was saved. Free some space and tap Save again."
+    static let moreWords = "More of this DOT\u{2019}s work is waiting for your answers."
+    static let finishWords = "Finish"
+    static let mistakeWords = "This was a mistake"
+    static let undoWords = "Undo"
+    static let mistakeNote = "Marked a mistake. It will not be counted."
+    static let amountHint = "How much?"
+    static let unitHint = "Unit"
+    static let badAmountWords = "Enter the amount as a number, like 0.5"
+    /// "The Hub did not keep 2 answers. Tell the office. The rest is saved."
+    static func refusedWords(_ n: Int) -> String { n <= 0 ? "" : "The Hub did not keep " + (n == 1 ? "1 answer" : "\(n) answers") + ". Tell the office. The rest is saved." }
+    /// The strip's line while answers wait on this iPad (the review is not opened again until they have gone:
+    /// until the Hub has them it would hand the same work over a second time).
+    static func waitingLine(_ work: Int, name: String) -> String {
+        work <= 0 ? "" : (name.isEmpty ? "DOT" : name) + ": your answers for " + (work == 1 ? "1 piece of work" : "\(work) pieces of work") + " are kept on this iPad. They send by themselves when there is signal."
+    }
+
+    /// What became of a save, in his words.
+    static func result(_ t: DotTally, said: String, more: Bool) -> DotResult {
+        if t.waiting > 0 { return DotResult(words: t.busy ? busyKeptWords : keptWords, small: said, good: false, refused: "", more: false) }
+        if t.tooLate > 0 && t.saved == 0 { return DotResult(words: tooLateWords, small: "", good: false, refused: "", more: false) }
+        return DotResult(words: savedWords, small: said, good: true, refused: refusedWords(t.refused), more: more)
+    }
+
 
     /// "Check DOT-4A08 work"
     static func checkWords(_ name: String) -> String { name.isEmpty ? checkWords : "Check " + name + " work" }

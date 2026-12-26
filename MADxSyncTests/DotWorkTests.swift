@@ -178,7 +178,7 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(several.next, "Next")
         said.severalAt = 1
         step = try XCTUnwrap(try book.dotStep(said))
-        XCTAssertEqual(step.screen, "end")
+        XCTAssertEqual(step.screen, "done", "every question answered and no amount missing: the last screen")
         XCTAssertNil(step.several)
     }
 
@@ -252,7 +252,7 @@ final class DotWorkTests: XCTestCase {
         // The map follows: the press, and (in a book holding none of the iPad's sources) no letter.
         XCTAssertEqual(try XCTUnwrap(try book.dotLook(said)).path, [])
         said.at.append(DotAtSaid(id: "pC", picks: []))
-        XCTAssertEqual(try XCTUnwrap(try book.dotStep(said)).screen, "end", "not at a source: his No stands, and there is nothing left to ask")
+        XCTAssertEqual(try XCTUnwrap(try book.dotStep(said)).screen, "done", "not at a source: his No stands, and there is nothing left to ask")
     }
 
     func testThePutButtonAndWhatGoesToTheReviewFile() {
@@ -267,6 +267,143 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(at?.count, 2)
         XCTAssertEqual(at?[0]["picks"] as? [String], ["a", "b"], "in the order he answered")
         XCTAssertEqual(at?[1]["picks"] as? [String], [])
+    }
+
+    // ---- amounts, the last screen, and saving (App 23a) ----
+
+    // work4, and one more spot treatment in the first field that the DOT was never given an amount for.
+    private let work5 = #"""
+{"ok":true,"unit_name":"DOT-E4F5","products":[{"id":"p1","name":"Made-up product","unit":"oz"}],"sources":{"fields":[{"id":"F0","name":"F0","points":[[35.99986263736264,-119.50016921867676],[35.99986263736264,-119.49983078132324],[36.00013736263736,-119.49983078132324],[36.00013736263736,-119.50016921867676]]},{"id":"F1","name":"F1","points":[[35.99986263736264,-119.49678484514159],[35.99986263736264,-119.49644640778808],[36.00013736263736,-119.49644640778808],[36.00013736263736,-119.49678484514159]]},{"id":"F4","name":"F4","points":[[35.99986263736264,-119.48663172453611],[35.99986263736264,-119.4862932871826],[36.00013736263736,-119.4862932871826],[36.00013736263736,-119.48663172453611]]},{"id":"F9","name":"F9","points":[[35.99986263736264,-119.46920220083004],[35.99986263736264,-119.46886376347652],[36.00013736263736,-119.46886376347652],[36.00013736263736,-119.46920220083004]]}],"polylines":[{"id":"L1","name":"L1","points":[[36.00002747252747,-119.49678484514159],[36.00002747252747,-119.49644640778808]]},{"id":"L9","name":"L9","points":[[35.99989010989011,-119.46866070106441],[36.00010989010989,-119.46866070106441]]}],"pointSites":[],"drains":[{"id":"D4","name":"D4","lat":36,"lon":-119.486428662124},{"id":"D6","name":"D6","lat":36,"lon":-119.47965991505369},{"id":"D7","name":"D7","lat":36,"lon":-119.47959222758298},{"id":"DA","name":"DA","lat":36,"lon":-119.4593705957104},{"id":"DB","name":"DB","lat":36,"lon":-119.45933675197504}]},"drain_near_feet":0,"drain_map_feet":0,"map_near":[],"slot_names":[],"source_pick_feet":300,"presses":[{"id":"p0","power_up":1,"row_no":1,"time":"2026-11-08T17:00:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.5,"weak_fix":false,"tags":[]},{"id":"p1","power_up":1,"row_no":1,"time":"2026-11-08T17:10:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.49661562646484,"weak_fix":false,"tags":[]},{"id":"p4","power_up":1,"row_no":1,"time":"2026-11-08T17:40:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.48646250585935,"weak_fix":false,"tags":[]},{"id":"p9","power_up":1,"row_no":1,"time":"2026-11-08T17:45:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.46954063818355,"weak_fix":false,"tags":[]},{"id":"pA","power_up":1,"row_no":1,"time":"2026-11-08T17:50:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.45938751757807,"weak_fix":false,"tags":[]},{"id":"pB","power_up":1,"row_no":1,"time":"2026-11-08T17:51:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.45935367384271,"weak_fix":false,"tags":[]},{"id":"pC","power_up":1,"row_no":1,"time":"2026-11-08T17:55:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.46903298215328,"weak_fix":false,"tags":[]},{"id":"pM","power_up":1,"row_no":1,"time":"2026-11-08T17:58:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":null,"unit":null,"method":"hand_can","amount_said":false,"lat":36,"lon":-119.49996615626465,"weak_fix":false,"tags":[]}],"breadcrumbs":[{"id":"c6","started_at":"2026-11-08T18:00:00Z","ended_at":"2026-11-08T18:10:00.000Z","kind":"source","slot":1,"method":"truck","reach_ft":25,"amount":1,"unit":"gal","amount_said":true,"mistake":false,"finished":true,"points":[[36,-119.47969375878904],[36,-119.47955838384763]],"weak_points":0,"tags":[],"sources_looked_up":true},{"id":"c8","started_at":"2026-11-08T18:30:00Z","ended_at":"2026-11-08T18:40:00.000Z","kind":"route","slot":1,"method":"truck","reach_ft":25,"amount":1,"unit":"gal","amount_said":true,"mistake":false,"finished":true,"points":[[36,-119.47292501171871],[36,-119.4727896367773]],"weak_points":0,"tags":[],"sources_looked_up":false}]}
+"""#
+
+    /// Everything answered up to the amounts screen.
+    private func answered(_ book: FieldBook) throws -> DotSaid {
+        var said = DotSaid(product: try XCTUnwrap(try book.dotOpen(Data(work5.utf8))))
+        said.slotsDone = true; said.kindsDone = true; said.drains["c6"] = false; said.spotFor["p4"] = "others"
+        said.at.append(DotAtSaid(id: "p9", picks: ["F9"]))
+        said.yes = ["pA": ["DA": true, "DB": false], "pB": ["DA": true, "DB": false]]
+        let one = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(one.screen, "one")
+        said.yes = DotWork.ticksSaid(one.one.rows, said); said.oneDone = true
+        said.yes["p1"] = ["F1": true, "L1": false]; said.severalAt = 1
+        return said
+    }
+
+    func testAnAmountTheDotWasNeverGivenMustBeTypedOrTheWorkMarkedAMistake() throws {
+        let book = try FieldBook()
+        var said = try answered(book)
+        var step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "amounts")
+        var amounts = try XCTUnwrap(step.amounts)
+        XCTAssertEqual(amounts.title, "One amount is missing")
+        XCTAssertEqual(amounts.rows.map { $0.id }, ["pM"])
+        XCTAssertTrue(amounts.rows[0].small.hasSuffix("No amount was entered on the DOT."), amounts.rows[0].small)
+        XCTAssertFalse(amounts.ready)
+        XCTAssertTrue(amounts.next.hasPrefix("Enter the amount for ") && amounts.next.hasSuffix(" first"), amounts.next)
+        XCTAssertNil(try book.dotSends(said), "nothing can be sent until the review is at its last screen")
+        // Not a number: said so, and still missing.
+        said.fix["pM"] = DotFix(typed: "abc", unit: "oz"); said.amountsAsked = true
+        amounts = try XCTUnwrap(try XCTUnwrap(try book.dotStep(said)).amounts)
+        XCTAssertTrue(amounts.rows[0].bad)
+        XCTAssertFalse(amounts.ready)
+        // A number with no unit is not an amount yet.
+        said.fix["pM"] = DotFix(typed: "1.5", unit: "")
+        XCTAssertFalse(try XCTUnwrap(try XCTUnwrap(try book.dotStep(said)).amounts).ready)
+        // A number (a comma for the point is taken) and a unit: ready. The screen stays until he taps its button.
+        said.fix["pM"] = DotFix(typed: "1,5", unit: "oz")
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "amounts")
+        amounts = try XCTUnwrap(step.amounts)
+        XCTAssertTrue(amounts.ready)
+        XCTAssertEqual(amounts.next, "Next")
+        XCTAssertEqual(amounts.rows.count, 1, "the one he just filled in is still shown")
+        said.amountsDone = true
+        XCTAssertEqual(try XCTUnwrap(try book.dotStep(said)).screen, "done")
+        // Marked a mistake instead: nothing is missing, and the last screen says it is left out.
+        said.fix["pM"] = DotFix(typed: "", unit: "", mistake: true)
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "done")
+        XCTAssertTrue(try XCTUnwrap(step.done).also.contains("1 mistake left out."))
+    }
+
+    func testTheLastScreenAndWhatGoesToTheHub() throws {
+        let book = try FieldBook()
+        var said = try answered(book)
+        said.fix["pM"] = DotFix(typed: "1.5", unit: "oz"); said.amountsAsked = true; said.amountsDone = true
+        let done = try XCTUnwrap(try XCTUnwrap(try book.dotStep(said)).done)
+        XCTAssertEqual(done.title, "Check, then save")
+        XCTAssertEqual(done.green, "Yes for 5 sources.", "eight Yes answers on five different sources: a source is counted once")
+        XCTAssertEqual(done.said, "You said Yes for 5 sources: 5 treated, 0 observed.")
+        XCTAssertFalse(done.more)
+        XCTAssertEqual(done.days.count, 1)
+        XCTAssertTrue(done.days[0].label.hasSuffix(", by product"), done.days[0].label)
+        XCTAssertEqual(done.days[0].products.map { $0.amount }.sorted(), ["15.5 oz", "2 gal"], "seven presses at 2 oz and the typed 1.5; two breadcrumbs at 1 gal")
+        XCTAssertTrue(done.also.contains("1 fog/WALS route. A route turns no source green."))
+        XCTAssertTrue(done.also.contains("1 piece of work you put on a source close by yourself: saved as Yes for it."))
+        // What is sent: one line for EVERY piece of work he was handed, and his Yes and No.
+        let sends = try XCTUnwrap(try book.dotSends(said))
+        XCTAssertEqual(sends.count, 1)
+        XCTAssertEqual(sends[0].work, 10)
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: sends[0].body) as? [String: Any])
+        XCTAssertEqual(Set(body.keys), ["slots", "work", "sources", "added"])
+        let work = try XCTUnwrap(body["work"] as? [[String: Any]])
+        XCTAssertEqual(work.compactMap { $0["id"] as? String }, ["p0", "p1", "p4", "p9", "pA", "pB", "pC", "pM", "c6", "c8"])
+        let typed = try XCTUnwrap(work.first { ($0["id"] as? String) == "pM" })
+        XCTAssertEqual(typed["amount"] as? Double, 1.5)
+        XCTAssertEqual(typed["unit"] as? String, "oz")
+        let crumb = try XCTUnwrap(work.first { ($0["id"] as? String) == "c6" })
+        XCTAssertEqual(crumb["kind"] as? String, "source")
+        XCTAssertEqual(crumb["drains"] as? Bool, false, "the one answer for all the drains on its path")
+        let sources = try XCTUnwrap(body["sources"] as? [[String: Any]])
+        let yes = Set(sources.filter { ($0["treated"] as? Bool) == true }.compactMap { (($0["id"] as? String) ?? "") + ">" + (($0["source_id"] as? String) ?? "") })
+        XCTAssertEqual(yes, ["p0>F0", "pM>F0", "p1>F1", "p4>F4", "p9>F9", "pA>DA", "pB>DA", "pC>F9"])
+        XCTAssertTrue(sources.contains { ($0["id"] as? String) == "p4" && ($0["source_id"] as? String) == "D4" && ($0["treated"] as? Bool) == false },
+                      "what the press was NOT for is a No, as its question said")
+    }
+
+    func testHowASaveWentInHisWords() {
+        let said = "You said Yes for 6 sources: 6 treated, 0 observed."
+        XCTAssertEqual(DotWork.result(DotTally(saved: 10), said: said, more: false), DotResult(words: "Saved.", small: said, good: true, refused: "", more: false))
+        XCTAssertEqual(DotWork.result(DotTally(saved: 10, refused: 2), said: said, more: true).refused, "The Hub did not keep 2 answers. Tell the office. The rest is saved.")
+        XCTAssertTrue(DotWork.result(DotTally(saved: 10), said: said, more: true).more)
+        let kept = DotWork.result(DotTally(waiting: 10), said: said, more: true)
+        XCTAssertEqual(kept.words, "No signal. Your answers are kept on this iPad. They send by themselves when there is signal.")
+        XCTAssertFalse(kept.good)
+        XCTAssertFalse(kept.more, "more work is not offered while answers wait")
+        XCTAssertEqual(DotWork.result(DotTally(waiting: 10, busy: true), said: said, more: false).words, DotWork.busyKeptWords)
+        XCTAssertEqual(DotWork.result(DotTally(tooLate: 10), said: said, more: false).words, "Too late to save these answers. You will be asked again after your next upload.")
+        XCTAssertEqual(DotWork.result(DotTally(saved: 5, tooLate: 5), said: said, more: false).words, "Saved.")
+        // He is never told to tap again.
+        for words in [DotWork.keptWords, DotWork.busyKeptWords, DotWork.tooLateWords, DotWork.waitingLine(3, name: "DOT-E4F5")] {
+            XCTAssertFalse(words.lowercased().contains("tap "), words)
+        }
+        XCTAssertEqual(DotWork.waitingLine(1, name: "DOT-E4F5"), "DOT-E4F5: your answers for 1 piece of work are kept on this iPad. They send by themselves when there is signal.")
+        XCTAssertEqual(DotWork.waitingLine(0, name: "DOT-E4F5"), "")
+    }
+
+    func testAnswersAreKeptOnTheIPad() throws {
+        // The sends waiting to go.
+        let queue = DotQueue(shelf: "test-dot-queue")
+        queue.empty()
+        XCTAssertEqual(queue.load(), [])
+        let one = DotSend(id: "a", serial: "A0B1C2D3E4F5", upload: "u1", key: "k1", body: Data(#"{"work":[]}"#.utf8), work: 3)
+        let two = DotSend(id: "b", serial: "A0B1C2D3E4F5", upload: "u1", key: "k1", body: Data("{}".utf8), work: 1)
+        XCTAssertTrue(queue.save([one, two]))
+        XCTAssertEqual(queue.load(), [one, two], "in the order they were saved")
+        queue.empty()
+        XCTAssertEqual(queue.load(), [])
+        // What he was in the middle of: every part of it comes back.
+        var said = DotSaid(product: ["2026-11-08|2": "p1"])
+        said.kind["c8"] = "source"; said.drains["c6"] = false; said.spotFor["p4"] = "others"
+        said.at = [DotAtSaid(id: "p9", picks: ["F9"])]; said.yes["p0"] = ["F0": true]; said.ticks["pC"] = false
+        said.bunch["pA"] = ["DA": true]; said.bunchEach["pA"] = true
+        said.fix["pM"] = DotFix(typed: "1.5", unit: "oz"); said.slotsDone = true; said.severalAt = 2; said.amountsAsked = true
+        let kept = DotKept(upload: "u1", said: said)
+        let shelf = HubShelves.dotSaid("test-dot-said")
+        XCTAssertTrue(shelf.save("A0B1C2D3E4F5", kept))
+        XCTAssertEqual(shelf.load("A0B1C2D3E4F5"), kept)
+        shelf.remove("A0B1C2D3E4F5")
+        XCTAssertNil(shelf.load("A0B1C2D3E4F5"))
     }
 
     func testShowMeTheMapFollowsTheQuestionOnTheScreen() throws {
@@ -298,13 +435,10 @@ final class DotWorkTests: XCTestCase {
     func testTheSmallParts() {
         XCTAssertEqual(DotWork.groups([]).count, 0)
         XCTAssertEqual(DotWork.groups((1...45).map { "c\($0)" }).map { $0.count }, [20, 20, 5], "no more in one ask than the Hub takes")
-        XCTAssertEqual(DotWork.laterWords(0), "")
-        XCTAssertEqual(DotWork.laterWords(1), "1 more question is still to be built into the app.")
-        XCTAssertEqual(DotWork.laterWords(3), "3 more questions are still to be built into the app.")
         var said = DotSaid()
         said.kind["c1"] = "route"; said.drains["c1"] = true; said.severalAt = 2
         let wire = said.wire
-        XCTAssertEqual(Set(wire.keys), ["product", "kind", "drains", "spotFor", "yes", "at", "bunch", "bunchEach", "slotsDone", "kindsDone", "oneDone", "severalAt"])
+        XCTAssertEqual(Set(wire.keys), ["product", "kind", "drains", "spotFor", "yes", "at", "bunch", "bunchEach", "fix", "slotsDone", "kindsDone", "oneDone", "severalAt", "amountsAsked", "amountsDone"])
         XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: wire))
         XCTAssertEqual(wire["severalAt"] as? Int, 2)
     }
