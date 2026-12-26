@@ -182,6 +182,32 @@ final class DotWorkTests: XCTestCase {
         XCTAssertNil(step.several)
     }
 
+    func testShowMeTheMapFollowsTheQuestionOnTheScreen() throws {
+        let book = try FieldBook()
+        var said = DotSaid(product: try XCTUnwrap(try book.dotOpen(Data(work3.utf8))))
+        said.slotsDone = true; said.kindsDone = true
+        // The drains question is about a breadcrumb: the map gets its path. (This book holds none of the iPad's
+        // sources, so no source is marked: only a source the iPad holds can be.)
+        var look = try XCTUnwrap(try book.dotLook(said))
+        XCTAssertEqual(look.path.count, 2, "the path he walked")
+        XCTAssertEqual(look.marks, [])
+        XCTAssertEqual(look.lat, look.path[1][0], accuracy: 0.000001)
+        // "What was this for?" is about a press: one place, no path.
+        said.drains["c6"] = false
+        look = try XCTUnwrap(try book.dotLook(said))
+        XCTAssertEqual(look.path, [])
+        // A row of the ticked list, by its own id; then the several-sources question on the screen.
+        said.spotFor["p4"] = "others"
+        let p0 = try XCTUnwrap(try book.dotLook(said, work: "p0"))
+        said.oneDone = true
+        let p1 = try XCTUnwrap(try book.dotLook(said))
+        XCTAssertNotEqual(p0.lon, p1.lon, "two pieces of work, two places")
+        // Past the last question there is nothing to show.
+        said.severalAt = 1
+        XCTAssertNil(try book.dotLook(said))
+        XCTAssertNil(try FieldBook().dotLook(DotSaid()), "no review open")
+    }
+
     func testTheSmallParts() {
         XCTAssertEqual(DotWork.groups([]).count, 0)
         XCTAssertEqual(DotWork.groups((1...45).map { "c\($0)" }).map { $0.count }, [20, 20, 5], "no more in one ask than the Hub takes")

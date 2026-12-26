@@ -321,7 +321,12 @@ struct FieldMapScreen: View {
         // The Hub took a DOT's log: ask it for that DOT's work. And once when the map opens.
         .onChange(of: units.dotDelivered) { _, _ in Task { await store.askDot(units.lastDot) } }
         .task { await store.askDot(units.lastDot) }
-        .sheet(isPresented: $dotOpen) { DotSheet(store: store, close: { dotOpen = false }) }
+        .sheet(isPresented: $dotOpen) {
+            DotSheet(store: store, close: { dotOpen = false }, showMap: { work in
+                // The question steps aside and the map shows that piece of work; one button brings the question back.
+                if store.dotShowMap(work: work) { store.picked = nil; sheet = nil; dotOpen = false }
+            })
+        }
         // And every ten seconds while the map is up, in case there is something to send or a try failed.
         // (Nothing is asked of the Hub unless there is a reason: HubRound.due.)
         .task {
@@ -371,11 +376,24 @@ struct FieldMapScreen: View {
 
     /// Is he adding a source or dropping a flag, or is the card of a waiting source or a flag open?
     private var toolOpen: Bool {
-        addStep != nil || flagStep != nil || store.pendingSource(pendingOpen) != nil || store.flag(flagOpen) != nil
+        store.dotLook != nil || addStep != nil || flagStep != nil || store.pendingSource(pendingOpen) != nil || store.flag(flagOpen) != nil
     }
 
     @ViewBuilder private var toolPanel: some View {
-        if addStep != nil {
+        if store.dotLook != nil {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(DotWork.mapNote).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                Button(action: { store.dotHideMap(); dotOpen = true }) {
+                    Text(DotWork.backToWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
+                        .frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .accessibilityIdentifier("dot-map-back")
+            }
+            .padding(14).frame(maxWidth: 520, alignment: .leading)
+            .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+            .padding(.horizontal, 12)
+        } else if addStep != nil {
             AddFlow(store: store, step: $addStep, draft: $addDraft)
         } else if flagStep != nil {
             FlagFlow(store: store, step: $flagStep, at: $flagAt)
@@ -508,6 +526,7 @@ struct FieldMapScreen: View {
     /// its letter: the same letter and colour as its row on the answer screen.
     private var lookAt: MapLook? {
         if store.showUnits { return nil }
+        if let dot = store.dotLook { return dot }
         if sheet == .mixed, let spray = store.toAnswer.mixed.first { return store.look(spray, spray.sources) }
         if sheet == .at, let spray = store.toAnswer.none.first { return store.look(spray, spray.near ?? []) }
         return nil

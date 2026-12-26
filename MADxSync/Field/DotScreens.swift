@@ -17,6 +17,7 @@ import SwiftUI
 struct DotSheet: View {
     @ObservedObject var store: FieldStore
     let close: () -> Void
+    var showMap: (String) -> Void = { _ in }      // "Show me the map" for a piece of work ("": the one on the screen)
 
     @State private var nudged = false     // he tapped Next too early: the ones still waiting are marked
 
@@ -148,6 +149,10 @@ struct DotSheet: View {
                 .padding(.vertical, 8)
             }
             .accessibilityIdentifier("dot-tick-" + row.id)
+            Button(action: { showMap(row.id) }) {
+                Text(DotWork.mapWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.go).padding(.leading, 40)
+            }
+            .accessibilityIdentifier("dot-map-" + row.id)
         }
         next(store.dotTickWords(on, of: o.rows.count), ready: true) { said in
             said.yes = DotWork.ticksSaid(o.rows, said)
@@ -173,6 +178,7 @@ struct DotSheet: View {
         band("\(d.count)", d.band, d.small)
         title(d.title)
         words(d.line)
+        mapButton("")
         Text(d.ask).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 10) {
             pick("No", on: false, id: "dot-drains-no") { store.dot(forward: true) { $0.drains[d.id] = false } }
@@ -187,6 +193,7 @@ struct DotSheet: View {
         band("\(m.count)", m.band, m.small)
         title(m.title)
         words(m.line)
+        mapButton("")
         Text(m.ask).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text)
         ForEach(m.options) { option in
             Button(action: { store.dot(forward: true) { said in for id in m.ids { said.spotFor[id] = option.value } } }) {
@@ -207,6 +214,7 @@ struct DotSheet: View {
         band("\(s.count)", s.band, "")
         title(s.title)
         words(s.line)
+        mapButton("")
         Text(s.ask + " " + s.hint).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
         ForEach(s.rows) { row in
             HStack(spacing: 12) {
@@ -251,6 +259,14 @@ struct DotSheet: View {
             if ready { nudged = false; store.dot(forward: true, done) } else { nudged = true }
         }
         .padding(.top, 8)
+    }
+    private func mapButton(_ work: String) -> some View {
+        Button(action: { showMap(work) }) {
+            HStack(spacing: 8) { Image(systemName: "map"); Text(DotWork.mapWords) }
+                .font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.text)
+                .frame(maxWidth: .infinity, minHeight: 48).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+        }
+        .accessibilityIdentifier("dot-map")
     }
     /// The band over a question: a number, what it counts, and a smaller line.
     private func band(_ number: String, _ words: String, _ small: String) -> some View {

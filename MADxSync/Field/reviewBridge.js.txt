@@ -159,12 +159,13 @@ var MADxReview = (function () {
         //            the letter stands INSIDE it (two fields that share an edge would otherwise share a letter)
         marks: function (midText, listText) {
             var mid = JSON.parse(midText), out = [];
-            var kindOf = { polygon: 'polygon', polyline: 'polyline', ps: 'ps' };
+            // (sd: the district's second kind of point. A truck is never asked about one; a DOT's review is. App 22b.)
+            var kindOf = { polygon: 'polygon', polyline: 'polyline', ps: 'ps', sd: 'sd' };
             JSON.parse(listText).forEach(function (want) {
                 var held = MADxField._items().filter(function (it) { return it.kind === kindOf[want.type] && String(it.source.id).toLowerCase() === String(want.id).toLowerCase(); })[0];
                 if (!held) return;
                 var s = held.source, pts = shapePoints(s.g), at = null, closed = want.type === 'polygon';
-                if (want.type === 'ps') {
+                if (want.type === 'ps' || want.type === 'sd') {
                     at = (s.lat != null && s.lon != null && isFinite(Number(s.lat)) && isFinite(Number(s.lon))) ? [Number(s.lat), Number(s.lon)] : (pts[0] || null);
                     pts = [];
                 } else {

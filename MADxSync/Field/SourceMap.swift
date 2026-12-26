@@ -246,6 +246,7 @@ struct MapLook: Equatable {
     let lat: Double
     let lon: Double
     var marks: [MapMark] = []
+    var path: [[Double]] = []       // a DOT's breadcrumb: the path he walked, each lat then lon (dark, dashed)
 }
 
 /// A letter standing on the map (or, with no letter, the spray itself).
@@ -673,6 +674,12 @@ struct SourceMap: UIViewRepresentable {
                 pin.letter = one.letter; pin.color = one.color
                 markPins.append(pin)
             }
+            let walked = look.path.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
+            if walked.count >= 2 {
+                let piece = MKPolyline(coordinates: walked, count: walked.count)
+                piece.title = "draft"               // (drawn as the source he is building is: dark and dashed)
+                markOverlays.append(piece)
+            }
             let spray = MarkPin()               // (no letter: the spray itself)
             spray.coordinate = middle
             markPins.append(spray)
@@ -682,6 +689,7 @@ struct SourceMap: UIViewRepresentable {
             let least = 90 * MKMapPointsPerMeterAtLatitude(look.lat)
             var all = MKMapRect(origin: MKMapPoint(middle), size: MKMapSize(width: 0, height: 0))
             for pin in markPins { all = all.union(MKMapRect(origin: MKMapPoint(pin.coordinate), size: MKMapSize(width: 0, height: 0))) }
+            for place in walked { all = all.union(MKMapRect(origin: MKMapPoint(place), size: MKMapSize(width: 0, height: 0))) }
             let grow = max(0, least - all.size.width) / 2, growTall = max(0, least - all.size.height) / 2
             all = all.insetBy(dx: -grow, dy: -growTall)
             let under = max(0, min(map.bounds.height * 0.6, map.bounds.height - 160))

@@ -138,6 +138,8 @@ final class FieldStore: ObservableObject {
     /// Why a breadcrumb's sources could not be fetched ("" when they were, or nothing was asked). `dotGetting`: being fetched now.
     @Published private(set) var dotTrouble = ""
     @Published private(set) var dotGetting = false
+    /// "Show me the map": the piece of DOT work the main map is showing now (nil: none).
+    @Published private(set) var dotLook: MapLook?
     /// Can he step back a screen?
     @Published private(set) var dotCanBack = false
     /// The sources waiting for the office (Field/AddSource.swift), less his own still on this iPad. nil: not told yet.
@@ -244,7 +246,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotStep = nil; dotSaid = DotSaid(); dotData = nil; dotOpened = nil; dotPass = nil; dotBefore = []; dotCanBack = false; dotTrouble = ""; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotStep = nil; dotSaid = DotSaid(); dotData = nil; dotOpened = nil; dotPass = nil; dotBefore = []; dotCanBack = false; dotTrouble = ""; dotLook = nil; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -674,6 +676,14 @@ final class FieldStore: ObservableObject {
         dotTrouble = ""
         showDot()
     }
+
+    /// "Show me the map" for the piece of work on the screen (or the one named). False: there is nothing to show.
+    func dotShowMap(work: String = "") -> Bool {
+        guard let book = book, let look = try? book.dotLook(dotSaid, work: work) else { return false }
+        dotLook = look
+        return true
+    }
+    func dotHideMap() { dotLook = nil }
 
     func dotTickWords(_ ticked: Int, of all: Int) -> String { book?.dotTickWords(ticked, of: all) ?? "" }
 

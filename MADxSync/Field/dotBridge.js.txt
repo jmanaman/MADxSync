@@ -157,6 +157,35 @@ var MADxDot = (function () {
             out.screen = 'end';
             return JSON.stringify(out);
         },
+        // "SHOW ME THE MAP" (App 22b). The piece of work the screen asks about, for the app's own map: where he pressed
+        // or the path he walked, and each source in the question with the screen's own letter and colour (a source the
+        // question does not letter is a plain dot in the review's colour for its kind). A map to LOOK at: it answers
+        // nothing. idText: the piece of work ("" : the one the screen is about). Gives { mid, path, marks }, or null.
+        // The letters are placed by the truck review's own marks() (reviewBridge.js.txt): only sources the iPad holds.
+        look: function (saidText, idText) {
+            if (!held) return 'null';
+            var st = JSON.parse(saidText) || {}, choices = blank(), data = held;
+            choices.product = st.product || {}; choices.kind = st.kind || {}; choices.drains = st.drains || {}; choices.spotFor = st.spotFor || {};
+            var plan = DotReview.plan(data, choices), id = String(idText || ''), dot = '\u2022';
+            var points = [], sources = [];
+            var plain = function (list, color) { return list.map(function (s) { return { id: s.id, type: s.type || 'sd', letter: dot, color: color }; }); };
+            var lettered = function (list) { return list.map(function (s) { return { id: s.id, type: s.type, letter: s.letter || dot, color: s.color || DotReview.OTHER_COLOR }; }); };
+            var find = function (list) { return list.filter(function (i) { return i.id === id; })[0]; };
+            var item = find(plan.one) || find(plan.several);
+            var group = !item && plan.mixedToAsk.length && (!id || plan.mixedToAsk[0].items.some(function (i) { return i.id === id; })) && !plan.drainsToAsk.length ? plan.mixedToAsk[0] : null;
+            if (item) { points = item.points; sources = lettered(item.sources); }
+            else if (plan.drainsToAsk.length && (!id || plan.drainsToAsk[0].id === id)) { points = plan.drainsToAsk[0].points; sources = plain(plan.drainsToAsk[0].drains, DotReview.DRAIN_COLOR); }
+            else if (group) { points = group.items.map(function (i) { return i.points[0]; }); sources = plain(group.others, DotReview.OTHER_COLOR).concat(plain(group.drains, DotReview.DRAIN_COLOR)); }
+            else {
+                var at = Number(st.severalAt) || 0;
+                if (at >= plan.several.length) return 'null';
+                points = plan.several[at].points; sources = lettered(plan.several[at].sources);
+            }
+            points = (points || []).filter(function (p) { return p && p.length === 2 && isFinite(Number(p[0])) && isFinite(Number(p[1])); });
+            if (!points.length) return 'null';
+            var mid = points[Math.floor(points.length / 2)];
+            return JSON.stringify({ mid: mid, path: points.length > 1 ? points : [], marks: JSON.parse(MADxReview.marks(JSON.stringify(mid), JSON.stringify(sources))) });
+        },
         // The sources for breadcrumbs he changed from route to source, added to the work held here. gotText: the Hub's
         // answer to dot_review_data asked with also_source (as it came). (The review's own fetchSourcesFor.)
         // lastText: "true" on the last answer: a breadcrumb the Hub would still not look up is then never asked for

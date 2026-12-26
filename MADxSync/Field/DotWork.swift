@@ -242,6 +242,9 @@ extension DotWork {
     /// Is this piece of work ticked? His own change, else how the review starts it.
     static func ticked(_ row: DotOneRow, _ said: DotSaid) -> Bool { said.ticks[row.id] ?? row.ticked }
 
+    static let mapWords = "Show me the map"
+    static let backToWords = "Back to the question"
+    static let mapNote = "Your DOT work and the sources it asks about. Look only: answer on the question."
     static let gettingWords = "Getting the sources\u{2026}"
     static let noSignalWords = "No signal. The sources could not be fetched. Try again when you have signal."
     static let busyWords = "The Hub is busy. The sources could not be fetched. Try again in an hour."

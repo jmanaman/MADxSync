@@ -416,6 +416,10 @@ final class FieldBook {
         guard let data = text.data(using: .utf8), let all = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
             throw RuleBook.Failure(words: "The spray review gave letters the app could not read.")
         }
+        return FieldBook.markList(all)
+    }
+
+    private static func markList(_ all: [[String: Any]]) -> [MapMark] {
         var out: [MapMark] = []
         for one in all {
             guard let at = FieldBook.place(one["at"]) else { continue }
@@ -423,6 +427,17 @@ final class FieldBook {
                                outline: FieldBook.path(one["points"] ?? []), closed: (one["closed"] as? Bool) ?? false))
         }
         return out
+    }
+
+    /// "Show me the map" in the DOT review: where the map looks for the piece of work on the screen (or the one
+    /// named), with each source in the question marked. Nothing when there is nothing to show.
+    func dotLook(_ said: DotSaid, work: String = "") throws -> MapLook? {
+        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("look", [wire, work], doing: "placing the DOT's work on the map", on: "MADxDot")
+        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let mid = FieldBook.place(top["mid"]) else { return nil }
+        let path = ((top["path"] as? [Any]) ?? []).compactMap { FieldBook.place($0) }.map { [$0.latitude, $0.longitude] }
+        return MapLook(lat: mid.latitude, lon: mid.longitude, marks: FieldBook.markList((top["marks"] as? [[String: Any]]) ?? []), path: path)
     }
 
     // MARK: - Inside
