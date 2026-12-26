@@ -72,12 +72,20 @@ final class SpotsTests: XCTestCase {
 
     // MARK: - Which stand
 
-    func testAMarkStandsForSevenDaysOrUntilItIsTakenBack() {
-        XCTAssertTrue(Spots.stands(spot(1), now: noon))
-        XCTAssertTrue(Spots.stands(spot(1, sent: true, at: "2026-12-17T12:30:00.000Z"), now: noon), "six days and most of a seventh")
-        XCTAssertFalse(Spots.stands(spot(1, sent: true, at: "2026-12-17T11:30:00.000Z"), now: noon), "more than seven days")
-        XCTAssertFalse(Spots.stands(spot(1, sent: true, back: true), now: noon))
-        XCTAssertFalse(Spots.stands(spot(1, at: "not a time"), now: noon))
+    func testAMarkStandsOnTheDayItWasMadeOrUntilItIsTakenBack() {
+        // A new day is a clean map (Dec 26 2026). The day is the iPad's own.
+        XCTAssertTrue(Spots.stands(spot(1), now: noon, calendar: utc))
+        XCTAssertTrue(Spots.stands(spot(1, sent: true, at: "2026-12-24T00:00:30.000Z"), now: noon, calendar: utc), "just after midnight, the same day")
+        XCTAssertFalse(Spots.stands(spot(1, sent: true, at: "2026-12-23T23:59:30.000Z"), now: noon, calendar: utc), "yesterday, by half a minute")
+        XCTAssertFalse(Spots.stands(spot(1, at: "2026-12-23T23:59:30.000Z"), now: noon, calendar: utc), "not at the Hub yet: still not drawn (it is still sent)")
+        XCTAssertFalse(Spots.stands(spot(1, sent: true, back: true), now: noon, calendar: utc))
+        XCTAssertFalse(Spots.stands(spot(1, at: "not a time"), now: noon, calendar: utc))
+        // The same moment is another day somewhere else: 11 PM on the 23rd in Los Angeles is the 24th in UTC.
+        var pacific = Calendar(identifier: .gregorian)
+        pacific.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .current
+        let late = spot(1, at: "2026-12-24T07:00:00.000Z")
+        XCTAssertTrue(Spots.stands(late, now: noon, calendar: utc))
+        XCTAssertFalse(Spots.stands(late, now: at("2026-12-24T20:00:00Z"), calendar: pacific), "made at 11 PM on the 23rd there; it is noon on the 24th")
     }
 
     func testOnlyTheMarksOfTheLoginThatMadeThem() {
@@ -90,10 +98,10 @@ final class SpotsTests: XCTestCase {
         let all = [spot(1), spot(2, sent: true)]
         XCTAssertEqual(Spots.takeBack(all, all[0]).map { $0.id }, ["id-2"], "the Hub never got it: it is forgotten")
         XCTAssertEqual(Spots.takeBack(all, all[1]).map { $0.back }, [false, true], "the Hub holds it: kept, to tell the Hub")
-        let old = "2026-12-10T11:00:00.000Z"
+        let old = "2026-12-23T11:00:00.000Z"
         let kept = [spot(1, sent: true, at: old), spot(2, at: old), spot(3, sent: true, back: true, at: old), spot(4, sent: true), spot(5, sent: true, at: old, who: "login-b")]
-        XCTAssertEqual(Spots.tidy(kept, who: login, now: noon).map { $0.id }, ["id-2", "id-3", "id-4", "id-5"],
-                       "only his own, held by the Hub, not taken back, older than seven days. One never sent is never let go")
+        XCTAssertEqual(Spots.tidy(kept, who: login, now: noon, calendar: utc).map { $0.id }, ["id-2", "id-3", "id-4", "id-5"],
+                       "only his own, held by the Hub, not taken back, from an earlier day. One never sent is never let go")
     }
 
     // MARK: - Sending

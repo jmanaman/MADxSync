@@ -700,7 +700,7 @@ final class FieldStore: ObservableObject {
         if kept != all { _ = tapBook.save(kept) }
         let mine = Taps.mine(kept, who: who)
         if mine != taps { taps = mine }
-        // His larvae and pupae marks, the same way: let go of the ones that have stood their days, show the rest.
+        // His larvae and pupae marks, the same way: let go of the ones that have stood their day, show today's.
         let everySpot = spotBook.load()
         let keptSpots = Spots.tidy(everySpot, who: who, now: now)
         if keptSpots != everySpot { _ = spotBook.save(keptSpots) }

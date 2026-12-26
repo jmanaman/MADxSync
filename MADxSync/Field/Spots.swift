@@ -16,7 +16,8 @@
 //      there is signal (field_mark). One id for one mark: sent twice is one line.
 //    * With it goes where the IPAD was, when it knew. The pin can stand anywhere, so
 //      the office sees how far he was. Not known: left empty, never guessed.
-//    * He sees the marks made on this iPad, for 7 days. Nobody else's: the Hub's map
+//    * He sees the marks made on this iPad, on the day he made them (a new day is a clean
+//      map: Field/Day.swift; it was 7 days until Dec 26 2026). Nobody else's: the Hub's map
 //      shows everyone's. So the app asks the Hub NOTHING about these, ever (rule 9).
 //    * "Take back" takes one off the map; the Hub is told and hides it (field_mark_back).
 //    * On the map it is a round letter held ABOVE the spot on a short stem: a mark
@@ -59,16 +60,14 @@ enum Spots {
     static let noteWords = "A mark, like a DOT\u{2019}s. Not a treatment: it colours no source."
     static let backWords = "Take back"
 
-    static let days = 7.0                                // he sees a mark on this iPad for this long
     static let sendMost = 200
     static let lateAfter: TimeInterval = 24 * 3600
 
     static func when(_ m: FieldSpot) -> Date? { Answers.ms(m.at).map { Date(timeIntervalSince1970: $0 / 1000) } }
 
-    /// Does it still stand on the map? Not once taken back, and for 7 days from when it was made.
-    static func stands(_ m: FieldSpot, now: Date) -> Bool {
-        guard !m.back, let made = when(m) else { return false }
-        return now.timeIntervalSince(made) < days * 24 * 3600
+    /// Does it still stand on the map? Not once taken back, and only on the iPad's own day it was made.
+    static func stands(_ m: FieldSpot, now: Date, calendar: Calendar = .current) -> Bool {
+        !m.back && Day.isToday(m.at, now: now, calendar: calendar)
     }
 
     static func mine(_ all: [FieldSpot], who: String) -> [FieldSpot] { who.isEmpty ? [] : all.filter { $0.who == who } }
@@ -87,9 +86,10 @@ enum Spots {
         return change(all, [m.id]) { $0.back = true }
     }
 
-    /// A mark the Hub holds that has stood its days has done its job here: the iPad lets it go.
-    static func tidy(_ all: [FieldSpot], who: String, now: Date) -> [FieldSpot] {
-        all.filter { !($0.who == who && $0.sent && !$0.back && !stands($0, now: now)) }
+    /// A mark the Hub holds that has stood its day has done its job here: the iPad lets it go.
+    /// (One not yet at the Hub is never let go: it is no longer drawn, and it is still sent.)
+    static func tidy(_ all: [FieldSpot], who: String, now: Date, calendar: Calendar = .current) -> [FieldSpot] {
+        all.filter { !($0.who == who && $0.sent && !$0.back && !stands($0, now: now, calendar: calendar)) }
     }
 
     // ---- sending ----

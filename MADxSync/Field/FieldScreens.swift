@@ -179,7 +179,7 @@ struct FieldMapScreen: View {
         VStack(spacing: 0) {
             top
             ZStack(alignment: .bottom) {
-                SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, swaths: store.tally.swaths, lookAt: lookAt, ticked: tickedLetters, onMark: { letter in tapMark(letter) }, onZoom: { now in
+                SourceMap(picture: store.picture, drawn: store.drawn, picked: $store.picked, toMe: toMe, swaths: mapSwaths, lookAt: lookAt, ticked: tickedLetters, onMark: { letter in tapMark(letter) }, onZoom: { now in
                     // (Only told when it crosses a whole step: the hint is all that reads it.)
                     if Int(now.rounded(.down)) != Int(zoom.rounded(.down)) { zoom = now }
                 }, onHere: { place in store.here = place }, fit: fit,
@@ -329,6 +329,17 @@ struct FieldMapScreen: View {
     }
 
     // MARK: - Larvae and pupae marks, and a day's drains on the map (kept out of `body`, which is long enough)
+
+    /// The swaths on the map: today's. While he is answering, also every spray he can be asked about or can change,
+    /// whatever day it is from, so he sees what he is asked about (Field/Day.swift).
+    private var mapSwaths: [MapSwath] {
+        var asking = Set<String>()
+        if sheet != nil {
+            let open = store.toAnswer
+            asking = Set((open.clean + open.mixed + open.none).map { $0.start }).union(store.answers.map { $0.start })
+        }
+        return Day.swaths(store.tally.swaths, now: Date(), asking: asking)
+    }
 
     /// The letters on stems: his larvae and pupae marks, the district's flags, and the flag he is putting down.
     private var mapSpots: [MapSpot] {
@@ -531,7 +542,8 @@ struct FieldMapScreen: View {
         facts.waitingLogs = units.waiting.count
         facts.waitingWhy = units.waiting.first(where: { !$0.said.isEmpty })?.said ?? ""
         facts.hasNew = UnitStrip.hasNew(newestSprayMs: store.tally.swaths.compactMap { Answers.ms($0.start) }.max(), lastTaken: units.lastTaken)
-        facts.anySprays = !store.tally.swaths.isEmpty
+        // (A new day is a clean map and a clean strip: yesterday's finished sprays are not "All done" today.)
+        facts.anySprays = store.tally.swaths.contains { Day.isToday($0.start, now: Date()) }
         facts.hubSaid = store.hubSaid
         facts.trouble = units.said
         facts.troubleIsBad = units.saidColor == "red"
