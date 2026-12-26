@@ -129,6 +129,9 @@ final class FieldStore: ObservableObject {
     var here: TapPlace?
     /// The flags standing in the district (Field/Flags.swift). nil: not told yet.
     @Published private(set) var flags: [HubFlag]?
+    /// A DOT's work waiting for his answers (Field/DotWork.swift). nil: none, or not told yet.
+    @Published private(set) var dotOffer: DotOffer?
+    @Published private(set) var dotName = ""
     /// The sources waiting for the office (Field/AddSource.swift), less his own still on this iPad. nil: not told yet.
     @Published private(set) var pending: [HubPending]?
     /// The sources he built that the Hub does not have yet: waiting for signal, or refused. Drawn dashed.
@@ -172,6 +175,8 @@ final class FieldStore: ObservableObject {
     private let passes = HubShelves.passes(HubChoice.shelf)
     private let views = HubShelves.views(HubChoice.shelf)
     private let review = HubReview()
+    private let dotPasses = HubShelves.dotPasses(HubChoice.shelf)
+    private var askingDot = false
     private var rounding = false
     private var roundTried: Date?
     private var roundTimes: [Date] = []          // when the Hub was asked for the upload in hand (HubRound.due)
@@ -227,7 +232,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -584,6 +589,34 @@ final class FieldStore: ObservableObject {
         case .yes, .noSignal: break
         }
         return said
+    }
+
+    // MARK: - A DOT's work waiting for his answers (Field/DotWork.swift)
+
+    /// Ask the Hub for this DOT's work, as the upload page does, and let the Hub's own review file say what there
+    /// is to ask. When a DOT's log is delivered and when the map opens: never on the clock. With no answer,
+    /// what was shown stays as it was.
+    func askDot(_ dot: LastDot?) async {
+        guard stage == .map, !askingDot, let dot = dot, let pass = dotPasses.load(dot.serial) else { return }
+        askingDot = true
+        defer { askingDot = false }
+        switch await review.ask("dot_review_data", pass) {
+        case .yes(let data, _):
+            do {
+                if book == nil { book = try FieldBook() }
+                let offer = try book?.dotOffer(data)
+                dotName = dot.name
+                dotOffer = (offer?.asked ?? 0) > 0 ? offer : nil
+            } catch {
+                dotOffer = nil
+            }
+        case .closed:
+            // The Hub no longer opens a review with this pass: it is let go of, and nothing is shown.
+            if dotPasses.load(dot.serial) == pass { dotPasses.remove(dot.serial) }
+            dotOffer = nil
+        case .tooMany, .noSignal:
+            break
+        }
     }
 
     /// A log was delivered: ask the Hub now, not at the next half minute.

@@ -29,7 +29,7 @@ final class FieldFilesTests: XCTestCase {
     }
 
     func testTheHubsFilesAreExactlyTheOnesTheHubHolds() {
-        XCTAssertEqual(FieldBook.hubFingerprints.keys.sorted(), ["config.js", "dotReach.js", "fieldMap.js", "sourceNotes.js", "sourceWords.js", "sprayReview.js", "utils.js"])
+        XCTAssertEqual(FieldBook.hubFingerprints.keys.sorted(), ["config.js", "dotReach.js", "dotReview.js", "fieldMap.js", "sourceNotes.js", "sourceWords.js", "sprayReview.js", "utils.js"])
         for (name, known) in FieldBook.hubFingerprints {
             XCTAssertEqual(RuleBook.fingerprint(ofFile: name), known,
                            "\(name).txt is not the file the Hub holds. Copy the Hub's js/\(name) into MADxSync/Field again, or, if the Hub's file changed on purpose, change the fingerprint in FieldBook.swift to the one the Hub's check prints.")
@@ -47,7 +47,7 @@ final class FieldFilesTests: XCTestCase {
     func testEveryHubFileTheAppRunsIsHeldToAFingerprint() {
         // The field book runs the rule check's two Hub files as well (one copy of each in the app, not two).
         // Every file either book runs is the app's own bridge, or a Hub file held to a fingerprint by one of them.
-        let own: Set<String> = ["fieldBridge.js", "reviewBridge.js", "ruleBridge.js"]
+        let own: Set<String> = ["fieldBridge.js", "reviewBridge.js", "ruleBridge.js", "dotBridge.js"]
         let held = Set(FieldBook.hubFingerprints.keys).union(RuleBook.hubFingerprints.keys)
         for name in FieldBook.fileNames + RuleBook.fileNames {
             XCTAssertTrue(own.contains(name) || held.contains(name), "\(name) is run inside the app but nothing holds it to the Hub's copy.")

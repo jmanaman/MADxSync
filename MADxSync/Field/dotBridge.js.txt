@@ -1,0 +1,37 @@
+// MADxSync - THE BRIDGE BETWEEN THE APP AND THE HUB'S DOT REVIEW (Field/dotBridge.js.txt)
+// Written Dec 24 2026 for App 20 (a DOT's work waiting for his answers, counted in the app).
+//
+// A DOT knows where the tech stood and which slot he used. What each piece of work was at is
+// asked of him afterwards, and WHAT to ask is worked out by the Hub's own file, run here
+// inside the iPad:
+//     dotReach.js      what a press or a breadcrumb touched
+//     sprayReview.js   the letters, the colours, and what a tap on the map answers
+//     dotReview.js     the DOT review's plan
+// The work itself comes from the Hub (the upload function's "dot_review_data"), exactly as
+// the upload page is handed it. The app counts nothing of a DOT by itself.
+//
+// This file only carries the Hub's answer in and the count out. It is the app's own file.
+// It decides nothing.
+var MADxDot = (function () {
+    'use strict';
+
+    function blank() { return { product: {}, kind: {}, fix: {}, drains: {}, spotFor: {}, stoodAt: {}, mapPick: {}, pathAt: {}, group: {}, added: {} }; }
+
+    return {
+        // What the review would offer him for this work, before he has answered anything: how many things wait
+        // for an answer (counted as the review's own begin() counts them), and its own words for the work
+        // ("2 breadcrumbs, 3 spot treatments and 1 observed"). dataText: the Hub's answer to dot_review_data,
+        // as it came. Gives { asked, words, unit }, or null when that is not a review's answer.
+        offer: function (dataText) {
+            var data = JSON.parse(dataText);
+            if (!data || data.ok !== true) return 'null';
+            var plan = DotReview.plan(data, blank());
+            var asked = plan.crumbs.length + DotReview.asked(plan).length + plan.tapped.length + plan.none + plan.mixedToAsk.length + plan.nearToAsk.length;
+            var was = DotReview._state;
+            DotReview._state = { data: data };
+            var words = asked > 0 ? DotReview._workWords(plan) : '';
+            DotReview._state = was;
+            return JSON.stringify({ asked: asked, words: words, unit: String(data.unit_name || '') });
+        }
+    };
+})();

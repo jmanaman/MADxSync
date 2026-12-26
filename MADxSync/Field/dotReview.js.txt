@@ -1,0 +1,1982 @@
+// =============================================================================
+// MADx Hub - the DOT review (the questions a tech answers after a DOT's upload)
+// Written Nov 25 2026 (DOT steps H2c and H2d: all six screens, and saving).
+//
+// WHAT THIS IS FOR
+//   A DOT knows where the tech stood and which numbered slot he used. It does not
+//   know what product was in the slot, and it cannot know which source he meant.
+//   So right after a green receipt for a DOT's file, the upload page asks him:
+//     1. What was in each slot?                (per day; the office's product list)
+//     2. Each breadcrumb: a source, or a fog / WALS route?   (the DOT's own answer
+//        is shown; one the DOT never got an answer for must be picked here)
+//     3. Work that touched ONE source: one list, already ticked. Untick what he
+//        did not treat.
+//     4. Work that touched SEVERAL sources: asked one at a time, on a drawing,
+//        with Yes / No for every source.
+//     5. Amounts the DOT was never given. (Skipped when none is missing.)
+//     6. The day by product, and what else was in the file. One quiet link there,
+//        "Fix something", opens the list of his work so he can change a product, an
+//        amount or a method, or mark a mistake. A tech with nothing to fix never
+//        sees that list (Nov 25 2026: on a real day it is dozens of lines).
+//   NOTHING IS SAVED UNTIL HE TAPS SAVE on the last screen. Then every answer goes
+//   to the Hub in one go (the upload function, "SAVING THE DOT'S REVIEW"). With no
+//   signal the answers are kept on the phone and sent the next time the upload
+//   page is opened. Work he has saved answers for is not asked about again; work
+//   he has not is handed over again at every upload, however old.
+//
+// HOW IT WORKS
+//   1. The upload function hands this page the DOT's presses and breadcrumbs, the
+//      sources near them and the district's products (see "THE DOT REVIEW" in
+//      supabase/functions/unit-upload/index.ts).
+//   2. js/dotReach.js works out what each piece of work touched: the DOT's reach,
+//      a full circle, all along the path. The map will use the same file.
+//   3. Dips are never asked about. A fog / WALS route touches no source. A
+//      breadcrumb marked a mistake on the DOT is never asked about.
+//
+// THE LOOK is the spray review's (js/sprayReview.js): this file uses its STYLE, its
+// colours and letters, its band, and its _esc and _post. One look for every unit's review.
+//
+// THE UPLOAD PAGE LOADS THIS FILE ONLY AFTER A GREEN RECEIPT. Nothing here can get
+// in the way of an upload. Skipping the review breaks nothing.
+//
+// Needs js/sprayReview.js and js/dotReach.js loaded first.
+// =============================================================================
+const DotReview = {
+
+    // The DOT's own methods, in the DOT's own order (kDotMethods in the DOT firmware, src/DotLog.h, repo
+    // madx-pager). A method fixed here must be one the DOT could have logged. (BUILD_RULES.md, "Code that
+    // exists twice".) The UNITS a tech may pick are the Hub's one list, MadxUnits.LIST in js/units.js: every
+    // unit the DOT offers, and the others a district counts a product in (grams, each, pouch, packet).
+    METHODS: ['truck', 'hand_can', 'backpack', 'granular_spreader', 'foot', 'other'],
+    NEAR_SHOWN: 5,              // a press that touched nothing: at most this many drains close by are shown to pick from
+    OTHER_COLOR: '#1565c0',     // every source that is not a drain, on the "what was it for?" screen
+    DRAIN_COLOR: '#00796b',     // the second kind of point, on the drains question and the bunch screens (the band's colour in STYLE is the same)
+    MAX_AMOUNT: 100000,             // a typed amount above this is a slip of the finger
+
+    ALSO_PER_ASK: 20,               // breadcrumbs changed from route to source that one ask may name (the function's own limit)
+    LAST_KEY: 'madx_dot_review_last',           // the last upload with DOT work still waiting: the way back in (ReviewLast, js/sprayReview.js)
+    QUEUE_KEY: 'madx_dot_answers_waiting',      // answers that have not reached the Hub yet (no signal), kept on the phone
+    WORK_PER_SEND: 150,             // pieces of work in one send, each with its own Yes / No answers (the function takes 600 of each)
+    SOURCES_PER_SEND: 500,
+
+    // ------------------------------------------------------------------
+    // 1. THE PLAN: what to ask, and about what  (no screen needed)
+    // ------------------------------------------------------------------
+
+    // The phone's own day a moment fell on, as "2026-11-21". Slots are named per day.
+    dayKey: function(iso) {
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        const two = (n) => String(n).padStart(2, '0');
+        return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate());
+    },
+    // "Saturday Nov 21"
+    dayLabel: function(key) {
+        const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(key || '');
+        if (!m) return '';
+        const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12);
+        try { return d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }).replace(/,/g, ''); } catch (e) { return key; }
+    },
+    // "8:05 AM", or "Sat 8:05 AM" when the work covers more than one day.
+    timeText: function(iso, withDay) {
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        try {
+            // (_busy: the minutes with more than one piece of work in them; there the seconds are written too.)
+            const t = d.toLocaleTimeString('en-US', Object.assign({ hour: 'numeric', minute: '2-digit' }, this._busy && this._busy.has(iso) ? { second: '2-digit' } : {}));
+            return withDay ? d.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + t : t;
+        } catch (e) { return d.toString(); }
+    },
+    // "1.5 gal". An amount the DOT was never given is "amount not said", never 0. Observed has none.
+    amountText: function(rec) {
+        if (rec.amount_said === null || rec.amount_said === undefined) return '';
+        if (rec.amount_said !== true || rec.amount === null || rec.amount === undefined || !isFinite(Number(rec.amount))) return 'amount not said';
+        return String(Number(Number(rec.amount).toFixed(2))) + (rec.unit ? ' ' + rec.unit : '');
+    },
+    // How long a breadcrumb ran: "11 minutes", "3 hr 5 min". One with no stop on the DOT: "not finished".
+    durationText: function(crumb) {
+        const a = Date.parse(crumb.started_at), b = Date.parse(crumb.ended_at);
+        if (crumb.finished === false || !isFinite(a) || !isFinite(b) || b < a) return 'not finished';
+        const min = Math.round((b - a) / 60000);
+        if (min < 1) return 'under a minute';
+        if (min < 90) return min + (min === 1 ? ' minute' : ' minutes');
+        return Math.floor(min / 60) + ' hr ' + (min % 60) + ' min';
+    },
+    _count: function(n, one, many) { return n + ' ' + (n === 1 ? one : many); },
+    // The DOT writes "hand_can"; a person reads "hand can".
+    methodText: function(method) { return String(method || '').replace(/_/g, ' '); },
+    // A typed amount as a number, or null when it is not one a DOT could mean ("", "abc", 0, -1).
+    amountTyped: function(text) {
+        const t = String(text == null ? '' : text).trim().replace(',', '.');
+        if (!/^(\d+\.?\d*|\.\d+)$/.test(t)) return null;
+        const v = Number(t);
+        return isFinite(v) && v > 0 && v <= this.MAX_AMOUNT ? v : null;
+    },
+    // A press or breadcrumb as the tech has corrected it in this review (choices.fix), else as the DOT logged it.
+    // The DOT's own row is never changed: a fix lives beside it.
+    effective: function(rec, choices) {
+        const fix = ((choices || {}).fix || {})[rec.id] || {};
+        const out = Object.assign({}, rec);
+        if (fix.amount !== undefined && fix.amount !== null) { out.amount = fix.amount; out.unit = fix.unit || rec.unit || null; out.amount_said = true; }
+        if (fix.method) out.method = fix.method;
+        if (fix.mistake === true) out.mistake = true;
+        return out;
+    },
+
+    // data:    what the upload function handed over (presses, breadcrumbs, sources, products ...)
+    // choices: what the tech has answered so far:
+    //            { product: { '<day>|<slot>': product id }, kind: { '<breadcrumb id>': 'source' | 'route' },
+    //              drains: { '<breadcrumb id>': true | false },      the ONE answer for all the drains a breadcrumb passed
+    //              spotFor: { '<press id>': 'drains' | 'others' | 'both' },    what a press that reached drains AND other sources was for
+    //              stoodAt: { '<press id>': '<source id>' | 'none' | 'group' },   the source a press was at (see near() below); 'group': see group
+    //              mapPick: { '<press id>': { id, type, name, feet } },         the details of that source when it is not one of the drains close by
+    //              group: { '<press id>': [{ id, name, feet }] } }              the drains he put ONE spot treatment on, on the map (see _showGroup)
+    // Returns {
+    //   manyDays, days: [{ key, label, slots: [{ key, slot, spots, crumbs, methods, time }] }],
+    //   crumbs:  [{ id, rec, day, slot, said, kind }]     every breadcrumb that is asked about, oldest first
+    //                                                     said: the DOT's answer. kind: the tech's, else the DOT's, else null
+    //   one, several: [item]     work that touched one source / more than one
+    //   none:    work that touched no source (a count)
+    //   routes, mistakes, unanswered: counts
+    //   needSources: [breadcrumb id]   changed from route to source: their sources have to be fetched before they can be planned
+    //   drainsToAsk: [item]   breadcrumbs that passed drains and have not had the one question yet (item.drains: the drains).
+    //                         They are not in one / several / none until it is answered.
+    //   drainsOnly:  [item]   breadcrumbs that passed drains and nothing else, answered "No": nothing more is asked of them
+    //   bunches: [{ id, what, day, time, until, items: [item], drains: [{ id, type: 'sd', name, letter, color }] }]
+    //                         presses beside drains that sit close together, asked about ONCE (see bunch() below).
+    //                         Their items are in neither one nor several.
+    //   mixedToAsk: [{ id, what, day, time, until, items: [item], drains: [source], others: [source] }]
+    //                         presses that reached drains AND other sources, not yet asked what they were for
+    //                         (see mixed() below). Their items are in no other list until it is answered.
+    //   nearToAsk: [item]     presses that touched no source, with drains a little past their reach (item.near), not yet asked
+    //   stood:     [item]     the ones he said were at a drain: item.sources is that one drain, and the answer is Yes
+    // }
+    //   A press answered 'drains' has only its drains among its sources, and the others in item.autoNo (saved as No).
+    //   One answered 'others' has only the other sources, and its drains in item.autoNo. 'both': everything, as before.
+    //   A breadcrumb answered "No" carries drainsSaid: false and has no drains among its sources.
+    //   One answered "Yes" carries drainsSaid: true and its drains are asked like any other source.
+    //   item: { what: 'spot' | 'observed' | 'breadcrumb', id, rec, day, slot, time, points, reachFeet, sources: [{ id, type, name, feet, letter, color }] }
+    plan: function(data, choices, reach) {
+        reach = reach || DotReach;
+        choices = choices || {};
+        const picked = choices.kind || {}, fixes = choices.fix || {};
+        const struck = (id) => (fixes[id] || {}).mistake === true;             // marked a mistake in this review
+        const out = { manyDays: false, days: [], crumbs: [], one: [], several: [], none: 0, routes: 0, mistakes: 0, unanswered: 0, needSources: [], drainsToAsk: [], drainsOnly: [], bunches: [], mixedToAsk: [], nearToAsk: [], stood: [], tapped: [] };
+        if (!data) return out;
+        const map = data.sources || {}, drainsSaid = choices.drains || {}, spotFor = choices.spotFor || {}, mixed = [], stoodAt = choices.stoodAt || {}, mapPick = choices.mapPick || {}, pathAt = choices.pathAt || {}, group = choices.group || {}, nearFeet = this.nearFeet(data), pickFeet = this.pickFeet(data);
+        const letters = SprayReview.LETTERS, colors = SprayReview.COLORS;
+        const days = new Map();
+        const slotOf = (day, slot) => {
+            if (!days.has(day)) days.set(day, new Map());
+            const d = days.get(day), n = Number(slot) >= 1 && Number(slot) <= 8 ? Number(slot) : 0;      // 0: the DOT wrote no slot on the row
+            if (!d.has(n)) d.set(n, { key: day + '|' + n, slot: n, spots: 0, crumbs: 0, methods: [], time: null });
+            return d.get(n);
+        };
+        const use = (day, rec, time, what) => {
+            const s = slotOf(day, rec.slot);
+            if (what === 'breadcrumb') s.crumbs++; else s.spots++;
+            const method = (fixes[rec.id] || {}).method || rec.method;
+            if (method && !s.methods.includes(method)) s.methods.push(method);
+            s.time = (s.spots + s.crumbs === 1) ? time : null;                  // a time is shown only when the slot was used once
+        };
+        const place = (item) => {
+            // THE GROUP PICK: one spot treatment he put on a bunch of drains himself, on the map (see _showGroup).
+            // That is his whole answer for it, whatever it touched: it is asked about nothing else.
+            const picked = item.what === 'spot' && stoodAt[item.id] === 'group' && Array.isArray(group[item.id]) ? group[item.id] : [];
+            if (picked.length > 0) {
+                item.sources = picked.map((d) => ({ id: d.id, type: 'sd', name: d.name, feet: d.feet, letter: '', color: this.DRAIN_COLOR }));
+                item.stoodAt = true; item.grouped = true; out.stood.push(item); return;
+            }
+            let hit = reach.touched({ points: item.points, reachFeet: item.reachFeet }, map);
+            // A breadcrumb can pass dozens of drains. He is asked ONCE whether he treated drains on it.
+            // (A spot or an observed press is beside its drain: the drain is asked about like any other source.)
+            const drains = item.what === 'breadcrumb' ? hit.filter((h) => h.type === 'sd') : [];
+            if (drains.length > 0) {
+                const said = drainsSaid[item.id];
+                if (said !== true && said !== false) { item.drains = drains; item.sources = []; out.drainsToAsk.push(item); return; }
+                item.drainsSaid = said; item.drainCount = drains.length;
+                if (said === false) {
+                    hit = hit.filter((h) => h.type !== 'sd');
+                    if (hit.length === 0) {
+                        if (this.pathNear(item, map, pickFeet, pathAt[item.id], out, reach)) return;      // nothing else touched: what was it at?
+                        item.sources = []; out.drainsOnly.push(item); return;
+                    }
+                }
+            }
+            // A press that reached drains AND other sources: he is asked what it was for, and then only about that.
+            const near = item.what === 'breadcrumb' ? [] : hit.filter((h) => h.type === 'sd'), rest = hit.filter((h) => h.type !== 'sd');
+            if (near.length > 0 && rest.length > 0) {
+                const said = spotFor[item.id], plain = (h) => ({ id: h.id, type: h.type, name: h.name });
+                if (said !== 'drains' && said !== 'others' && said !== 'both') { item.sources = hit.map(plain); mixed.push(item); return; }
+                item.forSaid = said;
+                if (said === 'drains') { item.autoNo = rest.map(plain); hit = near; }
+                if (said === 'others') { item.autoNo = near.map(plain); hit = rest; }
+            }
+            if (hit.length === 0 && (item.what === 'breadcrumb' ? this.pathNear(item, map, pickFeet, pathAt[item.id], out, reach)
+                : this.near(item, map, nearFeet, stoodAt[item.id], out, reach, mapPick[item.id], this.mapOffered(data, item), this.around(item, map, pickFeet, reach, new Set((item.autoNo || []).map((s) => s.id)))))) return;
+            item.sources = hit.map((h, i) => ({ id: h.id, type: h.type, name: h.name, feet: h.feet, letter: letters[i % letters.length], color: colors[i % colors.length] }));
+            if (hit.length === 0) out.none++; else (hit.length === 1 ? out.one : out.several).push(item);
+        };
+
+        const work = [];
+        for (const p of (data.presses || [])) if (p.kind === 'SPOT' || p.kind === 'OBSERVED') work.push({ at: Date.parse(p.time), press: p });
+        for (const c of (data.breadcrumbs || [])) work.push({ at: Date.parse(c.started_at), crumb: c });
+        work.sort((a, b) => a.at - b.at);
+
+        for (const w of work) {
+            if (w.press) {
+                const p = w.press, day = this.dayKey(p.time), observed = p.kind === 'OBSERVED';
+                if (struck(p.id)) { out.mistakes++; continue; }
+                if (!observed) use(day, p, p.time, 'spot');                     // an observed uses no product, so no slot
+                place({ what: observed ? 'observed' : 'spot', id: p.id, rec: p, day, slot: observed ? null : p.slot, time: p.time, points: [[p.lat, p.lon]], reachFeet: p.reach_ft });
+                continue;
+            }
+            const c = w.crumb;
+            if (c.mistake === true || struck(c.id)) { out.mistakes++; continue; }   // marked a mistake, on the DOT or here: not asked about
+            const day = this.dayKey(c.started_at);
+            const said = c.kind === 'source' || c.kind === 'route' ? c.kind : null;
+            const kind = picked[c.id] === 'source' || picked[c.id] === 'route' ? picked[c.id] : said;
+            use(day, c, c.started_at, 'breadcrumb');                            // a route used a product too
+            out.crumbs.push({ id: c.id, rec: c, day, slot: c.slot, said, kind });
+            if (kind === null) { out.unanswered++; continue; }
+            if (kind === 'route') { out.routes++; continue; }                   // a fog / WALS route turns nothing green
+            if (c.sources_looked_up !== true) { out.needSources.push(c.id); continue; }
+            place({ what: 'breadcrumb', id: c.id, rec: c, day, slot: c.slot, time: c.started_at, points: Array.isArray(c.points) ? c.points : [], reachFeet: c.reach_ft });
+        }
+        this.mixed(out, mixed);
+        this.bunch(out, map, reach);
+        this.tapped(out, data);
+        out.days = [...days.keys()].sort().map((key) => ({ key, label: this.dayLabel(key), slots: [...days.get(key).values()].sort((a, b) => (a.slot || 99) - (b.slot || 99)) }));
+        out.manyDays = out.days.length > 1 || new Set(work.map((w) => this.dayKey(w.press ? w.press.time : w.crumb.started_at))).size > 1;
+        return out;
+    },
+
+    // WHAT HE TAPPED ON THE FIELD PAGE (BUILD_RULES.md, "The field map build", rules 3 and 6 to 9; Hub 393).
+    // data.taps: [{ kind, id, tap: 'treated' | 'observed', at }], this DOT's taps that stand. The phone says WHICH
+    // source; the DOT still says what and how much. For one piece of work that is about to be asked Yes / No
+    // (plan.one, plan.several), after every sorting question before it has been answered as always:
+    //   * it reached a source he tapped, with the same word (Treated for a spot treatment or a breadcrumb, Observed
+    //     for an observed press), within SprayReview.TAP_HOURS of it: that source is a Yes ALREADY PICKED, every other
+    //     source it reached is a No, and it is not asked about (plan.tapped; item.tapped = { source id: true | false }).
+    //     He sees and can change it on the last screen, and nothing is saved until he saves.
+    //   * his tap and his DOT do not agree (Treated tapped at an observed press, or the other way round): nothing is
+    //     picked. It is asked as before, and the question says so (item.tapDisagrees: the source ids).
+    //   * it reached a storm drain: never answered by a tap (rule 3: drains are not the DOT's job, and nothing ties
+    //     a tap to DOT work on them). Asked as before. Bunches of drains are never looked at here.
+    // The one piece of code that says which tap is about which work is the truck review's own (SprayReview.tapOn).
+    tapped: function(out, data) {
+        if (!Array.isArray((data || {}).taps) || data.taps.length === 0) return;
+        for (const list of ['one', 'several']) {
+            out[list] = out[list].filter((item) => {
+                if (item.sources.some((s) => s.type === 'sd')) return true;
+                const want = this.tapWord(item);
+                const taps = item.sources.map((s) => this.tapFor(data, item, s));
+                const against = item.sources.filter((s, i) => taps[i] && taps[i].tap !== want).map((s) => s.id);
+                if (against.length) { item.tapDisagrees = against; return true; }
+                if (!taps.some(Boolean)) return true;
+                item.tapped = {}; item.sources.forEach((s, i) => { item.tapped[s.id] = !!taps[i]; });
+                out.tapped.push(item);
+                return false;
+            });
+        }
+        out.tapped.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+    },
+    // The word a tap must carry to be about this work, and the tap that stands on one of its sources (or null).
+    tapWord: function(item) { return item.what === 'observed' ? 'observed' : 'treated'; },
+    tapFor: function(data, item, source) {
+        const from = Date.parse(item.time), to = item.what === 'breadcrumb' && isFinite(Date.parse((item.rec || {}).ended_at)) ? Date.parse(item.rec.ended_at) : from;
+        return SprayReview.tapOn(data, source.type, source.id, from, to);
+    },
+    // "What was it at?" (ReviewAt.all): did he tap this source, with this work's word? Never for a storm drain (rule 3).
+    _atTapped: function(item, source) { if (source.type === 'sd') return false; const t = this.tapFor(this._state.data, item, source); return !!t && t.tap === this.tapWord(item); },
+    // What is said of one piece of work his taps answered: his taps, and over them whatever he changed on the last screen.
+    tapSaid: function(item, tapYes) { return Object.assign({}, item.tapped, (tapYes || {})[item.id]); },
+    TAP_NOTES: { treated: 'You tapped Treated here, and your DOT recorded an observed press.', observed: 'You tapped Observed here, and your DOT recorded a treatment.' },
+    // The line a question adds under a source his tap disagrees about ('' for any other source).
+    tapNote: function(item, sourceId) { return (item.tapDisagrees || []).includes(sourceId) ? this.TAP_NOTES[item.what === 'observed' ? 'treated' : 'observed'] : ''; },
+
+    // BUNCHES (storm drains step 2, Nov 27 2026). Drains sit in pairs and bunches, a few feet apart. A tech
+    // presses once at each, and every press reaches its neighbours too: asked press by press he would
+    // answer for the same drains again and again. So presses that reached a drain in common are put
+    // together, with every drain any of them reached, and he is asked ONCE, about the drains.
+    //   * Only presses whose sources are nothing BUT drains are bunched.
+    //   * Spot treatments are bunched with spot treatments and observed presses with observed presses,
+    //     and never across days.
+    //   * A press that shares no drain with another press is not a bunch: it stays where it was.
+    //   * Nothing is guessed. The Hub never says which press went with which drain (BUILD_RULES.md,
+    //     Rule 2). His answer for a drain is kept on every press of the bunch that reached that drain.
+    //   * A press that reached drains AND other sources joins a bunch only after he has said it was for
+    //     the drains (see mixed() below).
+    //   * The drains are numbered along the way he walked (from his first press toward his last), so
+    //     the numbers on the drawing run in a line and not back and forth.
+    // Takes the plan's one and several lists and moves the bunched work out of them into out.bunches.
+    // map: the sources the Hub handed over (for where each drain is).
+    bunch: function(out, map, reach) {
+        const fits = (i) => (i.what === 'spot' || i.what === 'observed') && i.sources.length > 0 && i.sources.every((s) => s.type === 'sd');
+        const groups = this._together([...out.one, ...out.several].filter(fits));
+        const taken = new Set();
+        for (const items of groups) {
+            if (items.length < 2) continue;
+            const drains = [];
+            for (const i of items) { taken.add(i.id); for (const s of i.sources) if (!drains.some((d) => d.id === s.id)) drains.push({ id: s.id, type: 'sd', name: s.name, color: this.DRAIN_COLOR }); }
+            // Along the way he walked: how far each drain is from his first press, toward his last.
+            // (Pressed twice on one spot, there is no way: west to east, then north to south.)
+            const origin = items[0].points[0], end = reach.toFeet(items[items.length - 1].points[0][0], items[items.length - 1].points[0][1], origin);
+            const len = Math.hypot(end[0], end[1]), way = len > 1 ? [end[0] / len, end[1] / len] : [1, 0];
+            const along = new Map(drains.map((d) => { const f = ((map || {}).drains || []).find((x) => x.id === d.id), p = f ? reach.toFeet(f.lat, f.lon, origin) : [0, 0]; return [d.id, [p[0] * way[0] + p[1] * way[1], p[1] * way[0] - p[0] * way[1]]]; }));
+            drains.sort((a, b) => (along.get(a.id)[0] - along.get(b.id)[0]) || (along.get(b.id)[1] - along.get(a.id)[1]));
+            drains.forEach((d, n) => { d.letter = String(n + 1); });
+            out.bunches.push({ id: items[0].id, what: items[0].what, day: items[0].day, time: items[0].time, until: items[items.length - 1].time, items, drains });
+        }
+        out.one = out.one.filter((i) => !taken.has(i.id));
+        out.several = out.several.filter((i) => !taken.has(i.id));
+    },
+    // Presses that reached a drain in common, put together: [[item, ...], ...], each oldest first.
+    // Spot with spot, observed with observed, and never across days.
+    _together: function(list) {
+        list = list.slice().sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+        const head = new Map(list.map((i) => [i.id, i.id]));
+        const top = (id) => { while (head.get(id) !== id) id = head.get(id); return id; };
+        const first = new Map();                                    // '<day>|<what>|<drain id>' -> the first press that reached it
+        for (const i of list) for (const s of i.sources) {
+            if (s.type !== 'sd') continue;
+            const key = i.day + '|' + i.what + '|' + s.id;
+            if (first.has(key)) head.set(top(i.id), top(first.get(key))); else first.set(key, i.id);
+        }
+        const groups = new Map();
+        for (const i of list) { const t = top(i.id); if (!groups.has(t)) groups.set(t, []); groups.get(t).push(i); }
+        return [...groups.values()];
+    },
+
+    // A PRESS THAT TOUCHED NOTHING, WITH A DRAIN A LITTLE PAST ITS REACH (storm drains step 3a, Nov 27 2026).
+    // A drain's pin can sit well away from the real thing, so a press on the real one touches nothing.
+    // He is asked: was this at one of the drains close by? He picks it, or "None of these".
+    //   * Only a SPOT TREATMENT that touched NO source at all. Never a breadcrumb.
+    //   * Never an OBSERVED press (Nov 30 2026, a rule of its own): an observed pin is for searching, and for
+    //     looking straight at a source. It counts for a source only when its own small reach touches it; then
+    //     it is on the ticked list like any press. One that touches nothing, or that he unticks, is a pin on
+    //     the Hub and nothing more: it is never asked "What was it at?", for any kind of source. Product did
+    //     not go anywhere, so nothing needs a home; and a tech who drops forty pins on a search answers none.
+    //   * "Close by" is the district's own distance from where he pressed (data.drain_near_feet, from the
+    //     Hub). None, or 0: the district has it switched off, and nothing is asked.
+    //   * The nearest NEAR_SHOWN are shown, nearest first. The tech picks; the Hub never does (Rule 2).
+    //   * His pick is a Yes for that drain, saved like any Yes. Where he stood is the press's own position.
+    // said: what he has answered for this press (a drain's id, 'none', or nothing yet).
+    // Returns true when the press was dealt with here (waiting to be asked, or at a drain he picked).
+    //
+    // THE MAP (the group pick, see _showGroup). A pin can be further off than "close by", and one press can be
+    // for a whole bunch of drains. Then the question carries one more choice, which opens a map centered on the
+    // press with every drain within the district's own MAP distance (data.drain_map_feet), fetched only then.
+    //   * Offered only for a press the Hub says has a drain within that distance (data.map_near).
+    //   * So a press that touched nothing with NO drain close by is asked too, when the map has one to show.
+    // mapPick: the details of a source he picked that is not one of the drains close by. mapOk: may the map be offered?
+    nearFeet: function(data) { const f = Number((data || {}).drain_near_feet); return isFinite(f) && f > 0 ? f : 0; },
+    mapFeet: function(data) { const f = Number((data || {}).drain_map_feet); return isFinite(f) && f > 0 ? f : 0; },
+    mapOffered: function(data, item) { return item.what !== 'breadcrumb' && this.mapFeet(data) > 0 && Array.isArray((data || {}).map_near) && data.map_near.includes(item.id); },
+    // around: the sources of the OTHER kinds close by (see around() below), if any: then he is asked too.
+    near: function(item, map, nearFeet, said, out, reach, mapPick, mapOk, around) {
+        if (item.what !== 'spot' || said === 'none') return false;
+        const close = this.closeBy(item, map, nearFeet, reach, new Set());
+        const picked = close.find((c) => c.id === said) || (mapPick && mapPick.id === said ? mapPick : null);
+        if (picked) { item.sources = [Object.assign({}, picked, { letter: '' })]; item.stoodAt = true; out.stood.push(item); return true; }
+        if (close.length === 0 && !mapOk && !(around && around.count > 0)) return false;
+        item.sources = []; item.near = close; item.around = around || ReviewAt.NOTHING; out.nearToAsk.push(item);
+        return true;
+    },
+
+    // "WHAT WAS IT AT?" (Nov 30 2026). Work can land a little off: the GPS drifts, a shape is drawn out of
+    // place, he presses after walking back to the truck. Work that touched NOTHING, or where he said NO to
+    // everything it touched, is put in front of him with the sources close by, kind by kind, and he picks
+    // the one he treated. Nothing is guessed (Rule 2): he picks, or says "Not at a source".
+    //   * How far "close by" reaches is the district's own number (data.source_pick_feet; 0: never asked).
+    //   * The kinds: shapes, lines and points of the first kind, from the sources the phone already has.
+    //     The second kind of point keeps its own distances and its own list (near() above), and is one more
+    //     kind on the same screen. It is never offered for a breadcrumb.
+    //   * A PRESS is at one place: one pick ends it (kept in choices.stoodAt, with its details in choices.mapPick).
+    //   * A BREADCRUMB can be at several: he ticks each one on the same page
+    //     (kept in choices.pathAt: { '<breadcrumb id>': { picks: [{ id, type, name, feet }], done: true } }).
+    //   * His pick is a Yes for that source. The Hub measures again when it saves, and marks the answer
+    //     "past his reach" (dot_source_answers.past_reach).
+    pickFeet: function(data) { const f = Number((data || {}).source_pick_feet); return isFinite(f) && f > 0 ? f : 0; },
+    // The sources of those kinds within pickFeet of a piece of work, nearest first, lettered for the drawing
+    // (ReviewAt.lists). skip: ids he has already answered for (what it touched, what he has picked).
+    around: function(item, map, pickFeet, reach, skip) {
+        const m = map || {};
+        return ReviewAt.lists(reach.around({ points: item.points }, { fields: m.fields, polylines: m.polylines, pointSites: m.pointSites }, pickFeet), skip);
+    },
+    // A breadcrumb that touched nothing (or nothing but drains he said No for). at: choices.pathAt for it.
+    // Returns true when it was dealt with here: waiting to be asked, or put on the sources he picked.
+    pathNear: function(item, map, pickFeet, at, out, reach) {
+        const picks = Array.isArray((at || {}).picks) ? at.picks : [];
+        const around = (at || {}).done === true ? ReviewAt.NOTHING : this.around(item, map, pickFeet, reach, new Set(picks.map((p) => p.id)));
+        if (around.count === 0) {                               // he is done, or nothing is left to offer
+            if (picks.length === 0) return false;
+            item.sources = picks.map((p) => Object.assign({}, p, { letter: '' })); item.stoodAt = true; out.stood.push(item);
+            return true;
+        }
+        item.sources = []; item.near = []; item.around = around; item.picks = picks; out.nearToAsk.push(item);
+        return true;
+    },
+
+    // The drains within nearFeet of a press, nearest first, at most NEAR_SHOWN, numbered for the drawing.
+    // skip: ids of the drains it has already been asked about (the ones it touched).
+    // The district's distance at 0 (switched off): none, whatever the press's own reach is.
+    closeBy: function(item, map, nearFeet, reach, skip) {
+        if (!(nearFeet > 0)) return [];
+        return reach.touched({ points: item.points, reachFeet: nearFeet }, { drains: (map || {}).drains }).filter((h) => !skip.has(h.id)).slice(0, this.NEAR_SHOWN)
+            .map((h, i) => ({ id: h.id, type: 'sd', name: h.name, feet: h.feet, letter: String(i + 1), color: this.DRAIN_COLOR }));
+    },
+    // THE SAME QUESTION AFTER "NO" TO EVERYTHING (Nov 27 2026). A press on a real drain whose pin is well
+    // off can still touch something else, a field beside it. He is asked about the field, says No, and
+    // the drain was never asked about. So: a press that touched something, where he answered NO for
+    // every source it touched, and a drain it did NOT touch is close by, is asked the same question.
+    //   * Never when he said Yes to anything: the press found its source.
+    //   * Never a breadcrumb, and never when the district's distance is 0.
+    //   * Never an observed press (see near() above): he unticked it, so it is a pin and nothing more.
+    //   * The drains it touched are left out: he has answered for those.
+    // Returns [{ item, near, picked, answered }]: picked is the drain he chose (or null); answered is true
+    // once he has chosen one or said "None of these".
+    afterNo: function(data, plan, choices, yes, reach) {
+        reach = reach || DotReach;
+        const nearFeet = this.nearFeet(data), pickFeet = this.pickFeet(data), map = (data || {}).sources, out = [];
+        const stoodAt = (choices || {}).stoodAt || {}, mapPick = (choices || {}).mapPick || {}, pathAt = (choices || {}).pathAt || {};
+        for (const item of this.asked(plan)) {
+            if (item.stoodAt === true || item.sources.length === 0 || item.what === 'observed') continue;
+            const said = (yes || {})[item.id] || {};
+            if (!item.sources.every((s) => said[s.id] === false)) continue;
+            const skip = new Set([...item.sources, ...(item.autoNo || [])].map((s) => s.id));
+            if (item.what === 'breadcrumb') {                   // "What was it at?" for a path: he may pick several
+                const at = pathAt[item.id] || {}, picks = Array.isArray(at.picks) ? at.picks : [];
+                for (const p of picks) skip.add(p.id);
+                const around = at.done === true ? ReviewAt.NOTHING : this.around(item, map, pickFeet, reach, skip);
+                if (around.count === 0 && picks.length === 0 && at.done !== true) continue;
+                out.push({ item, near: [], around, picks, picked: null, answered: around.count === 0 });
+                continue;
+            }
+            const near = this.closeBy(item, map, nearFeet, reach, skip), around = this.around(item, map, pickFeet, reach, skip);
+            if (near.length === 0 && !this.mapOffered(data, item) && around.count === 0) continue;
+            const onMap = mapPick[item.id];
+            const picked = near.find((d) => d.id === stoodAt[item.id]) || (onMap && onMap.id === stoodAt[item.id] ? onMap : null);
+            out.push({ item, near, around, picks: picked ? [picked] : [], picked, answered: picked !== null || stoodAt[item.id] === 'none' });
+        }
+        return out;
+    },
+
+    // WHAT WAS IT FOR? (Nov 27 2026). A press that reached drains AND other sources (a shape, a line, a
+    // point). Asked about all of them it would be a long list, and most of it not what he was there for.
+    // So he is asked ONE thing first: was it for the drains, for the other sources, or both?
+    //   'drains': only its drains are asked about (and it may join a bunch). The others are saved as No.
+    //   'others': only the other sources are asked about. Its drains are saved as No.
+    //   'both':   everything is asked about, as before.
+    // Presses that reached a drain in common are asked together, ONCE. Nothing is guessed: until he
+    // answers, nothing about them is saved; the screen says what each answer saves as No before he taps.
+    // waiting: the presses not yet answered for, each carrying everything it reached.
+    mixed: function(out, waiting) {
+        for (const items of this._together(waiting)) {
+            const drains = [], others = [];
+            for (const i of items) for (const s of i.sources) { const to = s.type === 'sd' ? drains : others; if (!to.some((x) => x.id === s.id)) to.push(s); }
+            out.mixedToAsk.push({ id: items[0].id, what: items[0].what, day: items[0].day, time: items[0].time, until: items[items.length - 1].time, items, drains, others });
+        }
+    },
+
+    // Everything on the Yes / No screens: work asked by itself, and the work inside the bunches.
+    // (And the presses he said were at a drain past their reach: answered already, by his pick.)
+    asked: function(plan) { return [...plan.one, ...plan.several, ...[].concat(...(plan.bunches || []).map((b) => b.items)), ...(plan.stood || [])]; },
+    // What he has said for each drain of a bunch: { drain id: true | false }, from the answers kept on its presses.
+    bunchSaid: function(bunch, yes) {
+        const said = {};
+        for (const i of bunch.items) for (const s of i.sources) { const v = ((yes || {})[i.id] || {})[s.id]; if (typeof v === 'boolean') said[s.id] = v; }
+        return said;
+    },
+    // Every press of the bunch has an answer for every drain it reached.
+    bunchDone: function(bunch, yes) { return bunch.items.every((i) => i.sources.every((s) => typeof ((yes || {})[i.id] || {})[s.id] === 'boolean')); },
+    // Keep his answers for a bunch: each drain's answer on every press that reached it.
+    keepBunch: function(bunch, said, yes) {
+        for (const i of bunch.items) { yes[i.id] = {}; for (const s of i.sources) if (typeof said[s.id] === 'boolean') yes[i.id][s.id] = said[s.id]; }
+    },
+
+    // The product the tech said was in a slot that day, or "P3" until he says.
+    // recId: the press or breadcrumb itself, when the tech may have changed the product for that one alone.
+    productName: function(day, slot, choices, products, recId) {
+        const n = Number(slot) >= 1 && Number(slot) <= 8 ? Number(slot) : 0;
+        const id = (recId && (((choices || {}).fix || {})[recId] || {}).product) || ((choices || {}).product || {})[day + '|' + n];
+        const found = id ? (products || []).find((p) => p.id === id) : null;
+        return found ? found.name : (n ? 'P' + n : 'no slot');
+    },
+    // "1 breadcrumb, 2 spot treatments · 8:05 AM · backpack"
+    slotLine: function(s) {
+        const parts = [];
+        if (s.crumbs) parts.push(this._count(s.crumbs, 'breadcrumb', 'breadcrumbs'));
+        if (s.spots) parts.push(this._count(s.spots, 'spot treatment', 'spot treatments'));
+        return [parts.join(', '), s.time ? this.timeText(s.time, false) : '', s.methods.map((m) => this.methodText(m)).join(' / ')].filter(Boolean).join(' · ');
+    },
+    // "1.5 gal · backpack · 11 minutes"
+    crumbLine: function(crumb, choices) {
+        const rec = this.effective(crumb.rec, choices);
+        return [this.amountText(rec), this.methodText(rec.method), this.durationText(rec)].filter(Boolean).join(' · ');
+    },
+    // "9:10 AM · breadcrumb · BVA 2 · 0.5 gal"      "2:30 PM · observed · no product"
+    itemLine: function(item, choices, products, manyDays) {
+        const rest = item.what === 'observed' ? ['no product'] : [this.productName(item.day, item.slot, choices, products, item.id), this.amountText(this.effective(item.rec, choices))];
+        return [this.timeText(item.time, manyDays), item.what, ...rest].filter(Boolean).join(' · ');
+    },
+
+    // ------------------------------------------------------------------
+    // 2. THE DRAWING: one piece of work and the sources around it
+    // ------------------------------------------------------------------
+
+    // "SHOW ME THE MAP" (Nov 29 2026). Under every drawing there is one button. It opens the same piece
+    // of work on the aerial picture (js/fieldMap.js, look()): the sources THIS question asks about, bold,
+    // with the drawing's own letters and colours; the other shapes, lines and points nearby, faint, so he
+    // can find his place; his press or his path. It is a map to LOOK at. Nothing on it can be tapped, it
+    // answers nothing, and the question underneath is exactly as he left it. The drawing stays the fast way.
+    //   * The second kind of point is on it ONLY when the question asks about it (item.sources): a town has
+    //     one at every corner, and the review keeps them behind his own Yes.
+    //   * It needs nothing new from the Hub: it draws what the phone was already handed for the drawing.
+    // Returns what look() draws: { work, asked, faint } (see js/fieldMap.js).
+    mapScene: function(item, map, reach) {
+        reach = reach || DotReach;
+        map = map || {};
+        const good = (p) => Array.isArray(p) && isFinite(Number(p[0])) && isFinite(Number(p[1]));
+        const ring = (list) => (Array.isArray(list) ? list.filter(good).map((p) => [Number(p[0]), Number(p[1])]) : []);
+        const points = ring(item.points), apart = item.apart === true;
+        const work = { points, apart, reaches: points.map((p, i) => (apart ? reach.reachOf({ reachFeet: (item.reaches || [])[i] }) : reach.reachOf(item))) };
+        const mine = new Map((item.sources || []).map((s) => [s.id, s]));
+        const lists = { polygon: map.fields || [], polyline: map.polylines || [], ps: map.pointSites || [], sd: map.drains || [] };
+        const shapeOf = (type, f) => (type === 'ps' || type === 'sd' ? (good([f.lat, f.lon]) ? [Number(f.lat), Number(f.lon)] : null) : (ring(f.points).length >= (type === 'polygon' ? 3 : 2) ? ring(f.points) : null));
+        const asked = [], faint = [];
+        for (const s of (item.sources || [])) {
+            const f = (lists[s.type] || []).find((x) => x.id === s.id), shape = f ? shapeOf(s.type, f) : null;
+            if (shape) asked.push({ id: s.id, type: s.type, letter: s.letter || '', color: s.color, shape });
+        }
+        for (const type of ['polygon', 'polyline', 'ps']) for (const f of lists[type]) {       // never 'sd': see above
+            if (mine.has(f.id)) continue;
+            const shape = shapeOf(type, f);
+            if (shape) faint.push({ id: f.id, type, shape });
+        }
+        return { work, asked, faint };
+    },
+    // A drawing, with the button that shows the same thing on the map (ReviewMap, js/sprayReview.js). `picture` is what drawing() takes.
+    _draw: function(picture) { return ReviewMap.button(this, picture, this.drawing(picture, this._state.data.sources)); },
+    // What ReviewMap asks of a review: the scene for a drawing's map, and the key above it.
+    _mapScene: function(picture) { return this.mapScene(picture, this._state.data.sources); },
+    _mapKey: function(picture) { return `<i style="background:#ffd400"></i>your reach &nbsp;&nbsp; <i style="background:none;border:2px dashed #6b7280;box-sizing:border-box"></i>not asked about${picture.what === 'breadcrumb' ? ' &nbsp;&nbsp; <b>- - -</b> your path' : ''}`; },
+
+    // Returns the text of an SVG picture. North is up. Sizes are in feet.
+    drawing: function(item, map, reach) {
+        reach = reach || DotReach;
+        map = map || {};
+        const points = (item.points || []).filter((p) => Array.isArray(p) && isFinite(Number(p[0])) && isFinite(Number(p[1])));
+        if (points.length === 0) return '';
+        // item.apart: the points are separate presses (a bunch), each with its own reach (item.reaches), not a path.
+        const apart = item.apart === true, each = points.map((p, i) => (apart ? reach.reachOf({ reachFeet: (item.reaches || [])[i] }) : reach.reachOf(item)));
+        const origin = [Number(points[0][0]), Number(points[0][1])], r = Math.max(...each);
+        const xy = (lat, lon) => { const p = reach.toFeet(lat, lon, origin); return [p[0], -p[1]]; };     // screen y grows downward
+        const pts = (list) => list.map((p) => xy(p[0], p[1]));
+        const str = (list) => list.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+        const path = pts(points);
+
+        // The view: the path and its reach, with room around them. Always square on the phone.
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        // item.viewFeet: show at least this far around the work (for drains a little past its reach).
+        const far = Math.max(r, Number(item.viewFeet) || 0);
+        for (const p of path) { if (p[0] - far < x0) x0 = p[0] - far; if (p[0] + far > x1) x1 = p[0] + far; if (p[1] - far < y0) y0 = p[1] - far; if (p[1] + far > y1) y1 = p[1] + far; }
+        const pad = Math.max(r * 1.2, 0.22 * Math.max(x1 - x0, y1 - y0));
+        x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
+        let w = x1 - x0, h = y1 - y0;
+        if (w < h) { x0 -= (h - w) / 2; w = h; } else { y0 -= (w - h) / 2; h = w; }
+        const inView = (list) => { let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity; for (const p of list) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c) c = p[1]; if (p[1] > d) d = p[1]; } return !(b < x0 || a > x0 + w || d < y0 || c > y0 + h); };
+        const px = w / 360;                                                 // one screen pixel, in feet, on a phone-wide drawing
+        const n = (v) => v.toFixed(2);
+
+        const mine = new Map((item.sources || []).map((s) => [s.id, s]));
+        const what = apart ? 'presses' : item.what === 'breadcrumb' ? 'breadcrumb' : item.what === 'observed' ? 'observed spot' : 'spot treatment';
+        const svg = [];
+        svg.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x0.toFixed(1)} ${y0.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}" role="img" aria-label="Drawing of the ${what}, your reach and the sources it touched">`);
+        svg.push(`<rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="#eef1ea"/>`);
+
+        // Sources this work did not touch: grey, so the tech can tell where he is.
+        for (const f of (map.fields || [])) { if (mine.has(f.id) || !Array.isArray(f.points)) continue; const s = pts(f.points); if (inView(s)) svg.push(`<polygon points="${str(s)}" fill="#d5dae0" stroke="#9aa3ae" stroke-width="${n(1.5 * px)}"/>`); }
+        for (const f of (map.polylines || [])) { if (mine.has(f.id) || !Array.isArray(f.points)) continue; const s = pts(f.points); if (inView(s)) svg.push(`<polyline points="${str(s)}" fill="none" stroke="#9aa3ae" stroke-width="${n(3 * px)}" stroke-linecap="round"/>`); }
+        for (const f of [...(map.pointSites || []), ...(map.drains || [])]) { if (mine.has(f.id)) continue; const p = xy(f.lat, f.lon); if (inView([p])) svg.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${n(5 * px)}" fill="#9aa3ae"/>`); }
+
+        // The reach: the same distance all the way around a press, and on both sides of a path.
+        // Drawn under the sources it touched, so a small source is never hidden by it.
+        // (Presses apart: every press's circle in one layer, so that where two overlap the yellow is no darker.)
+        if (apart) svg.push(`<g class="reach" fill="#ffd400" opacity="0.6">${path.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${each[i].toFixed(1)}"/>`).join('')}</g>`);
+        else if (path.length === 1) svg.push(`<circle class="reach" cx="${path[0][0].toFixed(1)}" cy="${path[0][1].toFixed(1)}" r="${r.toFixed(1)}" fill="#ffd400" fill-opacity="0.6" stroke="#b89600" stroke-width="${n(1 * px)}"/>`);
+        else svg.push(`<polyline class="reach" points="${str(path)}" fill="none" stroke="#ffd400" stroke-opacity="0.6" stroke-width="${(2 * r).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`);
+        // The sources it touched, each in its own colour, and where its letter goes.
+        const middle = path[Math.floor(path.length / 2)], badges = [];
+        const nearest = (list) => list.reduce((best, p) => (Math.hypot(p[0] - middle[0], p[1] - middle[1]) < Math.hypot(best[0] - middle[0], best[1] - middle[1]) ? p : best), list[0]);
+        for (const s of (item.sources || [])) {
+            if (s.type === 'polygon') {
+                const f = (map.fields || []).find((x) => x.id === s.id); if (!f) continue;
+                const shape = pts(f.points);
+                svg.push(`<polygon points="${str(shape)}" fill="${s.color}" fill-opacity="0.22" stroke="${s.color}" stroke-width="${n(3 * px)}"/>`);
+                const c = [shape.reduce((t, p) => t + p[0], 0) / shape.length, shape.reduce((t, p) => t + p[1], 0) / shape.length];
+                if (s.letter) badges.push({ at: inView([c]) ? c : nearest(shape), s });
+            } else if (s.type === 'polyline') {
+                const f = (map.polylines || []).find((x) => x.id === s.id); if (!f) continue;
+                const line = pts(f.points);
+                svg.push(`<polyline points="${str(line)}" fill="none" stroke="${s.color}" stroke-width="${n(5 * px)}" stroke-linecap="round" stroke-linejoin="round"/>`);
+                const p = nearest(line); if (s.letter) badges.push({ at: [p[0] + 16 * px, p[1] - 16 * px], s });
+            } else {
+                const f = ((s.type === 'sd' ? map.drains : map.pointSites) || []).find((x) => x.id === s.id); if (!f) continue;
+                const p = xy(f.lat, f.lon);
+                svg.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${n(8 * px)}" fill="${s.color}" stroke="#fff" stroke-width="${n(2 * px)}"/>`);
+                if (s.letter) badges.push({ at: [p[0] + 16 * px, p[1] - 16 * px], s });      // no letter: the drains question shows a dot for each drain, and asks about them as one
+            }
+        }
+
+        // Where the tech was: a dashed path with a dot at its start and an arrow at its end, or one dot for a press.
+        if (apart) for (const p of path) svg.push(`<circle class="press" cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${n(5 * px)}" fill="#14181f" stroke="#fff" stroke-width="${n(2 * px)}"/>`);
+        else if (path.length >= 2) {
+            svg.push(`<polyline points="${str(path)}" fill="none" stroke="#14181f" stroke-width="${n(2.5 * px)}" stroke-dasharray="${(7 * px).toFixed(1)} ${(5 * px).toFixed(1)}" stroke-linejoin="round"/>`);
+            const a = path[path.length - 2], b = path[path.length - 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+            const ux = (b[0] - a[0]) / len, uy = (b[1] - a[1]) / len, t = 11 * px;
+            svg.push(`<polygon points="${str([[b[0] + ux * t, b[1] + uy * t], [b[0] - uy * t * 0.7, b[1] + ux * t * 0.7], [b[0] + uy * t * 0.7, b[1] - ux * t * 0.7]])}" fill="#14181f"/>`);
+            svg.push(`<circle cx="${path[0][0].toFixed(1)}" cy="${path[0][1].toFixed(1)}" r="${n(5 * px)}" fill="#fff" stroke="#14181f" stroke-width="${n(2.5 * px)}"/>`);
+        } else svg.push(`<circle cx="${path[0][0].toFixed(1)}" cy="${path[0][1].toFixed(1)}" r="${n(5 * px)}" fill="#14181f" stroke="#fff" stroke-width="${n(2 * px)}"/>`);
+
+        // A letter on each touched source. Kept inside the picture, and off each other.
+        const placed = [];
+        for (const b of badges) {
+            let cx = Math.min(x0 + w - 14 * px, Math.max(x0 + 14 * px, b.at[0])), cy = Math.min(y0 + h - 14 * px, Math.max(y0 + 14 * px, b.at[1]));
+            for (let tries = 0; tries < 8 && placed.some((q) => Math.hypot(q[0] - cx, q[1] - cy) < 26 * px); tries++) cy = cy + 28 * px > y0 + h - 14 * px ? cy - 28 * px * (tries + 1) : cy + 28 * px;
+            placed.push([cx, cy]);
+            svg.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${n(12 * px)}" fill="#fff" stroke="${b.s.color}" stroke-width="${n(3 * px)}"/>`);
+            svg.push(`<text x="${cx.toFixed(1)}" y="${(cy + 5 * px).toFixed(1)}" font-size="${(15 * px).toFixed(1)}" font-weight="800" text-anchor="middle" fill="${b.s.color}" font-family="-apple-system,Segoe UI,Roboto,Arial,sans-serif">${b.s.letter}</text>`);
+        }
+        // A scale bar and a north mark.
+        const nice = [10, 25, 50, 100, 200, 500, 1000, 2000, 5000], bar = nice.find((v) => v >= w / 5) || 5000;
+        const bx = x0 + 12 * px, by = y0 + h - 14 * px;
+        svg.push(`<rect x="${(bx - 4 * px).toFixed(1)}" y="${(by - 20 * px).toFixed(1)}" width="${(bar + 8 * px).toFixed(1)}" height="${(28 * px).toFixed(1)}" fill="#fff" fill-opacity="0.8" rx="${(4 * px).toFixed(1)}"/>`);
+        svg.push(`<line x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${(bx + bar).toFixed(1)}" y2="${by.toFixed(1)}" stroke="#14181f" stroke-width="${n(3 * px)}"/>`);
+        svg.push(`<text x="${bx.toFixed(1)}" y="${(by - 6 * px).toFixed(1)}" font-size="${(12 * px).toFixed(1)}" font-weight="700" fill="#14181f" font-family="-apple-system,Segoe UI,Roboto,Arial,sans-serif">${bar.toLocaleString('en-US')} ft</text>`);
+        const nx = x0 + w - 20 * px, ny = y0 + 34 * px;
+        svg.push(`<polygon points="${str([[nx, ny - 22 * px], [nx - 7 * px, ny - 6 * px], [nx + 7 * px, ny - 6 * px]])}" fill="#14181f"/>`);
+        svg.push(`<text x="${nx.toFixed(1)}" y="${(ny + 8 * px).toFixed(1)}" font-size="${(13 * px).toFixed(1)}" font-weight="800" text-anchor="middle" fill="#14181f" font-family="-apple-system,Segoe UI,Roboto,Arial,sans-serif">N</text>`);
+        svg.push('</svg>');
+        return svg.join('');
+    },
+
+    // ------------------------------------------------------------------
+    // 3. GETTING THE WORK FROM THE HUB
+    // ------------------------------------------------------------------
+
+    // What the Hub has waiting for this upload's review: the oldest work nobody has answered for,
+    // as much as one review holds. (When that is saved and there is more, he is offered the next part.)
+    // also: breadcrumbs the tech changed from route to source (their sources are wanted too).
+    // Returns a promise of the data. It fails with { code } when the Hub says no, or with the network's own error.
+    fetchPart: function(opts, also) {
+        const post = opts.post || ((body) => SprayReview._post(opts.address, body));
+        const body = { action: 'dot_review_data', upload: opts.upload, key: opts.key };
+        if (also && also.length) body.also_source = also;
+        return post(body).then((j) => {
+            if (!j || j.ok !== true) { const e = new Error('no review'); e.code = (j && j.code) || 'no_review'; throw e; }
+            return j;
+        });
+    },
+
+    // The sources for breadcrumbs the tech changed from route to source, added to what the phone already has.
+    fetchSourcesFor: function(opts, data, ids) {
+        const byId = (x, y) => { const seen = new Set(x.map((s) => s.id)); return x.concat(y.filter((s) => !seen.has(s.id))); };
+        const groups = [];
+        for (let i = 0; i < ids.length; i += this.ALSO_PER_ASK) groups.push(ids.slice(i, i + this.ALSO_PER_ASK));
+        let chain = Promise.resolve(data);
+        groups.forEach((group) => {
+            chain = chain.then((have) => this.fetchPart(opts, group).then((got) => {
+                const looked = new Set((got.breadcrumbs || []).filter((c) => c.sources_looked_up === true).map((c) => c.id));
+                const a = have.sources || {}, b = got.sources || {};
+                const sources = { fields: byId(a.fields || [], b.fields || []), polylines: byId(a.polylines || [], b.polylines || []), pointSites: byId(a.pointSites || [], b.pointSites || []), drains: byId(a.drains || [], b.drains || []) };
+                return Object.assign({}, have, { sources, breadcrumbs: (have.breadcrumbs || []).map((c) => (looked.has(c.id) ? Object.assign({}, c, { sources_looked_up: true }) : c)) });
+            }));
+        });
+        return chain;
+    },
+
+    // WHAT WAS IN EACH SLOT, FILLED IN FROM LAST TIME.
+    // names: what the Hub holds for this DOT, newest day first: [{ day, slot, product }].
+    // For each slot on the screen: the product named for that very day, else the one named for
+    // that slot on the nearest earlier day. A product no longer on the office's list is not filled in.
+    // Returns { '<day>|<slot>': product id }.
+    filledIn: function(plan, names, products) {
+        const out = {}, listed = new Set((products || []).map((p) => p.id));
+        for (const d of plan.days) for (const s of d.slots) {
+            const hit = (names || []).find((n) => Number(n.slot) === s.slot && String(n.day) <= d.key && listed.has(n.product));
+            if (hit) out[s.key] = hit.product;
+        }
+        return out;
+    },
+
+    // ------------------------------------------------------------------
+    // 3b. SAVING, AND KEEPING ANSWERS WHEN THERE IS NO SIGNAL
+    // ------------------------------------------------------------------
+
+    // Everything he answered, in the shape the upload function saves.
+    //   slots:   the product for each slot on each day
+    //   work:    one line for EVERY piece of work he was handed (that line is what marks it reviewed),
+    //            carrying a breadcrumb's kind and any fix he made
+    //   sources: his Yes / No for every source a piece of work touched
+    //   tapYes:  what he changed, on the last screen, of what his taps answered ({ item id: { source id: true | false } })
+    answers: function(data, plan, choices, yes, tapYes) {
+        const fixes = (choices || {}).fix || {}, picked = (choices || {}).kind || {}, named = (choices || {}).product || {};
+        const slots = [];
+        for (const d of plan.days) for (const s of d.slots) if (named[s.key]) slots.push({ day: d.key, slot: s.slot, product: named[s.key] });
+        const line = (id, kind) => {
+            const f = fixes[id] || {}, out = { id };
+            if (kind) out.kind = kind;
+            if (f.product) out.product = f.product;
+            if (f.amount !== undefined && f.amount !== null) { out.amount = f.amount; out.unit = f.unit; }
+            if (f.method) out.method = f.method;
+            if (f.mistake === true) out.mistake = true;
+            return out;
+        };
+        const work = [];
+        for (const p of ((data || {}).presses || [])) if (p.kind === 'SPOT' || p.kind === 'OBSERVED') work.push(line(p.id, null));
+        for (const c of ((data || {}).breadcrumbs || [])) {
+            if (c.mistake === true) continue;                       // the DOT marked it a mistake: never asked, never answered
+            const kind = picked[c.id] === 'source' || picked[c.id] === 'route' ? picked[c.id] : (c.kind === 'source' || c.kind === 'route' ? c.kind : null);
+            const said = line(c.id, kind), drains = ((choices || {}).drains || {})[c.id];
+            if (kind === 'source' && (drains === true || drains === false)) said.drains = drains;      // the one answer for all the drains on its path
+            work.push(said);
+        }
+        const sources = [];
+        for (const item of this.asked(plan)) {
+            const said = (yes || {})[item.id] || {};
+            for (const s of item.sources) if (typeof said[s.id] === 'boolean') sources.push({ id: item.id, source_id: s.id, source_type: s.type, treated: said[s.id] });
+            // He said the press was at this drain: that is his Yes for it.
+            if (item.stoodAt === true) for (const s of item.sources) sources.push({ id: item.id, source_id: s.id, source_type: s.type, treated: true });
+            // He said what the press was for: what it was NOT for is a No, as the question's screen told him.
+            for (const s of (item.autoNo || [])) sources.push({ id: item.id, source_id: s.id, source_type: s.type, treated: false });
+        }
+        // Work his taps answered: Yes for what he tapped, No for the rest it reached, as he left it on the last screen.
+        for (const item of (plan.tapped || [])) { const said = this.tapSaid(item, tapYes); for (const s of item.sources) sources.push({ id: item.id, source_id: s.id, source_type: s.type, treated: said[s.id] === true }); }
+        // No to everything it touched, and then he said it was at a drain close by: his Yes for that drain.
+        for (const x of this.afterNo(data, plan, choices, yes)) for (const p of x.picks) sources.push({ id: x.item.id, source_id: p.id, source_type: p.type, treated: true });
+        // The products he ADDED to a piece of work (choices.added), beside the DOT's own. Never for work he marked a
+        // mistake, and never the product that is (now) the work's own.
+        const added = [];
+        for (const f of this.fixable(data, choices)) {
+            if (f.rec.mistake === true) continue;
+            for (const a of this.addedTo(f, choices)) added.push(Object.assign({ id: f.id, product: a.product, amount: a.amount, unit: a.unit }, a.method ? { method: a.method } : {}));
+        }
+        return { slots, work, sources, added };
+    },
+
+    // Cut into sends the upload function will take. A piece of work and its own Yes / No answers
+    // always travel together (the Hub must hear "this breadcrumb is a source" before "Yes" for it).
+    sends: function(all) {
+        const bySource = new Map();
+        for (const s of all.sources) { if (!bySource.has(s.id)) bySource.set(s.id, []); bySource.get(s.id).push(s); }
+        const out = [];
+        // (The products he added to a piece of work travel in the same send as that work: one all-or-nothing save.)
+        let now = { slots: all.slots, work: [], sources: [], added: [] };
+        for (const w of all.work) {
+            const mine = bySource.get(w.id) || [];
+            if (now.work.length > 0 && (now.work.length >= this.WORK_PER_SEND || now.sources.length + mine.length > this.SOURCES_PER_SEND)) { out.push(now); now = { slots: [], work: [], sources: [], added: [] }; }
+            now.work.push(w); now.sources.push(...mine); now.added.push(...(all.added || []).filter((a) => a.id === w.id));
+        }
+        if (now.work.length || now.slots.length) out.push(now);
+        return out;
+    },
+
+    _readQueue: function() { try { const q = JSON.parse(localStorage.getItem(this.QUEUE_KEY) || '[]'); return Array.isArray(q) ? q : []; } catch (e) { return []; } },
+    _writeQueue: function(q) { try { if (q.length) localStorage.setItem(this.QUEUE_KEY, JSON.stringify(q)); else localStorage.removeItem(this.QUEUE_KEY); return true; } catch (e) { return false; } },
+    // How many pieces of work have answers still on this phone.
+    // TWIN (BUILD_RULES.md, "Code that exists twice"): `waiting` in js/fieldPage.js reads this list for the field
+    // page's orange box. Change the name or the shape here, change it there. tests/logic/23_field_map.test.mjs section 5.
+    waitingCount: function() { return this._readQueue().concat(this._inMemory || []).reduce((n, e) => n + ((e.work || []).length), 0); },
+
+    // Put sends on the waiting list (on the phone), then try to send everything waiting.
+    // Returns a promise of { saved, refused, waiting, tooLate, busy }, counted in pieces of work:
+    //   saved: reached the Hub. refused: the Hub would not keep some answer in them.
+    //   waiting: still on the phone. tooLate: the Hub will no longer take them (a review open 14 days).
+    save: function(address, upload, key, sends) {
+        if (sends && sends.length) {
+            const fresh = sends.map((s) => ({ address, upload, key, slots: s.slots, work: s.work, sources: s.sources, added: s.added }));
+            const q = this._readQueue(); q.push(...fresh);
+            if (!this._writeQueue(q)) this._inMemory = (this._inMemory || []).concat(fresh);     // a phone that will not store: keep them for this page at least
+        }
+        return this.sendWaiting();
+    },
+
+    sendWaiting: function(post) {
+        const all = this._readQueue().concat(this._inMemory || []);
+        const tally = { saved: 0, refused: 0, waiting: 0, tooLate: 0, busy: false };
+        const keep = [];
+        let chain = Promise.resolve();
+        all.forEach((entry) => {
+            const send = post || ((body) => SprayReview._post(entry.address, body));
+            const n = (entry.work || []).length;
+            // Once one send has failed, the ones after it wait too: they are sent in order, or not at all.
+            chain = chain.then(() => (keep.length ? Promise.reject(new Error('waiting')) : send({ action: 'dot_review_answers', upload: entry.upload, key: entry.key, slots: entry.slots, work: entry.work, sources: entry.sources, added: entry.added || [] }))
+                .then((j) => {
+                    if (j && j.ok === true) { tally.saved += n; tally.refused += Number(j.refused) || 0; }
+                    else if (j && j.code === 'no_review') tally.tooLate += n;          // the Hub will never take these: do not keep asking
+                    else { keep.push(entry); tally.waiting += n; if (j && j.code === 'too_many') tally.busy = true; }
+                }, () => { keep.push(entry); tally.waiting += n; }));
+        });
+        return chain.then(() => {
+            if (this._writeQueue(keep)) this._inMemory = []; else this._inMemory = keep;
+            return tally;
+        });
+    },
+
+    // ------------------------------------------------------------------
+    // 4. THE SCREENS
+    // ------------------------------------------------------------------
+
+    // Added to the spray review's own STYLE (one look for both reviews).
+    STYLE: `
+      .rv .who { font-size: 17px; color: #5a6472; margin: -2px 0 12px; font-weight: 700; }
+      .rv h3.day { font-size: 19px; margin: 16px 0 8px; }
+      .rv .slot { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-top: 1px solid #e3e7ec; }
+      .rv .slot:first-of-type { border-top: 0; }
+      .rv .pn { flex: none; width: 46px; height: 46px; border-radius: 10px; background: #14181f; color: #fff; font-weight: 800; font-size: 19px; line-height: 46px; text-align: center; }
+      .rv .slot .f { flex: 1; min-width: 0; }
+      .rv .slot label { display: block; font-size: 16px; color: #4a5361; margin: 0 0 5px; }
+      .rv .slot select { width: 100%; font: inherit; font-size: 19px; font-weight: 700; padding: 9px 8px; border-radius: 10px; border: 3px solid #8a94a3; background: #fff; color: #14181f; }
+      .rv .slot select.todo { border-color: var(--amber); background: #fff4d6; }
+      .rv .bc { padding: 14px 0; border-top: 1px solid #e3e7ec; }
+      .rv .bc:first-of-type { border-top: 0; }
+      .rv .bc b { display: block; font-size: 20px; overflow-wrap: anywhere; }
+      .rv .bc small { display: block; font-size: 16px; color: #4a5361; margin-top: 2px; }
+      .rv .bc.todo { background: #fff4d6; box-shadow: 0 0 0 8px #fff4d6; border-radius: 6px; border-top: 0; margin-top: 8px; }
+      .rv .bc.todo small { color: #6b4200; font-weight: 700; }
+      .rv .bc.nudge, .rv .slot.nudge { animation: rv-nudge .35s; }
+      .rv .bc.todo .seg button { border-color: var(--amber); }
+      .rv .card.todo { background: #fff4d6; }
+      .rv .amt-card b { display: block; font-size: 20px; overflow-wrap: anywhere; }
+      .rv .amt-card small { display: block; font-size: 16px; color: #6b4200; font-weight: 700; margin-top: 2px; }
+      .rv .amt-card.nudge { animation: rv-nudge .35s; }
+      .rv .amt { display: flex; gap: 10px; margin-top: 12px; }
+      .rv .amt > div { flex: 1; min-width: 0; }
+      .rv .amt label, .rv .fld label { display: block; font-size: 16px; color: #4a5361; margin: 0 0 5px; }
+      .rv .amt input, .rv .amt select, .rv .fld select { width: 100%; box-sizing: border-box; font: inherit; font-size: 19px; font-weight: 700; padding: 9px 8px; border-radius: 10px; border: 3px solid #8a94a3; background: #fff; color: #14181f; height: 50px; }
+      .rv .card.todo .amt input, .rv .card.todo .amt select { border-color: var(--amber); }
+      .rv .fld { margin: 12px 0 0; }
+      .rv .link.wrong { color: var(--red); padding: 12px 0 2px; text-align: left; }
+      .rv .sheet .link.wrong { text-align: center; padding: 12px; }
+      .rv .sheet .big { margin-top: 16px; }
+      .rv .bad { color: var(--red); font-weight: 700; margin: 12px 0 0; }
+      .rv .it { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-top: 1px solid #e3e7ec; }
+      .rv .it:first-of-type { border-top: 0; }
+      .rv .it .w { flex: 1; min-width: 0; }
+      .rv .it .w b { display: block; font-size: 19px; overflow-wrap: anywhere; }
+      .rv .it .w small { display: block; font-size: 15px; color: #5a6472; }
+      .rv .it.gone .w b { color: #8a94a3; text-decoration: line-through; }
+      .rv .it button { flex: none; height: 46px; padding: 0 14px; border-radius: 12px; border: 3px solid #8a94a3; background: #fff; font: inherit; font-size: 17px; font-weight: 800; color: #3a4350; cursor: pointer; }
+      .rv .pr { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid #e3e7ec; font-size: 19px; }
+      .rv .pr:first-of-type { border-top: 0; }
+      .rv .pr span { min-width: 0; overflow-wrap: anywhere; }
+      .rv .pr b { flex: none; }
+      .rv .day-card h2 { font-size: 21px; margin: 0 0 6px; }
+      .rv .map.drawing { outline: 5px solid #f59e0b; }
+      .rv .draw-go { display: block; width: 100%; margin: 4px 0 10px; padding: 14px; font-size: 20px; font-weight: 800; border: 3px solid #b45309; border-radius: 12px; background: #fff; color: #7c2d12; }
+      .rv .draw-go.on { background: #f59e0b; color: #111827; }
+      .rv .pick button.pile b { font-size: 19px; }
+      .rv .pick button.map-go { border-color: var(--sticker-color); color: var(--sticker-color); }
+      .rv .same { margin: 0 0 10px; font-size: 17px; font-weight: 700; color: #4b5563; }
+      .rv .row.has-more { flex-wrap: wrap; }
+      .rv .row .add-drains, .rv .row .row-products { flex-basis: 100%; text-align: left; padding: 2px 0 10px 58px; font-size: 18px; }
+      .rv .prods { margin: 0 0 12px; }
+      .rv .prod { background: #fff; border: 2px solid #c5ccd6; border-radius: 12px; padding: 10px 12px; margin: 0 0 8px; }
+      .rv .prod b { display: block; font-size: 20px; overflow-wrap: anywhere; }
+      .rv .prod b i { font-style: normal; font-size: 14px; font-weight: 800; background: #fde68a; color: #6b4200; border-radius: 8px; padding: 2px 8px; margin-left: 6px; white-space: nowrap; }
+      .rv .prod span { display: block; font-size: 17px; color: #4a5361; font-weight: 600; margin-top: 2px; }
+      .rv .prod .link { display: inline-block; width: auto; padding: 8px 18px 2px 0; font-size: 17px; }
+      .rv .prods .full { margin: 0 0 8px; font-size: 16px; color: #4a5361; font-weight: 600; }
+      .rv .add-product { display: block; width: 100%; padding: 13px; font-size: 19px; font-weight: 800; border: 3px dashed #1d4ed8; border-radius: 12px; background: #fff; color: #1d4ed8; }
+      .rv .live { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: #dbeafe; color: #1e3a8a; font-size: 17px; font-weight: 700; }
+    `,
+    _styles: function() {
+        SprayReview._styles();
+        if (!document.getElementById('dr-style')) { const st = document.createElement('style'); st.id = 'dr-style'; st.textContent = this.STYLE; document.head.appendChild(st); }
+    },
+    _esc: function(text) { return SprayReview._esc(text); },
+    _list: function(words) { return words.length <= 1 ? words.join('') : words.slice(0, -1).join(', ') + ' and ' + words[words.length - 1]; },
+
+    // opts: { address, upload, key, mount, done }.  mount: the element the review draws itself into.
+    // done: called when the tech taps Finish on the last screen and the review has cleared itself away.
+    // Returns a promise that settles when the offer is on the screen (or when there is nothing to ask).
+    begin: function(opts) {
+        const self = this, mount = opts.mount;
+        this._styles();
+        mount.className = 'rv';
+        // One listener for every "Show me the map" button, on whatever screen it is drawn. (Set, not added: a second
+        // upload on the same page begins here again, and must not leave two.)
+        mount.onclick = (e) => ReviewMap.see(this, e);
+        const mine = this._asked = (this._asked || 0) + 1;      // a later begin (a new upload) or cancel() makes this one stale
+        // Answers from an earlier visit that never got out (no signal) go first: until the Hub has
+        // them, it would hand the same work over again.
+        const first = this.waitingCount() > 0 ? this.sendWaiting().then(() => {}, () => {}) : Promise.resolve();
+        return first.then(() => this.fetchPart(opts, [])).then((data) => {
+            if (mine !== self._asked) return;                   // he picked another file while this was on its way: draw nothing
+            const choices = { product: {}, kind: {}, fix: {}, drains: {}, spotFor: {}, stoodAt: {}, mapPick: {}, pathAt: {}, group: {}, added: {} }, plan = self.plan(data, choices);
+            const asked = plan.crumbs.length + self.asked(plan).length + plan.tapped.length + plan.none + plan.mixedToAsk.length + plan.nearToAsk.length;      // (a breadcrumb waiting for the drains question is among the crumbs)
+            if (asked === 0) { self.forgetLast(); return self._offerWaiting(mount); }  // nothing waits for an answer (or only answers still on this phone)
+            self.rememberLast(opts, data.unit_name);        // so the work can be answered later, if he leaves now
+            // Last time's products are filled in for each slot. He can change any of them.
+            choices.product = self.filledIn(plan, data.slot_names, data.products);
+            self._busy = ReviewBack.busy([...(data.presses || []).map((x) => x.time), ...(data.breadcrumbs || []).map((x) => x.started_at)]);
+            self._state = { opts, data, choices, plan, mount, yes: {}, tapYes: {}, severalAt: 0, filled: Object.keys(choices.product).length, steps: [], was: { yes: {}, drains: {}, spotFor: {}, stoodAt: {}, pathAt: {}, group: {} }, inner: null };    // yes: { item id: { source id: true | false } }
+            self._showOffer();
+        }, () => { if (mine === self._asked) self._offerWaiting(mount); });
+    },
+
+    // Nothing new to ask: but if answers from an earlier visit are still on the phone, offer to send them.
+    _offerWaiting: function(mount) {
+        const n = this.waitingCount();
+        if (!n) { mount.innerHTML = ''; return; }
+        this._styles();
+        mount.className = 'rv';
+        mount.innerHTML = `<div class="box amber" id="dr-wait">Answers for ${this._count(n, 'piece of DOT work', 'pieces of DOT work')} are still on this phone.</div><button class="big" id="dr-send" type="button">Send answers</button>`;
+        mount.querySelector('#dr-send').onclick = () => {
+            mount.querySelector('#dr-send').textContent = 'Sending…';
+            this.sendWaiting().then((t) => {
+                if (t.waiting) { mount.querySelector('#dr-send').textContent = 'Send answers'; mount.querySelector('#dr-wait').textContent = t.busy ? 'The Hub is busy. Answers are still on this phone. Try again in an hour.' : 'No signal. Answers are still on this phone. Try again later.'; }
+                else mount.innerHTML = t.tooLate && !t.saved ? `<div class="box amber" id="dr-wait">Too late to save those answers.<small>You will be asked again after your next upload.</small></div>` : `<div class="box green" id="dr-wait">Answers sent.</div>`;
+            });
+        };
+    },
+
+    // A review that is still being fetched must not draw itself: the page is doing something else now.
+    cancel: function() { this._asked = (this._asked || 0) + 1; },
+    // THE WAY BACK IN (ReviewLast, js/sprayReview.js): the upload with DOT work still waiting is remembered on this phone.
+    rememberLast: function(opts, name) { ReviewLast.remember(this.LAST_KEY, opts, name); },
+    forgetLast: function() { ReviewLast.forget(this.LAST_KEY); },
+    lastOpen: function() { return ReviewLast.open(this.LAST_KEY); },
+
+    _replan: function() { const st = this._state; st.plan = this.plan(st.data, st.choices); return st.plan; },
+
+    // "2 breadcrumbs, 3 spot treatments and 1 observed"
+    _workWords: function(plan) {
+        const presses = this._state.data.presses || [];
+        const nSpot = presses.filter((p) => p.kind === 'SPOT').length, nSeen = presses.filter((p) => p.kind === 'OBSERVED').length;
+        const words = [];
+        if (plan.crumbs.length) words.push(this._count(plan.crumbs.length, 'breadcrumb', 'breadcrumbs'));
+        if (nSpot) words.push(this._count(nSpot, 'spot treatment', 'spot treatments'));
+        if (nSeen) words.push(nSeen + ' observed');
+        return this._list(words);
+    },
+
+    _showOffer: function() {
+        const st = this._state;
+        st.mount.innerHTML = `
+          <div class="card" id="dr-offer">
+            <h2>Check your DOT work</h2>
+            <p>${this._esc(this._workWords(st.plan))}. Tell the Hub what you treated. It takes a minute.</p>
+            <button class="big" id="dr-start" type="button" style="margin-bottom:4px">${ReviewLast.GO.dot}</button>
+            <button class="link" id="dr-skip" type="button">Not now</button>
+          </div>`;
+        st.mount.querySelector('#dr-start').onclick = () => ReviewBack.start(this);
+        st.mount.querySelector('#dr-skip').onclick = () => this._showWaiting();
+    },
+
+    // He tapped "Not now": the work is still waiting, and the page says so and stays open to it.
+    _showWaiting: function() {
+        const st = this._state;
+        st.mount.innerHTML = `
+          <div class="box amber" id="dr-waiting">Your DOT work is waiting for your answers<small>${this._esc(this._workWords(st.plan))}.</small></div>
+          <button class="big" id="dr-start" type="button">${ReviewLast.GO.dot}</button>`;
+        st.mount.querySelector('#dr-start').onclick = () => ReviewBack.start(this);
+        const step = document.getElementById('step');
+        if (step) step.textContent = 'Uploaded. You can pick another file, or close this page and answer later.';
+    },
+
+    // ------------------------------------------------------------------
+    // THE WAY BACK (Nov 30 2026). Every screen has a Back button, and the phone's own back arrow does the same.
+    //
+    // What decides WHICH screen is next is the "flow": his answers to the questions (yes, drains, spotFor, stoodAt,
+    // mapPick) and how far the lists have got (slotsDone, kindsDone, oneDone, severalAt). Each time a screen is
+    // about to be shown the flow is written down (st.steps). Back puts the flow before the last answer in place
+    // again, so the screen before is shown again.
+    //
+    // What he typed or picked in a FORM (the product of a slot, the kind of a breadcrumb, an amount, a fix) is not
+    // part of the flow: it is never taken back, so a form he comes back to still shows what he put in it.
+    // The answers he goes back past are kept aside (st.was) and only used to SHOW what he said before: each must be
+    // given again to count.
+    // ------------------------------------------------------------------
+    FLOW_CHOICES: ['drains', 'spotFor', 'stoodAt', 'mapPick', 'pathAt', 'group'],
+    _flow: function() {
+        const st = this._state, c = {};
+        for (const k of this.FLOW_CHOICES) c[k] = st.choices[k];
+        return JSON.stringify({ c, yes: st.yes, slotsDone: !!st.slotsDone, kindsDone: !!st.kindsDone, oneDone: !!st.oneDone, severalAt: st.severalAt });
+    },
+    // The Back button, the phone's back arrow and the written-down steps are ReviewBack's (js/sprayReview.js), the
+    // same for both reviews. These four are what it asks of a review.
+    BACK_ID: 'dr-back',
+    _addBack: function(inner) { ReviewBack.add(this, inner); },
+    // He is going back: what he said on the way here is kept aside, to be shown on the screens he passes again.
+    _leave: function() {
+        const st = this._state;
+        st.getting = null;
+        for (const id of Object.keys(st.yes)) st.was.yes[id] = Object.assign({}, st.was.yes[id], st.yes[id]);
+        for (const k of ['drains', 'spotFor', 'stoodAt', 'pathAt', 'group']) Object.assign(st.was[k], st.choices[k]);
+    },
+    // Puts a written-down flow (see _flow) in place again.
+    _restore: function(f) {
+        const st = this._state;
+        for (const k of this.FLOW_CHOICES) st.choices[k] = f.c[k];
+        st.yes = f.yes; st.slotsDone = f.slotsDone; st.kindsDone = f.kindsDone; st.oneDone = f.oneDone; st.severalAt = f.severalAt;
+        this._replan();
+    },
+
+    _next: function() {
+        this._pictures = [];                 // the screen before this one is gone, and its drawings with it
+        const [key, show] = this._ladder();
+        ReviewBack.step(this, key);
+        show();
+        this._addBack();
+    },
+    // Which screen is next: [which question it is (null: not a question), how to show it].
+    _ladder: function() {
+        const st = this._state, plan = st.plan;
+        // (The slots, the kinds and "Fix something" are not questions about one piece of work: they are not counted.
+        //  Until the sources are in, the review cannot know how many questions there will be.)
+        if (!st.slotsDone && plan.days.length) return [null, () => this._showSlots()];
+        if (!st.kindsDone && plan.crumbs.length) return [null, () => this._showKinds()];
+        if (plan.needSources.length) return [null, () => this._getSources()];
+        if (plan.drainsToAsk.length) return ['drains:' + plan.drainsToAsk[0].id, () => this._showDrains(plan.drainsToAsk[0])];
+        if (plan.mixedToAsk.length) return ['mixed:' + plan.mixedToAsk[0].id, () => this._showMixed(plan.mixedToAsk[0])];
+        if (plan.nearToAsk.length) return ['near:' + plan.nearToAsk[0].id, () => this._showWhat(plan.nearToAsk[0])];
+        const bunch = plan.bunches.find((b) => !this.bunchDone(b, st.yes));
+        if (bunch) return ['bunch:' + bunch.id, () => this._showBunch(bunch, false)];
+        if (!st.oneDone && plan.one.length) return ['one', () => this._showOne()];
+        if (st.severalAt < plan.several.length) return ['several:' + plan.several[st.severalAt].id, () => this._showSeveral(plan.several[st.severalAt])];
+        const again = this.afterNo(st.data, plan, st.choices, st.yes).find((x) => !x.answered);
+        if (again) return ['at:' + again.item.id, () => this._showWhat(Object.assign({}, again.item, { near: again.near, around: again.around, picks: again.picks, afterNo: true }))];
+        if (this.fixable(st.data, st.choices).some((f) => f.missing)) return [null, () => this._showFixes(false)];
+        return [null, () => this._showDone()];
+    },
+    // How many questions are left, the one on the screen included (ReviewBack.count).
+    _left: function() {
+        const st = this._state, plan = st.plan;
+        return plan.drainsToAsk.length + plan.mixedToAsk.length + plan.nearToAsk.length
+            + plan.bunches.filter((b) => !this.bunchDone(b, st.yes)).length + (!st.oneDone && plan.one.length ? 1 : 0) + (plan.several.length - st.severalAt)
+            + this.afterNo(st.data, plan, st.choices, st.yes).filter((x) => !x.answered).length;
+    },
+
+    // SCREEN 1. What was in each slot? One box per slot used, per day.
+    _showSlots: function() {
+        const st = this._state, plan = st.plan, products = st.data.products || [];
+        const slots = [].concat(...plan.days.map((d) => d.slots)), name = (s) => (s.slot ? 'P' + s.slot : '?');
+        // With more than one day on the page, "P1" alone does not say which one: "Monday P1".
+        const dayOf = new Map([].concat(...plan.days.map((d) => d.slots.map((s) => [s.key, d.label.split(' ')[0]]))));
+        const full = (s) => (plan.manyDays ? dayOf.get(s.key) + ' ' : '') + name(s);
+        const options = (key) => `<option value="">Pick a product</option>` + products.map((p) => `<option value="${this._esc(p.id)}"${st.choices.product[key] === p.id ? ' selected' : ''}>${this._esc(p.name)}</option>`).join('');
+        let i = 0;
+        const cards = plan.days.map((d) => (plan.manyDays ? `<h3 class="day">${this._esc(d.label)}</h3>` : '') + `<div class="card" style="padding:6px 16px">` + d.slots.map((s) => {
+            const id = 'dr-slot-' + (i++);
+            return `<div class="slot" data-key="${this._esc(s.key)}"><div class="pn" aria-hidden="true">${name(s)}</div>
+              <div class="f"><label for="${id}">${this._esc(this.slotLine(s))}</label>${products.length ? `<select id="${id}">${options(s.key)}</select>` : ''}</div></div>`;
+        }).join('') + `</div>`).join('');
+        const who = [st.data.unit_name, plan.manyDays ? '' : (plan.days[0] || {}).label].filter(Boolean).join(' · ');
+        st.mount.innerHTML = `
+          <h2>What was in each slot?</h2>
+          <p>You used ${this._count(slots.length, 'slot', 'slots')}${plan.manyDays ? ' over ' + plan.days.length + ' days. Slots are named for each day' : ''}. ${st.filled ? 'Check each one. <b>Last time\'s answers are filled in.</b>' : 'Pick the product for each one.'}</p>
+          ${who ? `<p class="who">${this._esc(who)}</p>` : ''}
+          ${products.length ? '' : `<div class="box amber" id="dr-noproducts">No products are listed for your district.<small>Tell the office. You can go on without them.</small></div>`}
+          ${cards}
+          <button class="big off" id="dr-next" type="button"></button>`;
+        const next = st.mount.querySelector('#dr-next');
+        const missing = () => (products.length ? slots.filter((s) => !st.choices.product[s.key]) : []);
+        const ready = () => {
+            const left = missing();
+            next.classList.toggle('off', left.length > 0);
+            next.textContent = left.length === 0 ? 'Next' : left.length > 3 ? 'Pick the ' + left.length + ' marked first' : 'Pick ' + this._list(left.map(full)) + ' first';
+            st.mount.querySelectorAll('.slot').forEach((row) => { const sel = row.querySelector('select'); if (sel) sel.classList.toggle('todo', !st.choices.product[row.dataset.key]); });
+        };
+        st.mount.querySelectorAll('.slot select').forEach((sel) => {
+            const key = sel.closest('.slot').dataset.key;
+            sel.onchange = () => { if (sel.value) st.choices.product[key] = sel.value; else delete st.choices.product[key]; ready(); };
+        });
+        ready();
+        next.onclick = () => {
+            if (missing().length > 0) return this._nudge(st.mount.querySelectorAll('.slot'), (row) => !st.choices.product[row.dataset.key]);
+            st.slotsDone = true; this._next();
+        };
+        window.scrollTo(0, 0);
+    },
+
+    // Tapped too early: shake the ones still waiting and bring the first into view.
+    _nudge: function(rows, waiting) {
+        let first = null;
+        rows.forEach((row) => { if (waiting(row)) { row.classList.remove('nudge'); void row.offsetWidth; row.classList.add('nudge'); first = first || row; } });
+        if (first && first.scrollIntoView) first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    },
+
+    // SCREEN 2. Each breadcrumb: a source, or a fog / WALS route? The DOT's own answer is shown.
+    _showKinds: function() {
+        const st = this._state, plan = st.plan, crumbs = plan.crumbs, products = st.data.products || [];
+        const when = (c) => this.timeText(c.rec.started_at, plan.manyDays);
+        const rows = crumbs.map((c) => `
+          <div class="bc${c.kind ? '' : ' todo'}" data-id="${this._esc(c.id)}">
+            <b>${this._esc(when(c))} · ${this._esc(this.productName(c.day, c.slot, st.choices, products))}</b>
+            <small>${c.said ? this._esc(this.crumbLine(c, st.choices)) : 'Not said on the DOT. Pick one.'}</small>
+            <div class="seg" role="group" aria-label="${this._esc(when(c))} breadcrumb">
+              <button type="button" data-v="source" aria-pressed="${c.kind === 'source'}">Source</button>
+              <button type="button" data-v="route" aria-pressed="${c.kind === 'route'}">Fog/WALS</button>
+            </div>
+          </div>`).join('');
+        st.mount.innerHTML = `
+          <h2>Your ${crumbs.length === 1 ? 'breadcrumb' : crumbs.length + ' breadcrumbs'}</h2>
+          <p>Did ${crumbs.length === 1 ? 'it' : 'each one'} treat a <b>source</b>, or was it a <b>fog/WALS</b> route? Your choice on the DOT is shown. Change any that are wrong.</p>
+          <div class="card" style="padding:4px 16px">${rows}</div>
+          <button class="big off" id="dr-next" type="button"></button>`;
+        const next = st.mount.querySelector('#dr-next');
+        const kindOf = (c) => st.choices.kind[c.id] || c.said;
+        const missing = () => crumbs.filter((c) => !kindOf(c));
+        const ready = () => {
+            const left = missing();
+            next.classList.toggle('off', left.length > 0);
+            next.textContent = left.length === 0 ? 'Next' : left.length === 1 ? 'Answer ' + when(left[0]) + ' first' : 'Answer the ' + left.length + ' marked first';
+        };
+        st.mount.querySelectorAll('.bc').forEach((row) => {
+            const id = row.dataset.id;
+            row.querySelectorAll('.seg button').forEach((b) => {
+                b.onclick = () => {
+                    st.choices.kind[id] = b.dataset.v;
+                    row.querySelectorAll('.seg button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+                    row.classList.remove('todo');
+                    ready();
+                };
+            });
+        });
+        ready();
+        next.onclick = () => {
+            if (missing().length > 0) return this._nudge(st.mount.querySelectorAll('.bc'), (row) => !kindOf(crumbs.find((c) => c.id === row.dataset.id)));
+            st.kindsDone = true; this._replan(); this._next();
+        };
+        window.scrollTo(0, 0);
+    },
+
+    // A breadcrumb the DOT called a route, changed here to "source": its sources were never
+    // handed over, so they are asked for now.
+    _getSources: function() {
+        const st = this._state, mine = this._asked, asked = st.getting = {};      // (Back while this is on its way: its answer is then not ours to act on)
+        st.mount.innerHTML = `<div class="box amber" id="dr-getting">Getting the sources…<small>Keep this page open.</small></div>`;
+        this.fetchSourcesFor(st.opts, st.data, st.plan.needSources.slice()).then((data) => {
+            if (mine !== this._asked || st.getting !== asked) return;
+            // A breadcrumb the Hub would still not look up is never asked for twice: it is treated as looked up, with nothing near it.
+            const still = new Set(st.plan.needSources);
+            st.data = Object.assign({}, data, { breadcrumbs: data.breadcrumbs.map((c) => (still.has(c.id) ? Object.assign({}, c, { sources_looked_up: true }) : c)) });
+            this._replan(); this._next();
+        }, (e) => {
+            if (mine !== this._asked || st.getting !== asked) return;
+            const busy = e && e.code === 'too_many';
+            st.mount.innerHTML = `<div class="box amber" id="dr-getting">${busy ? 'The Hub is busy.' : 'No signal.'}<small>The sources could not be fetched. ${busy ? 'Try again in an hour.' : 'Try again when you have signal.'}</small></div>
+              <button class="big" id="dr-retry" type="button">Try again</button>`;
+            st.mount.querySelector('#dr-retry').onclick = () => { this._getSources(); this._addBack(); };
+            this._addBack();
+        });
+        window.scrollTo(0, 0);
+    },
+
+    // What the district calls its second kind of point: one of them, or several. The upload function hands
+    // the words over (kinds, kinds_many); none is typed here (BUILD_RULES.md, Rule 8).
+    // lower: for the middle of a sentence ("storm drains"), unless the word is written in capitals ("BMPs").
+    drainWord: function(data, count, lower) { return this.kindWord(data, 'sd', count, lower); },
+    // The same for any kind ('polygon', 'polyline', 'ps', 'sd'): ReviewAt.word (js/sprayReview.js), the same for both reviews.
+    kindWord: function(data, kind, count, lower) { return ReviewAt.word(data, kind, count, lower); },
+
+    // THE DRAINS QUESTION (storm drains step 1b, Nov 27 2026). A breadcrumb that passed drains: he is asked
+    // ONCE whether he treated drains on it. "No" stands for every drain on its path and nothing more is asked.
+    // "Yes" puts the drains among that breadcrumb's sources, to be answered like any other source.
+    // Asked after the breadcrumbs' kinds are known, before the Yes / No screens.
+    _showDrains: function(item) {
+        const st = this._state, plan = st.plan, products = st.data.products || [];
+        const done = Object.keys(st.choices.drains).length, total = done + plan.drainsToAsk.length, n = item.drains.length;
+        const dots = Object.assign({}, item, { sources: item.drains.map((d) => ({ id: d.id, type: 'sd', name: d.name, letter: '', color: this.DRAIN_COLOR })) });
+        st.mount.innerHTML = `
+          <div class="kind drains" id="dr-kind"><div class="n" aria-hidden="true">${n}</div><div><b>${this._esc(this.drainWord(st.data, n))} on this path</b><small>Breadcrumb ${done + 1} of ${total}</small></div></div>
+          <h2>Breadcrumb · ${this._esc(this.timeText(item.time, plan.manyDays))}</h2>
+          <p>${this._esc(this.itemLine(item, st.choices, products, plan.manyDays).replace(' · ' + item.what + ' · ', ' · ').replace(/^[^·]*· /, ''))}</p>
+          ${this._draw(dots)}
+          <p class="key"><i style="background:#ffd400"></i>your reach &nbsp;&nbsp; <i style="background:${this.DRAIN_COLOR};border-radius:50%"></i>${this._esc(this.drainWord(st.data, 1, true))} &nbsp;&nbsp; <b>- - -</b> your path</p>
+          <div class="card"><p style="margin-bottom:10px"><b>Did you treat ${n === 1 ? 'it' : this._esc(this.drainWord(st.data, n, true)) + ' on it'}?</b></p>
+            <div class="seg" role="group" aria-label="Did you treat ${this._esc(this.drainWord(st.data, n, true))} on this breadcrumb?">
+              <button type="button" id="dr-drains-no">No</button>
+              <button type="button" id="dr-drains-yes">Yes</button>
+            </div>
+            <p class="ln" style="margin-top:10px">${n === 1 ? 'No is saved for it.' : 'No is saved for all ' + n + '.'} Yes asks about ${n === 1 ? 'it' : 'them'} next.</p></div>`;
+        const say = (v) => { st.choices.drains[item.id] = v; this._replan(); this._next(); };
+        st.mount.querySelector('#dr-drains-no').onclick = () => say(false);
+        st.mount.querySelector('#dr-drains-yes').onclick = () => say(true);
+        if (typeof st.was.drains[item.id] === 'boolean') st.mount.querySelector(st.was.drains[item.id] ? '#dr-drains-yes' : '#dr-drains-no').setAttribute('aria-pressed', 'true');
+        window.scrollTo(0, 0);
+    },
+
+    // SCREEN 3. Work that touched one source each: one list, already ticked.
+    _showOne: function() {
+        const st = this._state, plan = st.plan, items = plan.one, products = st.data.products || [];
+        // (Unticked before, and back here: still unticked. And where his tap and his DOT do not agree, it starts UNTICKED:
+        //  nothing is picked for him there, and the row says why. Rule 19: a wrong No is better than a wrong Yes.)
+        const on = items.map((item) => { const was = (st.was.yes[item.id] || {})[item.sources[0].id]; return typeof was === 'boolean' ? was : !item.tapDisagrees; });
+        // One press for a whole bunch of drains: the press that touched ONE of them is put on the rest, on the map (_showGroup).
+        const more = (item) => item.what === 'spot' && item.sources[0].type === 'sd' && this.mapFeet(st.data) > 0;
+        // A second product on the same work: "Add a product" under the row opens the work's products (_showProducts).
+        const prodsLink = (item) => { const f = this.fixable(st.data, st.choices).find((x) => x.id === item.id), n = f ? this.addedTo(f, st.choices).length : 0; return n === 0 ? 'Add a product' : `${n + 1} products · change`; };
+        const rows = items.map((item, i) => `
+          <div class="row${on[i] ? '' : ' no'}${more(item) || item.what !== 'observed' ? ' has-more' : ''}" data-i="${i}">
+            <button class="tick" type="button" role="checkbox" aria-checked="${on[i]}" aria-label="${item.what === 'observed' ? 'Observed' : 'Treated'}: ${this._esc(item.sources[0].name)}"><span></span></button>
+            <button class="name" type="button"><b>${this._esc(item.sources[0].name)}</b><small>${this._esc(this.itemLine(item, st.choices, products, plan.manyDays))} · <em>see drawing</em></small>${this.tapNote(item, item.sources[0].id) ? `<small class="tap-note">${this.tapNote(item, item.sources[0].id)}</small>` : ''}</button>
+            ${more(item) ? `<button class="link add-drains" type="button">Add more ${this._esc(this.drainWord(st.data, 2, true))}</button>` : ''}
+            ${item.what !== 'observed' ? `<button class="link row-products" type="button">${prodsLink(item)}</button>` : ''}
+          </div>`).join('');
+        st.mount.innerHTML = `
+          ${SprayReview.band(1, this._count(items.length, 'piece of work', 'pieces of work') + (items.some((i) => i.tapDisagrees) ? '. Ticked for you, except where your tap disagrees.' : '. Already ticked for you.'), 'dr-kind')}
+          <h2>Did you treat ${items.length === 1 ? 'this' : 'these'}?</h2>
+          <p><b>Untick</b> any you did <b>not</b> treat.</p>
+          <div class="card" style="padding:4px 10px 4px 0">${rows}</div>
+          <button class="big" id="dr-save" type="button"></button>`;
+        const save = st.mount.querySelector('#dr-save');
+        const label = () => { const n = on.filter(Boolean).length, all = items.length; save.textContent = n === 0 ? 'None of these' : n === all ? (all === 1 ? 'Yes' : 'Yes, all ' + all) : 'Yes to ' + n + ' of ' + all; };
+        label();
+        st.mount.querySelectorAll('.row').forEach((row) => {
+            const i = Number(row.dataset.i);
+            row.querySelector('.tick').onclick = (e) => { on[i] = !on[i]; e.currentTarget.setAttribute('aria-checked', String(on[i])); row.classList.toggle('no', !on[i]); label(); };
+            row.querySelector('.name').onclick = () => this._showDrawing(items[i]);
+            const add = row.querySelector('.add-drains');
+            if (add) add.onclick = () => {
+                items.forEach((item, k) => { st.was.yes[item.id] = Object.assign({}, st.was.yes[item.id], { [item.sources[0].id]: on[k] }); });      // his ticks are as he left them when he comes back
+                this._showGroup(items[i], () => { this._showOne(); this._addBack(); });
+            };
+            const prods = row.querySelector('.row-products');
+            if (prods) prods.onclick = () => this._showProducts(items[i], () => { prods.textContent = prodsLink(items[i]); });
+        });
+        save.onclick = () => { items.forEach((item, i) => { st.yes[item.id] = { [item.sources[0].id]: on[i] }; }); st.oneDone = true; this._next(); };
+        window.scrollTo(0, 0);
+    },
+
+    // One drawing in a sheet over the list, with a Close button.
+    _showDrawing: function(item) {
+        const st = this._state, over = document.createElement('div');
+        over.className = 'rv rv-over';
+        over.innerHTML = `<div class="sheet"><h2>${this._esc(item.sources[0].name)}</h2><p>${this._esc(this.itemLine(item, st.choices, st.data.products || [], st.plan.manyDays))}</p>
+          ${this._draw(item)}${this._key(item)}
+          <button class="big" type="button" id="dr-close">Close</button></div>`;
+        over.querySelector('#dr-close').onclick = () => over.remove();
+        over.onclick = (e) => { if (e.target === over) over.remove(); else ReviewMap.see(this, e); };      // (a sheet is not inside the review's part of the page: its taps are sent on)
+        document.body.appendChild(over);
+    },
+    _key: function(item) {
+        return '<p class="key"><i style="background:#ffd400"></i>your reach &nbsp;&nbsp; <i style="background:#d5dae0;border:1px solid #9aa3ae"></i>not touched' +
+            (item.what === 'breadcrumb' ? ' &nbsp;&nbsp; <b>- - -</b> your path' : '') + '</p>';
+    },
+
+    // SCREEN 4. Work that touched more than one source: asked by itself, Yes / No for each.
+    _showSeveral: function(item) {
+        const st = this._state, plan = st.plan, total = plan.several.length, at = st.severalAt + 1, products = st.data.products || [];
+        const word = item.what === 'breadcrumb' ? 'Breadcrumb' : item.what === 'observed' ? 'Observed' : 'Spot treatment';
+        const before = Object.assign({}, st.was.yes[item.id], st.yes[item.id]), answer = {};
+        for (const s of item.sources) if (typeof before[s.id] === 'boolean') answer[s.id] = before[s.id];      // (back here: what he said before is shown)
+        st.mount.innerHTML = `
+          ${SprayReview.band(item.sources.length, at + ' of ' + total + '. Answer Yes or No for each one.', 'dr-kind')}
+          <h2>${word} · ${this._esc(this.timeText(item.time, plan.manyDays))}</h2>
+          <p>${this._esc(this.itemLine(item, st.choices, products, plan.manyDays).replace(' · ' + item.what + ' · ', ' · ').replace(/^[^·]*· /, ''))}</p>
+          <div id="dr-prods"></div>
+          ${this._draw(item)}${this._key(item)}
+          <div class="card"><p style="margin-bottom:4px"><b>Which did you ${item.what === 'observed' ? 'observe' : 'treat'}?</b> Tap Yes or No for every one.</p>${this._ynRows(item.sources, item)}</div>
+          <button class="big off" id="dr-next" type="button"></button>`;
+        this._ynWire(item.sources, answer, () => { st.yes[item.id] = answer; st.severalAt++; this._next(); });
+        this._products(st.mount.querySelector('#dr-prods'), item);
+        window.scrollTo(0, 0);
+    },
+
+    // A Yes / No row for each source, and the Next button under them. Used for one piece of work that
+    // touched several sources, and for a bunch's drains.
+    // item (when given): the piece of work these sources are asked about, for the line a disagreeing tap adds.
+    _ynRows: function(sources, item) {
+        const st = this._state;
+        return sources.map((s) => `
+          <div class="src" data-id="${this._esc(s.id)}">
+            <div class="badge" style="border-color:${s.color};color:${s.color}" aria-hidden="true">${s.letter}</div>
+            <div class="what"><b>${this._esc(s.name)}</b><small>${this._esc(SprayReview._kind(s.type, st.data))}</small>${item && this.tapNote(item, s.id) ? `<small class="tap-note">${this.tapNote(item, s.id)}</small>` : ''}</div>
+            <div class="yn"><button class="yes" type="button" aria-pressed="false">Yes</button><button class="no" type="button" aria-pressed="false">No</button></div>
+          </div>`).join('');
+    },
+    // answer: { source id: true | false }, filled in as he taps (and shown as already tapped where it has one).
+    // done: called when he taps Next with every source answered.
+    _ynWire: function(sources, answer, done) {
+        const st = this._state, next = st.mount.querySelector('#dr-next');
+        // Until every source has an answer the button is grey and SAYS which ones are missing.
+        const missing = () => sources.filter((s) => typeof answer[s.id] !== 'boolean');
+        const ready = () => {
+            const left = missing();
+            next.classList.toggle('off', left.length > 0);
+            next.textContent = left.length === 0 ? 'Next' : left.length > 4 ? 'Answer the ' + left.length + ' left first' : 'Answer ' + this._list(left.map((s) => s.letter)) + ' first';
+            st.mount.querySelectorAll('.src').forEach((row) => { if (typeof answer[row.dataset.id] === 'boolean') row.classList.remove('todo'); });
+        };
+        st.mount.querySelectorAll('.src').forEach((row) => {
+            const id = row.dataset.id, yes = row.querySelector('.yes'), no = row.querySelector('.no');
+            const show = () => { yes.setAttribute('aria-pressed', String(answer[id] === true)); no.setAttribute('aria-pressed', String(answer[id] === false)); };
+            const set = (v) => { answer[id] = v; show(); ready(); };
+            show();
+            yes.onclick = () => set(true); no.onclick = () => set(false);
+        });
+        ready();
+        next.onclick = () => {
+            if (missing().length > 0) {                     // tapped too early: point at the ones still waiting
+                let first = null;
+                st.mount.querySelectorAll('.src').forEach((row) => { if (typeof answer[row.dataset.id] !== 'boolean') { row.classList.remove('todo'); void row.offsetWidth; row.classList.add('todo'); first = first || row; } });
+                if (first && first.scrollIntoView) first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                return;
+            }
+            done();
+        };
+    },
+
+    // His answer to "What was it at?" (ReviewAt.what).
+    //   A press: one source, or none. A source that is not one of the close-by drains carries its details with it
+    //   (choices.mapPick), as a drain picked on the map does.
+    //   A breadcrumb: every source he ticked, or none.
+    // picks: the sources he said it was at. None: not at a source. (A press is at one; a path can be at several.)
+    _sayAt: function(item, picks) {
+        const st = this._state, c = st.choices, pick = picks[0];
+        if (item.what === 'breadcrumb') c.pathAt[item.id] = { picks: picks.map((p) => ({ id: p.id, type: p.type, name: p.name, feet: p.feet })), done: true };
+        else {
+            c.stoodAt[item.id] = pick ? pick.id : 'none';
+            if (pick && pick.type !== 'sd') c.mapPick[item.id] = { id: pick.id, type: pick.type, name: pick.name, feet: pick.feet, color: pick.color };
+        }
+        this._replan(); this._next();
+    },
+
+    // "WHAT WAS IT AT?" (see around() above). The screens are ReviewAt's (js/sprayReview.js), the same for both
+    // reviews. item.near: the drains close by (a press). item.around: the other kinds. These are what it asks of a review.
+    _showWhat: function(item) { ReviewAt.what(this, item); },
+    // The kinds there is something to offer for, in the order shown.
+    whatKinds: function(data, item) {
+        const drains = item.near.length > 0 || this.mapOffered(data, item);      // (never a breadcrumb: it has no such list, and no map)
+        return ReviewAt.ORDER.filter((k) => (k === 'sd' ? drains : item.around[k].length > 0));
+    },
+    _atKinds: function(item) { return this.whatKinds(this._state.data, item); },
+    _atSeveral: function(item) { return item.what === 'breadcrumb'; },              // a path can be at more than one source
+    _atName: function(item) { return item.what === 'breadcrumb' ? 'breadcrumb' : 'spot treatment'; },
+    _atProducts: function(item, host) { this._products(host, item); },
+    _atFrom: function(item) { return item.what === 'breadcrumb' ? 'from your path' : 'from where you pressed'; },
+    _atWord: function(kind, count, lower) { return this.kindWord(this._state.data, kind, count, lower); },
+    _atTitle: function(item) {
+        const st = this._state;
+        return `<h2>${item.what === 'breadcrumb' ? 'Breadcrumb' : item.what === 'observed' ? 'Observed' : 'Spot treatment'} · ${this._esc(this.timeText(item.time, st.plan.manyDays))}</h2>
+          <p>${this._esc(this.itemLine(item, st.choices, st.data.products || [], st.plan.manyDays).replace(' · ' + item.what + ' · ', ' · ').replace(/^[^·]*· /, ''))}</p>`;
+    },
+    _atKey: function(item, kind, n) {
+        return `<p class="key"><i style="background:#ffd400"></i>your reach${n && kind === 'sd' ? ` &nbsp;&nbsp; <i style="background:${this.DRAIN_COLOR};border-radius:50%"></i>${this._esc(this._atWord('sd', 1, true))}` : ''}${item.what === 'breadcrumb' ? ' &nbsp;&nbsp; <b>- - -</b> your path' : ''}</p>`;
+    },
+    // The map of the second kind of point, for a press the Hub named (see mapOffered); else none.
+    _atMap: function(item) {
+        const data = this._state.data, feet = this.mapFeet(data);
+        return this.mapOffered(data, item) ? { title: `Pick ${this.drainWord(data, 2, true)} on the map`, small: `For one press that went on one or on many. Every ${this.drainWord(data, 1, true)} within ${feet.toLocaleString('en-US')} ft of where you pressed.`, open: (again) => this._showGroup(item, again) } : null;
+    },
+    _atWas: function(item) {
+        const was = this._state.was;
+        if (item.what !== 'breadcrumb') return was.stoodAt[item.id] === undefined || was.stoodAt[item.id] === 'none' ? was.stoodAt[item.id] : [was.stoodAt[item.id]];
+        const path = was.pathAt[item.id];
+        return path ? (path.picks.length ? path.picks.map((p) => p.id) : 'none') : undefined;
+    },
+    _atSay: function(item, picks) { this._sayAt(item, picks); },
+
+    // THE GROUP PICK (Dec 1 2026; it replaces "Pick it on the map", which picked ONE drain and was judged
+    // worthless in a real field test). A tech in a parking lot treats a hundred drains and presses ONCE for
+    // the lot. Here he puts that one press on all of them:
+    //   * the map piece the field page uses (js/fieldMap.js), plain: his press, a dashed ring at the district's
+    //     map distance, and every drain inside it
+    //   * a tap turns a drain green, a tap again takes it back. A box counts them, and says how much each gets
+    //     when the press's amount is shared equally between them
+    //   * a drain that is already on OTHER work in this review is grey and cannot be picked here, so he can see
+    //     where he stopped, and no drain is given to two presses
+    //   * nothing is kept until he taps "Put it on these N". Then the press is at those drains and is asked
+    //     about nothing else (choices.group, choices.stoodAt = 'group'; see place() in plan())
+    // The Hub measures every one again when it saves, and marks each "past his reach" that was.
+    // The map's code and the drains are fetched only now. If either cannot be had (no signal), he is told.
+    fetchMapDrains: function(opts, pressId) {
+        const post = opts.post || ((body) => SprayReview._post(opts.address, body));
+        return post({ action: 'dot_map_drains', upload: opts.upload, key: opts.key, id: pressId }).then((j) => {
+            if (!j || j.ok !== true || !j.press || !Array.isArray(j.drains)) throw new Error('no map');
+            return j;
+        });
+    },
+    GROUP_MOST: 2500,       // the most drains one review's group picks can hold together (the Hub takes 3,000 answers in one save)
+    // The drains that other work in this review already counts as Yes: id -> what that work was, in his words.
+    takenDrains: function(item) {
+        const st = this._state, out = new Map(), products = st.data.products || [];
+        const product = (i) => this.productName(i.day, i.slot, st.choices, products, i.id), mine = product(item);
+        for (const i of this.asked(st.plan)) {
+            // (Looking at a drain takes it from nobody. Neither does ANOTHER product: two products can go on one drain.)
+            if (i.id === item.id || i.what === 'observed' || product(i) !== mine) continue;
+            const ticked = st.plan.one.includes(i), said = (ticked && st.was.yes[i.id]) || st.yes[i.id] || {};      // (the ticked list keeps his ticks in was.yes while he is on the map)
+            for (const s of i.sources) {
+                if (s.type !== 'sd' || out.has(s.id) || !(i.stoodAt === true || (ticked ? said[s.id] !== false : said[s.id] === true))) continue;
+                out.set(s.id, `${mine} from your ${this.timeText(i.time, st.plan.manyDays)} ${i.what === 'breadcrumb' ? 'breadcrumb' : 'spot treatment'}`);
+            }
+        }
+        return out;
+    },
+    // =====================================================================================
+    // MORE THAN ONE PRODUCT ON ONE PIECE OF WORK ("Add a product", Hub 385)
+    // A DOT press carries ONE product: its button's. A tech who put a second one on the same sources
+    // adds it here: which product, how much he used IN ALL, the unit, and how. Kept in
+    // choices.added[work id] = [{ product, amount, unit, method }], at most ADD_MOST of them, and
+    // sent with the work's own answers (answers, sends). Nothing is added for him.
+    // =====================================================================================
+    ADD_MOST: 3,                 // with the DOT's own product, 4 on one piece of work (the Hub refuses a fifth too)
+    // The product that is the work's own right now: the one he named for it alone, else its button's for the day. '' = not named.
+    ownProduct: function(f, choices) { return ((choices.fix || {})[f.id] || {}).product || (choices.product || {})[f.day + '|' + (Number(f.slot) || 0)] || ''; },
+    // What he has added to this work, well formed and never the work's own product (he may have renamed the button since).
+    addedTo: function(f, choices) {
+        const own = this.ownProduct(f, choices), seen = new Set();
+        return (((choices || {}).added || {})[f.id] || []).filter((a) => a && a.product && a.product !== own && !seen.has(a.product) && seen.add(a.product) && Number(a.amount) > 0 && a.unit).slice(0, this.ADD_MOST);
+    },
+    // "42 briq in all · 1 briq each" when it is shared between n sources (n of 2 or more), else "42 briq".
+    splitText: function(amount, unit, n) {
+        const round = (v) => String(Number(Number(v).toFixed(2))), u = unit ? ' ' + unit : '';
+        return n > 1 ? `${round(amount)}${u} in all · ${round(amount / n)}${u} each` : `${round(amount)}${u}`;
+    },
+
+    // THE PRODUCTS BLOCK: the work's own product, each one he added (with Change and Take off), and the
+    // "Add a product" button. Drawn into `host`, the same on every screen that asks about one piece of work.
+    //   n: how many sources the work is on, when the screen knows (the map); the amounts are then shown shared.
+    //   An observed press has no product: nothing is drawn for it.
+    _products: function(host, item, n) {
+        const st = this._state, products = st.data.products || [], f = this.fixable(st.data, st.choices).find((x) => x.id === item.id);
+        if (!host || !f) return;
+        const list = this.addedTo(f, st.choices), name = (id) => (products.find((p) => p.id === id) || {}).name || 'A product';
+        const taken = new Set([this.ownProduct(f, st.choices), ...list.map((a) => a.product)]), left = products.filter((p) => !taken.has(p.id));
+        const redraw = () => this._products(host, item, n);
+        host.className = 'prods';
+        host.innerHTML = `
+          <div class="prod own"><b>${this._esc(this.productName(f.day, f.slot, st.choices, products, f.id))}</b><span>${f.rec.amount_said === true ? this._esc(this.splitText(f.rec.amount, f.rec.unit || '', n)) : 'amount not said'}</span></div>
+          ${list.map((a, i) => `<div class="prod added" data-i="${i}"><b>${this._esc(name(a.product))} <i>added here</i></b><span>${this._esc(this.splitText(a.amount, a.unit, n))}${a.method ? ' · ' + this._esc(this.methodText(a.method)) : ''}</span>
+            <button class="link change" type="button">Change</button><button class="link off" type="button">Take off</button></div>`).join('')}
+          ${list.length >= this.ADD_MOST ? `<p class="full">${this.ADD_MOST + 1} products is the most for one piece of work.</p>` : left.length === 0 ? '' : '<button class="add-product" type="button">+ Add a product</button>'}`;
+        const keep = (next) => { if (next.length) st.choices.added[f.id] = next; else delete st.choices.added[f.id]; redraw(); };
+        host.querySelectorAll('.prod.added').forEach((row) => {
+            const i = Number(row.dataset.i);
+            row.querySelector('.off').onclick = () => keep(list.filter((_, k) => k !== i));
+            row.querySelector('.change').onclick = () => this._showAdd(f, n, list[i], left, (a) => keep(list.map((x, k) => (k === i ? a : x))));
+        });
+        const add = host.querySelector('.add-product');
+        if (add) add.onclick = () => this._showAdd(f, n, null, left, (a) => keep(list.concat([a])));
+    },
+
+    // THE CARD: add one product to this work, or change one he added. The same fields as "Change" has for the
+    // work's own product. The amount is what he used IN ALL: with several sources the card shows each one's share
+    // as he types, so "1" typed for 42 drains is seen to be wrong before it is added.
+    //   was: the added product being changed (null: a new one). others: the products he may still pick.
+    _showAdd: function(f, n, was, others, done) {
+        const st = this._state, products = st.data.products || [], over = document.createElement('div');
+        const list = was ? [products.find((p) => p.id === was.product) || { id: was.product, name: 'A product' }].concat(others) : others;
+        const opt = (value, label, picked) => `<option value="${this._esc(value)}"${value === picked ? ' selected' : ''}>${this._esc(label)}</option>`;
+        const unitOf = (id) => { const p = products.find((x) => x.id === id); return p && MadxUnits.LIST.includes(p.unit) ? p.unit : ''; };
+        const first = was ? was.product : '', word = n > 1 ? this.drainWord(st.data, n, true) : '';
+        over.className = 'rv rv-over';
+        over.innerHTML = `<div class="sheet" id="dr-add">
+          <h2>${was ? 'Change the product you added' : 'Add a product'}</h2>
+          <p class="ln">${n > 1 ? `To the same ${n} ${this._esc(word)}.` : `To this ${f.what === 'breadcrumb' ? 'breadcrumb' : 'spot treatment'}, with ${this._esc(this.productName(f.day, f.slot, st.choices, products, f.id))}.`}</p>
+          <div class="fld"><label for="dr-a-product">Product</label><select id="dr-a-product">${was ? '' : opt('', 'Pick the product', '')}${list.map((p) => opt(p.id, p.name, first)).join('')}</select></div>
+          <div class="amt">
+            <div><label for="dr-a-amount">Total you used</label><input id="dr-a-amount" type="text" inputmode="decimal" autocomplete="off" value="${was ? this._esc(String(Number(Number(was.amount).toFixed(2)))) : ''}"></div>
+            <div><label for="dr-a-unit">Unit</label><select id="dr-a-unit">${opt('', 'Unit', was ? was.unit : '')}${MadxUnits.LIST.map((u) => opt(u, u, was ? was.unit : '')).join('')}</select></div>
+          </div>
+          <p class="live" id="dr-a-live" hidden></p>
+          <div class="fld"><label for="dr-a-method">Method</label><select id="dr-a-method">${this.METHODS.map((m) => opt(m, this.methodText(m), (was && was.method) || f.rec.method || '')).join('')}</select></div>
+          <p class="bad" id="dr-a-bad" hidden></p>
+          <button class="big" type="button" id="dr-a-done">${was ? 'Done' : 'Add it'}</button>
+          <button class="link" type="button" id="dr-a-cancel">Cancel</button></div>`;
+        const el = (id) => over.querySelector('#' + id), close = () => over.remove();
+        let unitTouched = !!was;
+        const live = () => {
+            const amount = this.amountTyped(el('dr-a-amount').value), unit = el('dr-a-unit').value, line = el('dr-a-live');
+            line.hidden = amount === null || !unit;
+            if (!line.hidden) line.textContent = n > 1 ? `${this.splitText(amount, unit, 1)} in all = ${this.splitText(amount / n, unit, 1)} each on ${n} ${word}` : `${this.splitText(amount, unit, 1)} in all`;
+        };
+        el('dr-a-product').onchange = () => { if (!unitTouched && unitOf(el('dr-a-product').value)) el('dr-a-unit').value = unitOf(el('dr-a-product').value); live(); };
+        el('dr-a-unit').onchange = () => { unitTouched = true; live(); };
+        el('dr-a-amount').oninput = live;
+        live();
+        el('dr-a-cancel').onclick = close;
+        el('dr-a-done').onclick = () => {
+            const product = el('dr-a-product').value, amount = this.amountTyped(el('dr-a-amount').value), unit = el('dr-a-unit').value, method = el('dr-a-method').value;
+            if (!product || amount === null || !unit) { const bad = el('dr-a-bad'); bad.hidden = false; bad.textContent = !product ? 'Pick the product.' : amount === null ? 'Enter the amount as a number, like 0.5' : 'Pick the unit.'; return; }
+            close(); done(Object.assign({ product, amount, unit }, method && method !== f.rec.method ? { method } : {}));
+        };
+        over.onclick = (e) => { if (e.target === over) close(); };
+        document.body.appendChild(over);
+    },
+
+    // THE PRODUCTS OF ONE PIECE OF WORK, on a sheet of their own: for a screen with no room for the block
+    // (a row of the ticked list). closed: called when he taps Done, to draw the screen under it again.
+    _showProducts: function(item, closed) {
+        const st = this._state, over = document.createElement('div');
+        over.className = 'rv rv-over';
+        over.innerHTML = `<div class="sheet" id="dr-products-sheet">
+          <h2>Products · ${this._esc(this.timeText(item.time, st.plan.manyDays))} ${item.what === 'breadcrumb' ? 'breadcrumb' : 'spot treatment'}</h2>
+          <div id="dr-sheet-prods"></div>
+          <button class="big" type="button" id="dr-products-done">Done</button></div>`;
+        const close = () => { over.remove(); closed(); };
+        over.querySelector('#dr-products-done').onclick = close;
+        over.onclick = (e) => { if (e.target === over) close(); };
+        document.body.appendChild(over);
+        this._products(over.querySelector('#dr-sheet-prods'), item);
+    },
+
+    // Two ways to pick, on one map: a TAP on a drain (green; again: back), and a LOOP drawn round a bunch (Hub 382).
+    // again: shows the screen the map was opened from.
+    _showGroup: function(item, again) {
+        const st = this._state, word = (count, lower) => this.drainWord(st.data, count, lower);
+        st.mount.innerHTML = `
+          <p class="same" id="dr-same">Same spot treatment · ${this._esc(this.timeText(item.time, st.plan.manyDays))} · ${this._esc(this.itemLine(item, st.choices, st.data.products || [], st.plan.manyDays).replace(' · ' + item.what + ' · ', ' · ').replace(/^[^·]*· /, ''))}</p>
+          <div class="box green" id="dr-group-count"></div>
+          <div id="dr-prods"></div>
+          <div class="box amber" id="dr-map-wait">Getting the map…</div>
+          <button class="draw-go" id="dr-group-draw" type="button" aria-pressed="false" hidden></button>
+          <div class="map" id="dr-map" hidden></div>
+          <p id="dr-map-more" hidden></p>
+          <p class="key" id="dr-map-key" hidden><i style="background:#2563eb;border-radius:50%"></i>where you pressed &nbsp;&nbsp; <i style="background:#16a34a;border-radius:50%"></i>picked &nbsp;&nbsp; <i style="background:#9ca3af;border-radius:50%"></i>already has this product &nbsp;&nbsp; <i style="background:#e5e7eb;border:2px solid #111827;border-radius:50%;box-sizing:border-box"></i>not picked</p>
+          <p class="ln" id="dr-group-note" role="status" hidden></p>
+          <div class="card pick" id="dr-map-pile" hidden></div>
+          <button class="big" id="dr-group-put" type="button" hidden></button>
+          <button class="link" id="dr-group-clear" type="button" hidden>Start over</button>
+          <button class="link" id="dr-map-back" type="button">Back</button>`;
+        const el = (id) => st.mount.querySelector('#' + id), here = el('dr-map');
+        el('dr-map-back').onclick = again;
+        const on = new Map();                                        // drain id -> { id, name, feet }: what he has picked for THIS press
+        const count = () => {
+            const n = on.size;
+            el('dr-group-count').innerHTML = `<b>${n} ${this._esc(word(n, true))} picked</b>${n === 0 ? `<small>Tap every ${this._esc(word(1, true))} it went on, or draw around a bunch.</small>` : ''}`;
+            this._products(el('dr-prods'), item, n);        // (each product's amount, shared between the ones picked)
+            el('dr-group-put').hidden = el('dr-group-clear').hidden = n === 0;
+            el('dr-group-put').textContent = n === 1 ? `Put it on this 1 ${word(1, true)}` : `Put it on these ${n} ${word(2, true)}`;
+        };
+        count();
+        window.scrollTo(0, 0);
+        Promise.all([ReviewMap.load(), this.fetchMapDrains(st.opts, item.id)]).then(([, got]) => {
+            if (!here.isConnected) return;                           // he went back while it was on its way
+            if (got.drains.length === 0) { el('dr-map-wait').textContent = `No ${word(1, true)} is within ${Number(got.feet).toLocaleString('en-US')} ft of where you pressed. Go back and answer without the map.`; return; }
+            el('dr-map-wait').hidden = true; here.hidden = false; el('dr-map-key').hidden = el('dr-group-draw').hidden = false;
+            if (got.more === true) { el('dr-map-more').textContent = `Only the ${got.drains.length} nearest are shown.`; el('dr-map-more').hidden = false; }
+            const taken = this.takenDrains(item), others = Object.keys(st.choices.group).filter((id) => id !== item.id).reduce((sum, id) => sum + st.choices.group[id].length, 0);
+            const note = (text) => { el('dr-group-note').textContent = text || ''; el('dr-group-note').hidden = !text; };
+            const pile = el('dr-map-pile');
+            const full = () => others + on.size >= this.GROUP_MOST, fullText = () => `One review can hold ${this.GROUP_MOST.toLocaleString('en-US')} ${word(2, true)} picked this way. This one is full.`;
+            const toggle = (d) => {
+                if (taken.has(d.id)) return note(`${d.name} already has ${taken.get(d.id)}.`);
+                if (!on.has(d.id) && full()) return note(fullText());
+                note('');
+                if (on.has(d.id)) on.delete(d.id); else on.set(d.id, { id: d.id, name: d.name, feet: d.feet });
+                map.shade('sd', d.id, on.has(d.id) ? 'on' : null);
+                count();
+            };
+            const map = FieldMap.create(here, { plain: true, onToggle: (hit) => { pile.hidden = true; toggle(hit.source); }, onPile: (list) => {
+                // Several pins under one finger: each is named, nearest to his press first, and picked from the list.
+                pile.textContent = '';
+                const head = document.createElement('p'); const b = document.createElement('b'); b.textContent = `${list.length} ${word(list.length, true)} are on top of each other here. Tap each one it went on.`; head.appendChild(b); pile.appendChild(head);
+                for (const one of list.map((x) => x.source).sort((x, y) => x.feet - y.feet || String(x.name).localeCompare(String(y.name)))) {
+                    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'pile near'; btn.dataset.id = one.id;
+                    const name = document.createElement('b'); name.textContent = one.name; const far = document.createElement('small');
+                    const say = () => { far.textContent = taken.has(one.id) ? `Already has ${taken.get(one.id)}.` : `${Math.round(one.feet).toLocaleString('en-US')} ft from where you pressed`; btn.classList.toggle('on', on.has(one.id)); btn.setAttribute('aria-pressed', String(on.has(one.id))); };
+                    btn.appendChild(name); btn.appendChild(far); say();
+                    btn.onclick = () => { toggle(one); say(); };
+                    pile.appendChild(btn);
+                }
+                pile.hidden = false; pile.scrollIntoView({ block: 'nearest' });
+            } });
+            this._map = map;                                          // (for tests, and so the last map can be looked at)
+            map.draw({ sd: got.drains }, []);
+            map.showPress(got.press.lat, got.press.lon, got.feet);
+            for (const id of taken.keys()) map.shade('sd', id, 'taken');
+            // What is green when the map opens: the drains this press touched, and what he had picked here before he went back.
+            const before = [...item.sources.filter((x) => x.type === 'sd').map((x) => x.id), ...(st.was.group[item.id] || []).map((x) => x.id)];
+            for (const d of got.drains) if (before.includes(d.id) && !taken.has(d.id) && !on.has(d.id)) toggle(d);
+            // DRAW AROUND A BUNCH. One loop with his finger: every drain inside it turns green, as if he had tapped each.
+            // It only ever ADDS: a drain already green stays green, a grey one stays grey. Taps fix the edges after.
+            const draw = el('dr-group-draw');
+            let stopDraw = null;
+            const drawing = (is) => {
+                draw.textContent = is ? 'Drawing. Go around them with your finger, then lift. (Tap here to stop.)' : 'Draw around a bunch';
+                draw.classList.toggle('on', is); draw.setAttribute('aria-pressed', String(is)); here.classList.toggle('drawing', is);
+            };
+            drawing(false);
+            draw.onclick = () => {
+                if (stopDraw) { stopDraw(); stopDraw = null; return drawing(false); }
+                pile.hidden = true; note(''); drawing(true);
+                stopDraw = map.lasso((inside) => {
+                    stopDraw = null; drawing(false);
+                    let added = 0, grey = 0, left = 0;
+                    for (const d of inside.map((x) => x.source)) {
+                        if (on.has(d.id)) continue;
+                        if (taken.has(d.id)) { grey++; continue; }
+                        if (full()) { left++; continue; }
+                        on.set(d.id, { id: d.id, name: d.name, feet: d.feet }); map.shade('sd', d.id, 'on'); added++;
+                    }
+                    count();
+                    note(left > 0 ? fullText() : inside.length === 0 ? `No ${word(1, true)} was inside what you drew. Try again, or tap them.`
+                        : `${added} added.${grey > 0 ? ` ${grey} left grey: they already have this product.` : ''} Tap any one to fix it.`);
+                });
+            };
+            el('dr-group-clear').onclick = () => { for (const id of [...on.keys()]) { on.delete(id); map.shade('sd', id, null); } pile.hidden = true; note(''); count(); };
+            el('dr-group-put').onclick = () => {
+                st.choices.group[item.id] = [...on.values()];
+                st.choices.stoodAt[item.id] = 'group';
+                this._replan(); this._next();
+            };
+        }).catch(() => { if (here.isConnected) el('dr-map-wait').textContent = 'The map could not be loaded. It needs signal. Go back and answer without it, or try again.'; });
+    },
+
+
+    // THE "WHAT WAS IT FOR?" SCREEN (Nov 27 2026). Presses that reached drains AND other sources (see
+    // mixed() above): three choices, each saying what it asks next and what it saves as No.
+    _showMixed: function(group) {
+        const st = this._state, plan = st.plan, products = st.data.products || [];
+        const k = group.items.length, nD = group.drains.length, nO = group.others.length, seen = group.what === 'observed';
+        const word = (count, lower) => this.drainWord(st.data, count, lower);
+        const from = this.timeText(group.time, plan.manyDays), to = this.timeText(group.until, false);
+        const used = seen ? ['no product'] : [...new Set(group.items.map((i) => this.productName(i.day, i.slot, st.choices, products, i.id)))];
+        const picture = { what: group.what, apart: true, points: group.items.map((i) => i.points[0]), reaches: group.items.map((i) => i.reachFeet),
+            sources: [...group.others.map((s) => Object.assign({}, s, { letter: '', color: this.OTHER_COLOR })), ...group.drains.map((s) => Object.assign({}, s, { letter: '', color: this.DRAIN_COLOR }))] };
+        const what = seen ? 'Observed' : (k === 1 ? 'Spot treatment' : 'Spot treatments');
+        const theDrains = nD === 1 ? 'the ' + word(1, true) : 'the ' + nD + ' ' + word(nD, true), theOthers = nO === 1 ? 'the other source' : 'the ' + nO + ' other sources';
+        const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+        st.mount.innerHTML = `
+          <div class="kind drains" id="dr-kind"><div class="n" aria-hidden="true">${k}</div><div><b>${what} by ${this._esc(word(2, true))}</b><small>${k === 1 ? 'It' : 'They'} reached ${nO === 1 ? '1 other source' : nO + ' other sources'} too</small></div></div>
+          <h2>${seen ? k + ' observed' : this._count(k, 'spot treatment', 'spot treatments')} · ${this._esc(from === to || from.endsWith(to) ? from : from + ' to ' + to)}</h2>
+          <p>${this._esc(used.join(', '))}</p>
+          ${this._draw(picture)}
+          <p class="key"><i style="background:${this.DRAIN_COLOR};border-radius:50%"></i>${this._esc(word(1, true))} &nbsp;&nbsp; <i style="background:${this.OTHER_COLOR}"></i>other source &nbsp;&nbsp; <i style="background:#14181f;border-radius:50%"></i>where you pressed</p>
+          <div class="card pick" role="group" aria-label="What ${k === 1 ? 'was this' : 'were these'} for?"><p><b>What ${k === 1 ? 'was this' : 'were these'} for?</b></p>
+            <button type="button" id="dr-for-drains"><b>${this._esc(word(2))}</b><small>Asks about ${this._esc(theDrains)}. ${cap(theOthers)} ${nO === 1 ? 'is' : 'are'} saved as No.</small></button>
+            <button type="button" id="dr-for-others"><b>Other sources</b><small>Asks about ${theOthers}. ${this._esc(cap(theDrains))} ${nD === 1 ? 'is' : 'are'} saved as No.</small></button>
+            <button type="button" id="dr-for-both"><b>Both</b><small>Asks about everything${k === 1 ? '' : ', one press at a time'}.</small></button></div>`;
+        const say = (v) => { for (const i of group.items) st.choices.spotFor[i.id] = v; this._replan(); this._next(); };
+        st.mount.querySelector('#dr-for-drains').onclick = () => say('drains');
+        st.mount.querySelector('#dr-for-others').onclick = () => say('others');
+        st.mount.querySelector('#dr-for-both').onclick = () => say('both');
+        const was = st.was.spotFor[group.items[0].id];
+        if (was) ReviewBack.mark(st.mount.querySelector('#dr-for-' + was));
+        window.scrollTo(0, 0);
+    },
+
+    // THE BUNCH SCREEN (storm drains step 2, Nov 27 2026). Presses beside drains that sit close together
+    // (see bunch() above): he is asked ONCE about the drains, not once for each press.
+    //   He pressed at least as many times as there are drains: "Did you treat all 4?"  Not all / Yes, all 4.
+    //   "Not all", or fewer presses than drains (he cannot have treated them all): the drains are listed
+    //   once, numbered as on the drawing, each with Yes / No.
+    // list: true once he has tapped "Not all".
+    _showBunch: function(bunch, list) {
+        const st = this._state, plan = st.plan, products = st.data.products || [];
+        const k = bunch.items.length, n = bunch.drains.length, total = plan.bunches.length, at = plan.bunches.indexOf(bunch) + 1;
+        const seen = bunch.what === 'observed', verb = seen ? 'observe' : 'treat', canAll = k >= n;
+        const each = list || !canAll;                       // the drains one at a time
+        const word = (count, lower) => this.drainWord(st.data, count, lower);
+        const from = this.timeText(bunch.time, plan.manyDays), to = this.timeText(bunch.until, false);
+        const used = seen ? ['no product'] : [...new Set(bunch.items.map((i) => this.productName(i.day, i.slot, st.choices, products, i.id)))];
+        const picture = { what: bunch.what, apart: true, points: bunch.items.map((i) => i.points[0]), reaches: bunch.items.map((i) => i.reachFeet),
+            sources: bunch.drains.map((d) => (each ? d : Object.assign({}, d, { letter: '' }))) };
+        const head = `
+          <div class="kind drains" id="dr-kind"><div class="n" aria-hidden="true">${n}</div><div><b>${this._esc(word(n))} here</b><small>You pressed ${k} times${total > 1 ? ' · ' + at + ' of ' + total : ''}</small></div></div>
+          <h2>${seen ? k + ' observed' : this._count(k, 'spot treatment', 'spot treatments')} · ${this._esc(from === to || from.endsWith(to) ? from : from + ' to ' + to)}</h2>
+          <p>${this._esc(used.join(', '))}</p>
+          ${this._draw(picture)}
+          <p class="key"><i style="background:#ffd400"></i>your reach &nbsp;&nbsp; <i style="background:${this.DRAIN_COLOR};border-radius:50%"></i>${this._esc(word(1, true))} &nbsp;&nbsp; <i style="background:#14181f;border-radius:50%"></i>where you pressed</p>`;
+        const keep = (said) => { this.keepBunch(bunch, said, st.yes); this._next(); };
+        if (!each) {
+            st.mount.innerHTML = head + `
+          <div class="card"><p style="margin-bottom:10px"><b>Did you ${verb} ${n === 1 ? 'it' : 'all ' + n}?</b></p>
+            <div class="seg" role="group" aria-label="Did you ${verb} ${n === 1 ? 'this ' + this._esc(word(1, true)) : 'all ' + n + ' ' + this._esc(word(n, true))}?">
+              <button type="button" id="dr-bunch-not">${n === 1 ? 'No' : 'Not all'}</button>
+              <button type="button" id="dr-bunch-all">${n === 1 ? 'Yes' : 'Yes, all ' + n}</button>
+            </div>
+            ${n === 1 ? '' : '<p class="ln" style="margin-top:10px">Not all lets you answer them one at a time.</p>'}</div>`;
+            const all = (v) => Object.fromEntries(bunch.drains.map((d) => [d.id, v]));
+            st.mount.querySelector('#dr-bunch-all').onclick = () => keep(all(true));
+            st.mount.querySelector('#dr-bunch-not').onclick = () => { if (n === 1) return keep(all(false)); this._showBunch(bunch, true); this._addBack(() => { this._showBunch(bunch, false); this._addBack(); }); };
+        } else {
+            const answer = Object.assign({}, this.bunchSaid(bunch, st.was.yes), this.bunchSaid(bunch, st.yes));
+            st.mount.innerHTML = head + `
+          <div class="card">${canAll ? '' : `<p class="ln" id="dr-bunch-few">You pressed ${k} times. ${n} ${this._esc(word(n, true))} are in reach.</p>`}
+            <p style="margin-bottom:4px"><b>Which did you ${verb}?</b> Tap Yes or No for every one.</p>${this._ynRows(bunch.drains)}</div>
+          <button class="big off" id="dr-next" type="button"></button>`;
+            this._ynWire(bunch.drains, answer, () => keep(answer));
+        }
+        window.scrollTo(0, 0);
+    },
+
+    // ------------------------------------------------------------------
+    // 5. AMOUNTS AND FIXES, AND THE DAY BY PRODUCT  (the parts with no screen first)
+    // ------------------------------------------------------------------
+
+    // Everything that used a product: spot treatments and breadcrumbs (a route too), oldest first.
+    // An observed uses none. One marked a mistake on the DOT is left out; one marked a mistake HERE
+    // stays in the list (so the tech can undo it) with mistake: true.
+    // Returns [{ id, what: 'spot' | 'breadcrumb', rec (as corrected), day, slot, time, missing, saidOnDot }]
+    //   missing: it has no amount yet, and is not a mistake: the tech has to say.
+    //   saidOnDot: the DOT was given an amount for it.
+    fixable: function(data, choices) {
+        const out = [];
+        for (const p of ((data || {}).presses || [])) if (p.kind === 'SPOT') out.push({ id: p.id, what: 'spot', raw: p, time: p.time });
+        for (const c of ((data || {}).breadcrumbs || [])) if (c.mistake !== true) out.push({ id: c.id, what: 'breadcrumb', raw: c, time: c.started_at });
+        return out.sort((a, b) => Date.parse(a.time) - Date.parse(b.time)).map((x) => {
+            const rec = this.effective(x.raw, choices);
+            return { id: x.id, what: x.what, rec, day: this.dayKey(x.time), slot: x.raw.slot, time: x.time, missing: rec.mistake !== true && rec.amount_said !== true, saidOnDot: x.raw.amount_said === true };
+        });
+    },
+
+    // What the review adds up to, for the last screen.
+    // Returns {
+    //   days: [{ key, label, products: [{ name, amount, unit }] }]    each day's work by product (routes too; mistakes left out)
+    //   treated, observed: how many different sources would turn green (one that was both is counted as treated)
+    //   yes, no: how many Yes and No answers were given
+    // }
+    // taps: { work, yes, no }: what his taps (as he changed them: tapYes) answered, counted apart for the last screen's own line.
+    totals: function(data, plan, choices, yes, tapYes) {
+        const products = (data || {}).products || [], days = new Map();
+        for (const f of this.fixable(data, choices)) {
+            if (f.rec.mistake === true || f.rec.amount_said !== true) continue;
+            if (!days.has(f.day)) days.set(f.day, new Map());
+            const name = this.productName(f.day, f.slot, choices, products, f.id), unit = f.rec.unit || '', key = name + '|' + unit, d = days.get(f.day);
+            if (!d.has(key)) d.set(key, { name, amount: 0, unit });
+            d.get(key).amount += Number(f.rec.amount) || 0;
+        }
+        // The products he added to a piece of work count in that day's work too.
+        for (const f of this.fixable(data, choices)) {
+            if (f.rec.mistake === true) continue;
+            for (const a of this.addedTo(f, choices)) {
+                if (!days.has(f.day)) days.set(f.day, new Map());
+                const name = (products.find((p) => p.id === a.product) || {}).name || 'A product', key = name + '|' + a.unit, d = days.get(f.day);
+                if (!d.has(key)) d.set(key, { name, amount: 0, unit: a.unit });
+                d.get(key).amount += a.amount;
+            }
+        }
+        const out = { days: [...days.keys()].sort().map((key) => ({ key, label: this.dayLabel(key), products: [...days.get(key).values()].map((p) => Object.assign(p, { amount: Number(p.amount.toFixed(2)) })) })), treated: 0, observed: 0, yes: 0, no: 0, taps: { work: 0, yes: 0, no: 0 } };
+        const green = new Map();                                // source id -> 'treated' | 'observed'
+        const count = (what, id, said) => {
+            if (said === true) { out.yes++; if (what !== 'observed' || !green.has(id)) green.set(id, what === 'observed' ? 'observed' : 'treated'); }
+            else if (said === false) out.no++;
+        };
+        for (const item of [...plan.one, ...plan.several]) { const said = (yes || {})[item.id] || {}; for (const s of item.sources) count(item.what, s.id, said[s.id]); }
+        for (const item of (plan.stood || [])) for (const s of item.sources) count(item.what, s.id, true);
+        for (const item of (plan.tapped || [])) {
+            const said = this.tapSaid(item, tapYes);
+            out.taps.work++;
+            for (const s of item.sources) { count(item.what, s.id, said[s.id] === true); out.taps[said[s.id] === true ? 'yes' : 'no']++; }
+        }
+        for (const x of this.afterNo(data, plan, choices, yes)) for (const p of x.picks) count(x.item.what, p.id, true);
+        // A bunch was answered once for each drain, however many presses reached it: counted once.
+        for (const b of (plan.bunches || [])) { const said = this.bunchSaid(b, yes); for (const d of b.drains) count(b.what, d.id, said[d.id]); }
+        for (const v of green.values()) { if (v === 'treated') out.treated++; else out.observed++; }
+        return out;
+    },
+
+    // SCREEN 5 (whole: false). Amounts the DOT was never given: each must be typed, or marked a mistake.
+    // "FIX SOMETHING" (whole: true), opened from the last screen: the same, and under it the list
+    // of every spot treatment and breadcrumb, each with a Change button.
+    _showFixes: function(whole) {
+        const st = this._state, products = st.data.products || [];
+        const draw = () => {
+            const plan = st.plan, list = this.fixable(st.data, st.choices);
+            const head = (f) => `${this.timeText(f.time, plan.manyDays)} · ${this.productName(f.day, f.slot, st.choices, products, f.id)}`;
+            const kind = (f) => (f.what === 'breadcrumb' ? 'Breadcrumb' : 'Spot');
+            // Without the whole list, one he has just marked a mistake here still shows, so he can undo it.
+            const missing = list.filter((f) => f.missing), rest = list.filter((f) => !f.missing && (whole || (f.rec.mistake === true && !f.saidOnDot)));
+            const unitFor = (f) => { const fix = st.choices.fix[f.id] || {}; if (fix.unitPicked) return fix.unitPicked; const id = fix.product || st.choices.product[f.day + '|' + (Number(f.slot) || 0)], p = products.find((x) => x.id === id); return p && MadxUnits.LIST.includes(p.unit) ? p.unit : (f.rec.unit && MadxUnits.LIST.includes(f.rec.unit) ? f.rec.unit : ''); };
+            const units = (picked) => `<option value="">Unit</option>` + MadxUnits.LIST.map((u) => `<option${u === picked ? ' selected' : ''}>${this._esc(u)}</option>`).join('');
+            const ask = missing.map((f) => `
+              <div class="card todo amt-card" data-id="${this._esc(f.id)}">
+                <b>${this._esc(head(f))}</b>
+                <small>${kind(f)} · ${this._esc(this.methodText(f.rec.method))}. No amount was entered on the DOT.</small>
+                <div class="amt">
+                  <div><label for="dr-amt-${this._esc(f.id)}">How much?</label><input id="dr-amt-${this._esc(f.id)}" class="amount" type="text" inputmode="decimal" autocomplete="off" value="${this._esc((st.choices.fix[f.id] || {}).typed || '')}"></div>
+                  <div><label for="dr-unit-${this._esc(f.id)}">Unit</label><select id="dr-unit-${this._esc(f.id)}" class="unit">${units(unitFor(f))}</select></div>
+                </div>
+                <button class="link wrong" type="button">This was a mistake</button>
+              </div>`).join('');
+            const others = rest.map((f) => `
+              <div class="it${f.rec.mistake === true ? ' gone' : ''}" data-id="${this._esc(f.id)}">
+                <div class="w"><b>${this._esc(head(f))}</b><small>${f.rec.mistake === true ? 'Marked a mistake. It will not be counted.' : this._esc([kind(f), this.amountText(f.rec), this.methodText(f.rec.method)].filter(Boolean).join(' · '))}</small></div>
+                <button type="button" class="${f.rec.mistake === true ? 'undo' : 'change'}" aria-label="${f.rec.mistake === true ? 'Undo the mistake mark on' : 'Change'} the ${this._esc(this.timeText(f.time, plan.manyDays))} ${f.what === 'breadcrumb' ? 'breadcrumb' : 'spot treatment'}">${f.rec.mistake === true ? 'Undo' : 'Change'}</button>
+              </div>`).join('');
+            st.mount.innerHTML = `
+              ${missing.length ? `<h2>${missing.length === 1 ? 'One amount is missing' : missing.length + ' amounts are missing'}</h2>${ask}` : ''}
+              ${rest.length ? `${whole ? `<h2>Fix something</h2>
+              <p>Change a product, amount or method, or mark a mistake. The old value is kept on record.</p>` : (missing.length ? '' : '<h2>Marked a mistake</h2>')}
+              <div class="card" id="dr-list" style="padding-top:4px;padding-bottom:4px">${others}</div>` : ''}
+              <button class="big off" id="dr-next" type="button"></button>`;
+            const next = st.mount.querySelector('#dr-next');
+            // What is typed is kept as typed, so redrawing the screen never loses it.
+            const read = (card) => {
+                const id = card.dataset.id, fix = st.choices.fix[id] = st.choices.fix[id] || {};
+                fix.typed = card.querySelector('.amount').value; fix.unitPicked = card.querySelector('.unit').value;
+                return this.amountTyped(fix.typed) !== null && !!fix.unitPicked;
+            };
+            const cards = [...st.mount.querySelectorAll('.amt-card')];
+            const ready = () => {
+                const left = cards.filter((c) => !read(c));
+                next.classList.toggle('off', left.length > 0);
+                next.textContent = left.length === 0 ? (whole ? 'Done' : 'Next') : left.length === 1 ? 'Enter the amount for ' + this.timeText(missing.find((f) => f.id === left[0].dataset.id).time, plan.manyDays) + ' first' : 'Enter the ' + left.length + ' amounts first';
+                return left;
+            };
+            cards.forEach((card) => {
+                card.querySelector('.amount').oninput = ready; card.querySelector('.unit').onchange = ready;
+                card.querySelector('.wrong').onclick = () => { read(card); st.choices.fix[card.dataset.id].mistake = true; draw(); };
+            });
+            st.mount.querySelectorAll('.it .change').forEach((b) => { b.onclick = () => this._showChange(list.find((f) => f.id === b.closest('.it').dataset.id), draw); });
+            st.mount.querySelectorAll('.it .undo').forEach((b) => { b.onclick = () => { delete st.choices.fix[b.closest('.it').dataset.id].mistake; draw(); }; });
+            ready();
+            next.onclick = () => {
+                const left = ready();
+                if (left.length > 0) return this._nudge(cards, (c) => left.includes(c));
+                // The amounts typed above become fixes like any other.
+                cards.forEach((c) => { const fix = st.choices.fix[c.dataset.id]; fix.amount = this.amountTyped(fix.typed); fix.unit = fix.unitPicked; });
+                this._replan(); this._next();        // nothing is missing now, so this goes on to the last screen
+            };
+            if (st.hasBack) this._addBack(st.inner);     // this screen draws itself again after a change: Back stays on it
+        };
+        draw();
+        window.scrollTo(0, 0);
+    },
+
+    // Change one press or breadcrumb: its product, amount, unit or method, or mark it a mistake.
+    _showChange: function(f, redraw) {
+        const st = this._state, products = st.data.products || [], over = document.createElement('div');
+        const fix = st.choices.fix[f.id] || {};
+        const nowProduct = fix.product || st.choices.product[f.day + '|' + (Number(f.slot) || 0)] || '';
+        const opt = (value, label, picked) => `<option value="${this._esc(value)}"${value === picked ? ' selected' : ''}>${this._esc(label)}</option>`;
+        const methods = this.METHODS.includes(f.rec.method) || !f.rec.method ? this.METHODS : this.METHODS.concat([f.rec.method]);
+        const units = MadxUnits.LIST.includes(f.rec.unit) || !f.rec.unit ? MadxUnits.LIST : MadxUnits.LIST.concat([f.rec.unit]);
+        over.className = 'rv rv-over';
+        over.innerHTML = `<div class="sheet" id="dr-change">
+          <h2>${this._esc(this.timeText(f.time, st.plan.manyDays))} · ${f.what === 'breadcrumb' ? 'breadcrumb' : 'spot treatment'}</h2>
+          <div class="fld"><label for="dr-c-product">Product</label><select id="dr-c-product">${products.length ? '' : opt('', 'No products listed', '')}${products.map((p) => opt(p.id, p.name, nowProduct)).join('')}${products.length && !nowProduct ? opt('', 'Not named yet', '') : ''}</select></div>
+          <div class="amt">
+            <div><label for="dr-c-amount">How much?</label><input id="dr-c-amount" type="text" inputmode="decimal" autocomplete="off" value="${this._esc(f.rec.amount_said === true ? String(Number(Number(f.rec.amount).toFixed(2))) : '')}"></div>
+            <div><label for="dr-c-unit">Unit</label><select id="dr-c-unit">${opt('', 'Unit', f.rec.unit || '')}${units.map((u) => opt(u, u, f.rec.unit || '')).join('')}</select></div>
+          </div>
+          <div class="fld"><label for="dr-c-method">Method</label><select id="dr-c-method">${methods.map((m) => opt(m, this.methodText(m), f.rec.method || '')).join('')}</select></div>
+          <p class="bad" id="dr-c-bad" hidden></p>
+          <button class="big" type="button" id="dr-c-done">Done</button>
+          <button class="link wrong" type="button" id="dr-c-wrong">This was a mistake</button>
+          <button class="link" type="button" id="dr-c-cancel">Cancel</button></div>`;
+        const close = () => over.remove();
+        over.querySelector('#dr-c-cancel').onclick = close;
+        over.querySelector('#dr-c-wrong').onclick = () => { (st.choices.fix[f.id] = st.choices.fix[f.id] || {}).mistake = true; close(); redraw(); };
+        over.querySelector('#dr-c-done').onclick = () => {
+            const amount = this.amountTyped(over.querySelector('#dr-c-amount').value), unit = over.querySelector('#dr-c-unit').value;
+            if (amount === null || !unit) { const bad = over.querySelector('#dr-c-bad'); bad.hidden = false; bad.textContent = amount === null ? 'Enter the amount as a number, like 0.5' : 'Pick the unit.'; return; }
+            const next = st.choices.fix[f.id] = st.choices.fix[f.id] || {}, raw = f.what === 'spot' ? (st.data.presses || []).find((p) => p.id === f.id) : (st.data.breadcrumbs || []).find((c) => c.id === f.id);
+            // Only what he really changed is kept as a fix. Put back to what the DOT logged, it is no fix at all.
+            const product = over.querySelector('#dr-c-product').value, method = over.querySelector('#dr-c-method').value;
+            if (product && product !== st.choices.product[f.day + '|' + (Number(f.slot) || 0)]) next.product = product; else delete next.product;
+            if (raw.amount_said === true && Number(raw.amount) === amount && (raw.unit || '') === unit) { delete next.amount; delete next.unit; } else { next.amount = amount; next.unit = unit; }
+            if (method && method !== raw.method) next.method = method; else delete next.method;
+            close(); redraw();
+        };
+        over.onclick = (e) => { if (e.target === over) close(); };
+        document.body.appendChild(over);
+    },
+
+    // SCREEN 6. The day by product, and what else was in the file. Then SAVE.
+    // Nothing has gone to the Hub before this screen's Save button. "Fix something" is still open here.
+    _showDone: function() {
+        const st = this._state, plan = st.plan, t = this.totals(st.data, plan, st.choices, st.yes, st.tapYes);
+        const green = t.treated + t.observed, also = [];
+        const tapsCard = t.taps.work === 0 ? '' : `<div class="card taps" id="dr-taps"><p class="ln"><b>Your taps answered ${this._count(t.taps.work, 'piece of work', 'pieces of work')}</b></p>
+            <p class="ln">Yes for ${this._count(t.taps.yes, 'source', 'sources')}${t.taps.no ? `. No for ${t.taps.no} you reached that you did not tap` : ''}.</p>
+            <button class="link" id="dr-taps-see" type="button">See or change</button></div>`;
+        const dips = st.data.dips || {}, nDips = (dips.larvae || 0) + (dips.pupae || 0);
+        if (nDips) also.push(`${this._count(nDips, 'dip', 'dips')} counted: ${dips.larvae || 0} larvae, ${dips.pupae || 0} pupae. Dips are not asked about.`);
+        if (st.data.new_sources) also.push(`${this._count(st.data.new_sources, 'new source', 'new sources')} sent to the office.`);
+        if (plan.routes) also.push(`${this._count(plan.routes, 'fog/WALS route', 'fog/WALS routes')}. A route turns no source green.`);
+        const saidNo = [...plan.one, ...plan.several, ...plan.drainsOnly, ...plan.stood].filter((i) => i.drainsSaid === false), nDrains = saidNo.reduce((sum, i) => sum + i.drainCount, 0);
+        if (nDrains) also.push(`${nDrains} ${this.drainWord(st.data, nDrains, true)} on ${this._count(saidNo.length, 'breadcrumb', 'breadcrumbs')}: you said none ${nDrains === 1 ? 'was' : 'were'} treated.`);
+        const auto = this.asked(plan).filter((i) => (i.autoNo || []).length > 0);
+        const forDrains = auto.filter((i) => i.forSaid === 'drains'), forOthers = auto.filter((i) => i.forSaid === 'others');
+        if (forDrains.length) also.push(`${this._count(forDrains.length, 'press', 'presses')} you said ${forDrains.length === 1 ? 'was' : 'were'} for ${this.drainWord(st.data, 2, true)}: the other sources in reach are saved as No.`);
+        if (forOthers.length) also.push(`${this._count(forOthers.length, 'press', 'presses')} you said ${forOthers.length === 1 ? 'was' : 'were'} for other sources: the ${this.drainWord(st.data, 2, true)} in reach are saved as No.`);
+        const grouped = plan.stood.filter((i) => i.grouped === true), nGrouped = grouped.reduce((sum, i) => sum + i.sources.length, 0);
+        if (grouped.length) also.push(`${this._count(grouped.length, 'spot treatment', 'spot treatments')} you put on ${nGrouped} ${this.drainWord(st.data, nGrouped, true)} on the map${grouped.some((i) => i.sources.length > 1) ? ': the amount of each is shared between its ' + this.drainWord(st.data, 2, true) : ''}.`);
+        const put = [...plan.stood.filter((i) => i.grouped !== true).map((i) => i.sources), ...this.afterNo(st.data, plan, st.choices, st.yes).map((x) => x.picks)].filter((list) => list.length > 0);
+        const stood = put.filter((list) => list.every((p) => p.type === 'sd')).length, other = put.length - stood;
+        if (other) also.push(`${this._count(other, 'piece of work', 'pieces of work')} you put on a source close by yourself: saved as Yes for ${other === 1 && put.find((list) => !list.every((p) => p.type === 'sd')).length === 1 ? 'it' : 'them'}.`);
+        if (stood) also.push(`${this._count(stood, 'press', 'presses')} you said ${stood === 1 ? 'was' : 'were'} at a ${this.drainWord(st.data, 1, true)} past your reach: saved as Yes for ${stood === 1 ? 'it' : 'them'}.`);
+        if (plan.none) also.push(`${plan.none} touched no source. ${plan.none === 1 ? 'It is' : 'They are'} kept as work not on a source.`);
+        if (plan.mistakes) also.push(`${this._count(plan.mistakes, 'mistake', 'mistakes')} left out.`);
+        const days = t.days.map((d) => `<div class="card day-card"><h2>${this._esc(d.label)}, by product</h2>${d.products.map((p) => `<div class="pr"><span>${this._esc(p.name)}</span><b>${this._esc(String(p.amount) + (p.unit ? ' ' + p.unit : ''))}</b></div>`).join('')}</div>`).join('');
+        st.mount.innerHTML = `
+          <h2>Check, then save</h2>
+          <div class="card" id="dr-green"><p class="ln"><b>${green === 0 ? 'No source is marked.' : `Yes for ${this._count(green, 'source', 'sources')}.`}</b></p>
+            <p class="ln">${t.treated} treated, ${t.observed} observed. You said Yes ${t.yes} ${t.yes === 1 ? 'time' : 'times'} and No ${t.no} ${t.no === 1 ? 'time' : 'times'}.</p></div>
+          ${days}
+          ${also.length ? `<div class="card" id="dr-also"><h2>Also in this file</h2>${also.map((l) => `<p class="ln">${this._esc(l)}</p>`).join('')}</div>` : ''}
+          ${tapsCard}
+          <button class="big" id="dr-save-all" type="button" style="margin-bottom:4px">Save</button>
+          ${this.fixable(st.data, st.choices).length ? '<button class="link" id="dr-fix" type="button">Fix something</button>' : ''}`;
+        const fix = st.mount.querySelector('#dr-fix');
+        if (fix) fix.onclick = () => { this._showFixes(true); this._addBack(() => { this._replan(); this._showDone(); this._addBack(); }); };
+        const see = st.mount.querySelector('#dr-taps-see');
+        if (see) see.onclick = () => this._showTaps();
+        st.mount.querySelector('#dr-save-all').onclick = () => this._saveAll(t);
+        window.scrollTo(0, 0);
+    },
+
+    // WHAT HIS TAPS ANSWERED, one block for each piece of work, opened from the last screen. One tap changes any answer.
+    // A dot in the tapped colour: he tapped that source on the map. Done goes back to "Check, then save"; nothing is saved here.
+    _showTaps: function() {
+        const st = this._state, items = st.plan.tapped, products = st.data.products || [];
+        st.mount.innerHTML = `
+          <h2>What your taps answered</h2>
+          <p>Tap <b>Yes</b> or <b>No</b> to change one. <i class="tap-dot"></i> You tapped it on the map.</p>
+          ${items.map((item, i) => `<div class="card"><p class="ln"><b>${this._esc(this.itemLine(item, st.choices, products, st.plan.manyDays))}</b></p>
+            ${item.sources.map((s) => { const said = this.tapSaid(item, st.tapYes)[s.id] === true; return `<div class="src tap-row" data-i="${i}" data-id="${this._esc(s.id)}">
+              <div class="what"><b>${item.tapped[s.id] ? '<i class="tap-dot"></i>' : ''}${this._esc(s.name)}</b><small>${this._esc(this.kindWord(st.data, s.type, 1))}</small></div>
+              <div class="yn"><button class="yes" type="button" aria-pressed="${said}">Yes</button><button class="no" type="button" aria-pressed="${!said}">No</button></div>
+            </div>`; }).join('')}</div>`).join('')}
+          <button class="big" id="dr-taps-done" type="button">Done</button>`;
+        st.mount.querySelectorAll('.tap-row').forEach((row) => {
+            const item = items[Number(row.dataset.i)], id = row.dataset.id, yes = row.querySelector('.yes'), no = row.querySelector('.no');
+            const set = (v) => { st.tapYes[item.id] = Object.assign({}, st.tapYes[item.id], { [id]: v }); yes.setAttribute('aria-pressed', String(v)); no.setAttribute('aria-pressed', String(!v)); };
+            yes.onclick = () => set(true); no.onclick = () => set(false);
+        });
+        st.mount.querySelector('#dr-taps-done').onclick = () => { this._showDone(); this._addBack(); };      // (the last screen again, with its Back button, as _next() draws it)
+        window.scrollTo(0, 0);
+    },
+
+    // He tapped Save: everything goes to the Hub, and the screen says how it went.
+    _saveAll: function(t) {
+        const st = this._state, mine = this._asked;
+        const said = t.treated + t.observed === 0 ? 'No source is marked.' : `You said Yes for ${this._count(t.treated + t.observed, 'source', 'sources')}: ${t.treated} treated, ${t.observed} observed.`;
+        st.mount.innerHTML = `<div class="box amber" id="dr-result">Saving…<small>Keep this page open.</small></div>`;
+        const show = (r) => {
+            if (mine !== this._asked) return;
+            let html;
+            if (r.waiting && r.busy) html = `<div class="box amber" id="dr-result">The Hub is busy. Your answers are kept on this phone.<small>${said} Tap Send answers in an hour.</small></div><button class="big" id="dr-again" type="button">Send answers</button>`;
+            else if (r.waiting) html = `<div class="box amber" id="dr-result">No signal. Your answers are kept on this phone.<small>${said} Tap Send answers when you have signal.</small></div><button class="big" id="dr-again" type="button">Send answers</button>`;
+            else if (r.tooLate && !st.savedAny) html = `<div class="box amber" id="dr-result">Too late to save these answers.<small>You will be asked again after your next upload.</small></div>`;
+            else {
+                html = `<div class="box green" id="dr-result">Saved.<small>${said}</small></div>`;
+                if (st.refused) html += `<div class="box amber" id="dr-refused">The Hub did not keep ${this._count(st.refused, 'answer', 'answers')}.<small>Tell the office. The rest is saved.</small></div>`;
+                if (!st.data.more) this.forgetLast();       // nothing left waiting from this upload
+                if (st.data.more) html += `<div class="box amber" id="dr-more">More DOT work is waiting for your answers</div><button class="big" id="dr-more-go" type="button">${ReviewLast.GO.dot}</button>`;
+            }
+            const last = !/dr-again|dr-more-go/.test(html);
+            st.mount.innerHTML = html + `<button class="${last ? 'big' : 'link'}" id="dr-finish" type="button">${last ? 'Finish' : 'Done'}</button>`;
+            st.mount.querySelector('#dr-finish').onclick = () => {
+                st.mount.innerHTML = ''; document.body.classList.remove('reviewing'); ReviewBack.disarm(); window.scrollTo(0, 0);
+                if (typeof st.opts.done === 'function') st.opts.done();     // the page puts its own top line back ("All done.")
+            };
+            const again = st.mount.querySelector('#dr-again');
+            if (again) again.onclick = () => { again.textContent = 'Sending…'; this.sendWaiting().then(keep).then(show); };
+            const more = st.mount.querySelector('#dr-more-go');
+            if (more) more.onclick = () => { document.body.classList.remove('reviewing'); st.mount.innerHTML = `<div class="box amber" id="dr-result">Getting more work…</div>`; this.begin(st.opts); };
+            window.scrollTo(0, 0);
+        };
+        const keep = (r) => { st.savedAny = st.savedAny || r.saved > 0; st.refused = (st.refused || 0) + r.refused; return r; };
+        const o = st.opts;
+        this.save(o.address, o.upload, o.key, this.sends(this.answers(st.data, st.plan, st.choices, st.yes, st.tapYes))).then(keep).then(show, () => show({ saved: 0, refused: 0, waiting: 1, tooLate: 0, busy: false }));
+        window.scrollTo(0, 0);
+    }
+};
+
+if (typeof module !== 'undefined') module.exports = DotReview;

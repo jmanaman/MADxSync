@@ -76,6 +76,7 @@ struct UnitStrip: View {
     @ObservedObject var units: UnitStore
     let mine: [String]              // the serials of the units he picked for today
     let facts: StripFacts
+    var dotWork = ""                // a DOT's work waiting for his answers, in one line (Field/DotWork.swift); empty: none
     let answer: () -> Void          // he tapped Answer: the questions, one kind after another
     let change: () -> Void          // he tapped "Change an answer"
     let openPage: () -> Void        // he tapped "Open the unit's page"
@@ -91,6 +92,10 @@ struct UnitStrip: View {
             if !plan.status.isEmpty { statusLine(plan) }
             if plan.answer != nil || plan.answeredLine != nil { answerRow(plan) }
             unitRow(plan)
+            if !dotWork.isEmpty {
+                Text(dotWork).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("dot-work")
+            }
             if let note = plan.note { Text(note).font(.system(size: 13)).foregroundColor(FieldLook.quiet).accessibilityIdentifier("strip-note") }
             totalsLine
         }

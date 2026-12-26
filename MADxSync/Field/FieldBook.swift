@@ -170,7 +170,8 @@ final class FieldBook {
 
     /// The files, in the order they are run.
     static let fileNames = ["config.js", "utils.js", "sourceWords.js", "sourceNotes.js", "fieldMap.js", "fieldBridge.js",
-                            "unitLines.js", "truckBand.js", "dotReach.js", "sprayReview.js", "reviewBridge.js"]
+                            "unitLines.js", "truckBand.js", "dotReach.js", "sprayReview.js", "reviewBridge.js",
+                            "dotReview.js", "dotBridge.js"]
 
     /// The Hub's files that are kept in MADxSync/Field, each with the fingerprint (SHA-256) of the file exactly as
     /// the Hub's repo holds it. These are the files as of Hub 428. The Hub's tests/static/check_repo.mjs holds the
@@ -182,7 +183,8 @@ final class FieldBook {
         "sourceNotes.js": "975f5821fb901c9b63af2907604240f34baa712e1725f362c6049987c3220c5f",
         "fieldMap.js": "c31a35d87eebc1e5e3a0d24230968eab7068533d526b0ea44fd25d5bd56e3dbe",
         "dotReach.js": "03c9711300f4e6cee248754cbc3c2191bf0da7947333f7b06201c2052cb482e5",
-        "sprayReview.js": "b70ce4d0092c3e0e9e97c13214e02000dbd1e72c373e86496f450bc4834d4f12"
+        "sprayReview.js": "b70ce4d0092c3e0e9e97c13214e02000dbd1e72c373e86496f450bc4834d4f12",
+        "dotReview.js": "94ed7e146500eaf9bfbb9da8c925cb97094abfbd12c27ec7ac69a8b95f70f0f9"
     ]
 
     private let context: JSContext
@@ -339,6 +341,14 @@ final class FieldBook {
         return HubPlan(clean: FieldBook.sprays(top["clean"]), mixed: FieldBook.sprays(top["mixed"]), none: FieldBook.sprays(top["none"]),
                        toMs: (top["to"] as? NSNumber)?.doubleValue, more: (top["more"] as? Bool) ?? false,
                        settled: (top["settled"] as? String) ?? "", map: (top["map"] as? String) ?? "")
+    }
+
+    /// What the DOT review would offer for the work the Hub handed over ("dot_review_data", exactly as it came),
+    /// worked out by the Hub's own DOT review file. Nothing when that is not a review's answer.
+    func dotOffer(_ answer: Data) throws -> DotOffer? {
+        let text = try call("offer", [String(data: answer, encoding: .utf8) ?? "null"], doing: "reading the DOT's work", on: "MADxDot")
+        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return DotOffer(asked: (top["asked"] as? NSNumber)?.intValue ?? 0, words: (top["words"] as? String) ?? "", unit: (top["unit"] as? String) ?? "")
     }
 
     /// Build the answers to send from what he said, against the view hubPlan() read last. Only for a spray the

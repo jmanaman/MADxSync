@@ -270,7 +270,7 @@ struct FieldMapScreen: View {
                 .padding(.bottom, 10)
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
-            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts,
+            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: DotWork.line(store.dotOffer, name: store.dotName),
                       answer: { store.picked = nil; sheet = (sheet == nil || sheet == .answered) ? nextQuestion : nil },
                       change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
                       openPage: { units.pageOpen = true })
@@ -315,6 +315,9 @@ struct FieldMapScreen: View {
         .onChange(of: units.watchedRows) { _, _ in count() }
         // The Hub took a log: ask it at once what it makes of his answers (Field/HubReview.swift).
         .onChange(of: units.delivered) { _, _ in Task { await store.logDelivered() } }
+        // The Hub took a DOT's log: ask it for that DOT's work. And once when the map opens.
+        .onChange(of: units.dotDelivered) { _, _ in Task { await store.askDot(units.lastDot) } }
+        .task { await store.askDot(units.lastDot) }
         // And every ten seconds while the map is up, in case there is something to send or a try failed.
         // (Nothing is asked of the Hub unless there is a reason: HubRound.due.)
         .task {

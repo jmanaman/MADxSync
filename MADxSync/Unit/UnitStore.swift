@@ -60,6 +60,9 @@ final class UnitStore: ObservableObject {
     /// the unit answers one thing at a time, and its page asks plenty.
     @Published var pageOpen = false
     @Published private(set) var delivered = 0                // goes up whenever the Hub took a log and handed back a review pass
+    @Published private(set) var dotDelivered = 0             // ... a DOT's log, with the pass to the DOT's own review
+    /// The DOT whose log this iPad last got to the Hub (kept across closing the app).
+    @Published private(set) var lastDot: LastDot? = DotWork.last(shelf: HubChoice.shelf)
 
     private let link: UnitLink
     private let outbox: Outbox
@@ -248,7 +251,12 @@ final class UnitStore: ObservableObject {
                 // A DOT's green he IS told: it is how he knows he can put the DOT away.
                 if color != "green" { say(words, color) }
                 else if log.dot == true { say(UnitStore.dotDoneWords(log.name), "green") }
-                if let dotPass = dotPass { _ = dotPasses.save(log.serial, KeptPass(upload: dotPass.upload, key: dotPass.key, at: Date().timeIntervalSince1970)) }
+                if let dotPass = dotPass, dotPasses.save(log.serial, KeptPass(upload: dotPass.upload, key: dotPass.key, at: Date().timeIntervalSince1970)) {
+                    let dot = LastDot(serial: log.serial, name: log.name)
+                    DotWork.remember(dot, shelf: HubChoice.shelf)
+                    lastDot = dot
+                    dotDelivered += 1
+                }
                 if let pass = pass, passes.save(log.serial, KeptPass(upload: pass.upload, key: pass.key, at: Date().timeIntervalSince1970)) { delivered += 1 }
             case .refused(let words):
                 outbox.remove(log.id)
