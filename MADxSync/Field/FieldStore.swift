@@ -133,8 +133,13 @@ final class FieldStore: ObservableObject {
     @Published private(set) var dotOffer: DotOffer?
     @Published private(set) var dotName = ""
     /// The DOT review while it is open: its screens, and what he has answered so far (kept only while the app is open).
-    @Published private(set) var dotModel: DotModel?
+    @Published private(set) var dotStep: DotStep?
     @Published private(set) var dotSaid = DotSaid()
+    /// Why a breadcrumb's sources could not be fetched ("" when they were, or nothing was asked). `dotGetting`: being fetched now.
+    @Published private(set) var dotTrouble = ""
+    @Published private(set) var dotGetting = false
+    /// Can he step back a screen?
+    @Published private(set) var dotCanBack = false
     /// The sources waiting for the office (Field/AddSource.swift), less his own still on this iPad. nil: not told yet.
     @Published private(set) var pending: [HubPending]?
     /// The sources he built that the Hub does not have yet: waiting for signal, or refused. Drawn dashed.
@@ -182,6 +187,8 @@ final class FieldStore: ObservableObject {
     private var askingDot = false
     private var dotData: Data?                   // the DOT's work as the Hub handed it over
     private var dotOpened: Data?                 // ... the work the review now open was opened with
+    private var dotPass: (serial: String, pass: KeptPass)?
+    private var dotBefore: [DotSaid] = []        // what he had answered at each screen before this one: Back
     private var rounding = false
     private var roundTried: Date?
     private var roundTimes: [Date] = []          // when the Hub was asked for the upload in hand (HubRound.due)
@@ -237,7 +244,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotModel = nil; dotSaid = DotSaid(); dotData = nil; dotOpened = nil; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotStep = nil; dotSaid = DotSaid(); dotData = nil; dotOpened = nil; dotPass = nil; dotBefore = []; dotCanBack = false; dotTrouble = ""; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -613,6 +620,7 @@ final class FieldStore: ObservableObject {
                 dotName = dot.name
                 dotOffer = (offer?.asked ?? 0) > 0 ? offer : nil
                 dotData = dotOffer == nil ? nil : data
+                dotPass = (dot.serial, pass)
             } catch {
                 dotOffer = nil
             }
@@ -629,28 +637,64 @@ final class FieldStore: ObservableObject {
     /// He tapped "Check DOT work". The review file takes the work in; last time's products are filled in. What he
     /// answered before stays as he left it when it is the same work. False: there is nothing to open.
     func openDot() -> Bool {
-        guard let data = dotData, let book = book else { return false }
-        if dotOpened != data || dotModel == nil {
-            guard let filled = try? book.dotOpen(data) else { return false }
+        guard let data = dotData, let book = book, let filled = try? book.dotOpen(data) else { return false }
+        if dotOpened != data || dotStep == nil {
             dotSaid = DotSaid(product: filled)
+            dotBefore = []
             dotOpened = data
-        } else {
-            guard (try? book.dotOpen(data)) != nil else { return false }       // (the review file holds one DOT's work at a time)
         }
+        // (The review file now holds the work as the Hub first handed it over: sources fetched for a breadcrumb he
+        //  changed to "source" went with the last opening, and are asked for again when that screen comes.)
+        dotTrouble = ""
         return showDot()
     }
 
     @discardableResult
     private func showDot() -> Bool {
-        guard let book = book, let model = try? book.dotModel(dotSaid) else { return false }
-        if model != dotModel { dotModel = model }
+        guard let book = book, let step = try? book.dotStep(dotSaid) else { return false }
+        if step != dotStep { dotStep = step }
+        if dotCanBack != !dotBefore.isEmpty { dotCanBack = !dotBefore.isEmpty }
         return true
     }
 
-    func setDot(product: String, slot: String) { dotSaid.product[slot] = product; showDot() }
-    func setDot(kind: String, crumb: String) { dotSaid.kind[crumb] = kind; showDot() }
-    func setDot(tick: Bool, work: String) { dotSaid.ticks[work] = tick }
+    /// He answered something. `forward`: it finishes the screen he is on (so Back comes back to it as it was).
+    func dot(forward: Bool = false, _ change: (inout DotSaid) -> Void) {
+        if forward { dotBefore.append(dotSaid) }
+        change(&dotSaid)
+        showDot()
+    }
+
+    /// Back one screen, with what he had answered when he reached it.
+    func dotBack() {
+        guard let was = dotBefore.popLast() else { return }
+        // (The ticks he made on the list are his, whichever way he walks.)
+        var back = was
+        back.ticks = dotSaid.ticks
+        dotSaid = back
+        dotTrouble = ""
+        showDot()
+    }
+
     func dotTickWords(_ ticked: Int, of all: Int) -> String { book?.dotTickWords(ticked, of: all) ?? "" }
+
+    /// A breadcrumb the DOT called a route, changed here to "source": its sources were never handed over, so they
+    /// are asked for now, as the upload page asks (the same door, naming the breadcrumbs).
+    func dotFetchSources() async {
+        guard !dotGetting, let need = dotStep?.need, !need.isEmpty, dotStep?.screen == "sources", let book = book, let with = dotPass else { return }
+        dotGetting = true
+        dotTrouble = ""
+        defer { dotGetting = false }
+        for group in DotWork.groups(need) {
+            switch await review.ask("dot_review_data", with.pass, ["also_source": group]) {
+            case .yes(let data, _):
+                // (A breadcrumb the Hub would still not look up is never asked for twice: it counts as looked up.)
+                guard (try? book.dotAddSources(data, asked: group, last: true)) == true else { dotTrouble = DotWork.noSignalWords; return }
+            case .tooMany: dotTrouble = DotWork.busyWords; return
+            case .closed, .noSignal: dotTrouble = DotWork.noSignalWords; return
+            }
+        }
+        showDot()
+    }
 
     /// A log was delivered: ask the Hub now, not at the next half minute.
     func logDelivered() async {

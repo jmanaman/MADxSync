@@ -358,12 +358,19 @@ final class FieldBook {
         return (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: String]
     }
 
-    /// The review's screens for what he has answered so far, worded by the Hub's own review file.
-    func dotModel(_ said: DotSaid) throws -> DotModel? {
+    /// The review's next screen for what he has answered so far, chosen and worded by the Hub's own review file.
+    func dotStep(_ said: DotSaid) throws -> DotStep? {
         let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("model", [wire], doing: "reading the DOT review", on: "MADxDot")
+        let text = try call("step", [wire], doing: "reading the DOT review", on: "MADxDot")
         guard let data = text.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(DotModel.self, from: data)
+        return try? JSONDecoder().decode(DotStep.self, from: data)
+    }
+
+    /// The sources for breadcrumbs he changed from route to source, added to the work the review holds.
+    /// `answer`: the Hub's answer for those breadcrumbs, as it came. `last`: nothing more will be asked for them.
+    func dotAddSources(_ answer: Data, asked: [String], last: Bool) throws -> Bool {
+        let ids = (try? JSONSerialization.data(withJSONObject: asked)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        return try call("addSources", [String(data: answer, encoding: .utf8) ?? "null", ids, last ? "true" : "false"], doing: "adding the breadcrumb's sources", on: "MADxDot") == "true"
     }
 
     /// The ticked list's button, as the review writes it: "Yes, all 4", "Yes to 2 of 4", "None of these".

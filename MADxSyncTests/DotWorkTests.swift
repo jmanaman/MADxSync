@@ -49,16 +49,16 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(filled.values.first, "p1")
         XCTAssertEqual(filled.keys.first?.hasSuffix("|2"), true, "a slot is named by its day and its number")
         XCTAssertNil(try book.dotOpen(Data(#"{"ok":false,"code":"no_review"}"#.utf8)))
-        XCTAssertNil(try book.dotModel(DotSaid()), "nothing is open: there are no screens")
+        XCTAssertNil(try book.dotStep(DotSaid()), "nothing is open: there are no screens")
     }
 
     func testTheScreensAreTheReviewsOwn() throws {
         let book = try FieldBook()
         var said = DotSaid(product: try XCTUnwrap(try book.dotOpen(Data(work2.utf8))))
-        var model = try XCTUnwrap(try book.dotModel(said))
+        var model = try XCTUnwrap(try book.dotStep(said))
         XCTAssertEqual(model.unit, "DOT-E4F5")
         XCTAssertEqual(model.products, [DotProduct(id: "p1", name: "Made-up product")])
-        XCTAssertEqual(DotWork.steps(model), ["slots", "crumbs", "one"])
+        XCTAssertEqual(model.screen, "slots", "the review's own ladder: the slots come first")
         // 1. The slots: one filled in from last time, one still to pick.
         let slots = model.slots.days.flatMap { $0.slots }
         XCTAssertEqual(model.slots.title, "What was in each slot?")
@@ -70,7 +70,7 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(model.slots.next, "Pick P1 first")
         XCTAssertFalse(model.slots.noProducts)
         said.product[slots[0].key] = "p1"
-        model = try XCTUnwrap(try book.dotModel(said))
+        model = try XCTUnwrap(try book.dotStep(said))
         XCTAssertTrue(model.slots.ready)
         XCTAssertEqual(model.slots.next, "Next")
         // 2. The breadcrumbs: the DOT's own answer is shown; one it never got has to be picked.
@@ -82,7 +82,7 @@ final class DotWorkTests: XCTestCase {
         XCTAssertFalse(model.crumbs.ready)
         XCTAssertTrue(model.crumbs.next.hasPrefix("Answer ") && model.crumbs.next.hasSuffix(" first"), model.crumbs.next)
         said.kind["c4"] = "route"
-        model = try XCTUnwrap(try book.dotModel(said))
+        model = try XCTUnwrap(try book.dotStep(said))
         XCTAssertTrue(model.crumbs.ready)
         XCTAssertEqual(model.crumbs.next, "Next")
         // 3. The ticked list: everything that touched one source, ticked. A route touches nothing and is not on it.
@@ -96,9 +96,104 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(model.later, 0)
         // He says the first breadcrumb was a route too: it leaves the list.
         said.kind["c3"] = "route"
-        model = try XCTUnwrap(try book.dotModel(said))
+        model = try XCTUnwrap(try book.dotStep(said))
         XCTAssertEqual(model.one.rows.map { $0.id }, ["p0", "p1", "o2"])
         XCTAssertEqual(model.one.band, "3 pieces of work. Already ticked for you.")
+    }
+
+    // ---- the review's own order (App 22) ----
+
+    // Two spot treatments in fields (one beside a ditch too), one that reached a field and a drain, a breadcrumb
+    // past two drains, and a breadcrumb the DOT called a route (its sources were never handed over).
+    private let work3 = #"""
+{"ok":true,"unit_name":"DOT-E4F5","products":[{"id":"p1","name":"Made-up product","unit":"oz"}],"sources":{"fields":[{"id":"F0","name":"F0","points":[[35.99986263736264,-119.50016921867676],[35.99986263736264,-119.49983078132324],[36.00013736263736,-119.49983078132324],[36.00013736263736,-119.50016921867676]]},{"id":"F1","name":"F1","points":[[35.99986263736264,-119.49678484514159],[35.99986263736264,-119.49644640778808],[36.00013736263736,-119.49644640778808],[36.00013736263736,-119.49678484514159]]},{"id":"F4","name":"F4","points":[[35.99986263736264,-119.48663172453611],[35.99986263736264,-119.4862932871826],[36.00013736263736,-119.4862932871826],[36.00013736263736,-119.48663172453611]]}],"polylines":[{"id":"L1","name":"L1","points":[[36.00002747252747,-119.49678484514159],[36.00002747252747,-119.49644640778808]]}],"pointSites":[],"drains":[{"id":"D4","name":"D4","lat":36,"lon":-119.486428662124},{"id":"D6","name":"D6","lat":36,"lon":-119.47965991505369},{"id":"D7","name":"D7","lat":36,"lon":-119.47959222758298}]},"drain_near_feet":0,"drain_map_feet":0,"map_near":[],"slot_names":[],"presses":[{"id":"p0","power_up":1,"row_no":1,"time":"2026-11-08T17:00:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.5,"weak_fix":false,"tags":[]},{"id":"p1","power_up":1,"row_no":1,"time":"2026-11-08T17:10:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.49661562646484,"weak_fix":false,"tags":[]},{"id":"p4","power_up":1,"row_no":1,"time":"2026-11-08T17:40:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.48646250585935,"weak_fix":false,"tags":[]}],"breadcrumbs":[{"id":"c6","started_at":"2026-11-08T18:00:00Z","ended_at":"2026-11-08T18:10:00.000Z","kind":"source","slot":1,"method":"truck","reach_ft":25,"amount":1,"unit":"gal","amount_said":true,"mistake":false,"finished":true,"points":[[36,-119.47969375878904],[36,-119.47955838384763]],"weak_points":0,"tags":[],"sources_looked_up":true},{"id":"c8","started_at":"2026-11-08T18:30:00Z","ended_at":"2026-11-08T18:40:00.000Z","kind":"route","slot":1,"method":"truck","reach_ft":25,"amount":1,"unit":"gal","amount_said":true,"mistake":false,"finished":true,"points":[[36,-119.47292501171871],[36,-119.4727896367773]],"weak_points":0,"tags":[],"sources_looked_up":false}]}
+"""#
+
+    func testTheLadderIsWalkedAsTheReviewWalksIt() throws {
+        let book = try FieldBook()
+        var said = DotSaid(product: try XCTUnwrap(try book.dotOpen(Data(work3.utf8))))
+        var step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "slots")
+        for slot in step.slots.days.flatMap({ $0.slots }) { said.product[slot.key] = "p1" }
+        said.slotsDone = true
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "crumbs")
+        XCTAssertEqual(step.crumbs.rows.map { $0.id + ":" + $0.kind }, ["c6:source", "c8:route"])
+        // He says the route was a source: its sources have to be fetched before anything more is asked.
+        said.kind["c8"] = "source"; said.kindsDone = true
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "sources")
+        XCTAssertEqual(step.need, ["c8"])
+        let got = #"{"ok":true,"breadcrumbs":[{"id":"c8","sources_looked_up":true}],"sources":{"fields":[],"polylines":[],"pointSites":[],"drains":[]}}"#
+        XCTAssertFalse(try book.dotAddSources(Data(#"{"ok":false,"code":"too_many"}"#.utf8), asked: ["c8"], last: true), "not an answer: nothing is added")
+        XCTAssertEqual(try XCTUnwrap(try book.dotStep(said)).screen, "sources", "still to fetch")
+        XCTAssertTrue(try book.dotAddSources(Data(got.utf8), asked: ["c8"], last: true))
+        // The breadcrumb past two drains: asked ONCE.
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "drains")
+        let drains = try XCTUnwrap(step.drains)
+        XCTAssertEqual(drains.id, "c6")
+        XCTAssertEqual(drains.count, 2)
+        XCTAssertEqual(drains.small, "Breadcrumb 1 of 1")
+        XCTAssertEqual(drains.note, "No is saved for all 2. Yes asks about them next.")
+        XCTAssertTrue(drains.ask.hasPrefix("Did you treat ") && drains.ask.hasSuffix(" on it?"), drains.ask)
+        said.drains["c6"] = false
+        // The press that reached a field and a drain: what was it for?
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "mixed")
+        let mixed = try XCTUnwrap(step.mixed)
+        XCTAssertEqual(mixed.ids, ["p4"])
+        XCTAssertEqual(mixed.ask, "What was this for?")
+        XCTAssertEqual(mixed.small, "It reached 1 other source too")
+        XCTAssertEqual(mixed.options.map { $0.value }, ["drains", "others", "both"])
+        XCTAssertEqual(mixed.options[1].head, "Other sources")
+        XCTAssertEqual(mixed.options[2].small, "Asks about everything.")
+        said.spotFor["p4"] = "others"
+        // The ticked list: now with the press he said was for the field. (The breadcrumb whose drains he said No
+        // to touched nothing else, and the one whose sources came back empty touched nothing: neither is on it.)
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "one")
+        XCTAssertEqual(step.one.rows.map { $0.id + ">" + $0.source }, ["p0>F0", "p4>F4"])
+        said.ticks["p4"] = false
+        said.yes = DotWork.ticksSaid(step.one.rows, said)
+        XCTAssertEqual(said.yes, ["p0": ["F0": true], "p4": ["F4": false]], "Yes or No for the one source, as ticked")
+        said.oneDone = true
+        // The press beside a field and a ditch: Yes or No for each.
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "several")
+        var several = try XCTUnwrap(step.several)
+        XCTAssertEqual(several.id, "p1")
+        XCTAssertEqual(several.band, "1 of 1. Answer Yes or No for each one.")
+        XCTAssertEqual(several.ask, "Which did you treat?")
+        XCTAssertEqual(several.rows.map { $0.letter + " " + $0.name + " " + $0.said }, ["A F1 ", "B L1 "])
+        XCTAssertFalse(several.ready)
+        XCTAssertEqual(several.next, "Answer A and B first")
+        said.yes["p1", default: [:]]["F1"] = true
+        several = try XCTUnwrap(try XCTUnwrap(try book.dotStep(said)).several)
+        XCTAssertEqual(several.next, "Answer B first")
+        XCTAssertEqual(several.rows.map { $0.said }, ["yes", ""])
+        said.yes["p1", default: [:]]["L1"] = false
+        several = try XCTUnwrap(try XCTUnwrap(try book.dotStep(said)).several)
+        XCTAssertTrue(several.ready)
+        XCTAssertEqual(several.next, "Next")
+        said.severalAt = 1
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "end")
+        XCTAssertNil(step.several)
+    }
+
+    func testTheSmallParts() {
+        XCTAssertEqual(DotWork.groups([]).count, 0)
+        XCTAssertEqual(DotWork.groups((1...45).map { "c\($0)" }).map { $0.count }, [20, 20, 5], "no more in one ask than the Hub takes")
+        XCTAssertEqual(DotWork.laterWords(0), "")
+        XCTAssertEqual(DotWork.laterWords(1), "1 more question is still to be built into the app.")
+        XCTAssertEqual(DotWork.laterWords(3), "3 more questions are still to be built into the app.")
+        var said = DotSaid()
+        said.kind["c1"] = "route"; said.drains["c1"] = true; said.severalAt = 2
+        let wire = said.wire
+        XCTAssertEqual(Set(wire.keys), ["product", "kind", "drains", "spotFor", "yes", "slotsDone", "kindsDone", "oneDone", "severalAt"])
+        XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: wire))
+        XCTAssertEqual(wire["severalAt"] as? Int, 2)
     }
 
     func testTheTickedListsButtonAndHisTicks() throws {

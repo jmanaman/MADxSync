@@ -63,9 +63,14 @@ enum DotWork {
 //  on them is made by the Hub's own review file (through Field/dotBridge.js.txt): the
 //  app draws what it is handed and keeps what he answers.
 //
+//  App 22 adds the next ones, in the review's own order (its _ladder): the sources for
+//  a breadcrumb he changed from route to source, the one question for the drains a
+//  breadcrumb passed, "what was this for?", and Yes or No for work that touched
+//  several sources.
+//
 //  WHAT HE HAS ANSWERED IS KEPT IN THE APP WHILE IT IS OPEN, AND NOTHING IS SENT YET.
-//  The questions about several sources, drains and "What was it at?", and Save, are
-//  the next builds. Until Save is built nothing here reaches the Hub.
+//  "What was it at?", bunches of drains, and Save are the next builds. Until Save is
+//  built nothing here reaches the Hub.
 
 struct DotProduct: Decodable, Equatable, Identifiable {
     let id: String
@@ -128,23 +133,94 @@ struct DotOne: Decodable, Equatable {
     let rows: [DotOneRow]
 }
 
-struct DotModel: Decodable, Equatable {
+/// One breadcrumb that passed the district's second kind of point: he is asked ONCE whether he treated them.
+struct DotDrains: Decodable, Equatable {
+    let id: String
+    let band: String          // "storm drains on this path"
+    let count: Int
+    let small: String         // "Breadcrumb 1 of 3"
+    let title: String
+    let line: String
+    let ask: String
+    let note: String
+}
+
+struct DotOption: Decodable, Equatable, Identifiable {
+    let value: String         // drains, others or both
+    let head: String
+    let small: String
+    var id: String { value }
+}
+
+/// Presses that reached that second kind of point AND other sources: what were they for?
+struct DotMixed: Decodable, Equatable {
+    let ids: [String]
+    let count: Int
+    let band: String
+    let small: String
+    let title: String
+    let line: String
+    let ask: String
+    let options: [DotOption]
+}
+
+struct DotYesNo: Decodable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let kind: String          // the district's word for what it is
+    let letter: String
+    let color: String
+    let note: String
+    let said: String          // yes, no, or "" (not answered yet)
+}
+
+/// One piece of work that touched several sources: Yes or No for every one.
+struct DotSeveral: Decodable, Equatable {
+    let id: String
+    let count: Int
+    let band: String          // "1 of 2. Answer Yes or No for each one."
+    let title: String
+    let line: String
+    let ask: String
+    let hint: String
+    let rows: [DotYesNo]
+    let ready: Bool
+    let next: String
+}
+
+/// The review's next screen, by the review's own ladder, with every screen's words.
+struct DotStep: Decodable, Equatable {
+    let screen: String        // slots, crumbs, sources, drains, mixed, one, several or end
     let unit: String
     let products: [DotProduct]
     let slots: DotSlots
     let crumbs: DotCrumbs
     let one: DotOne
-    let later: Int            // what the review still has to ask that these screens do not
+    var need: [String]? = nil // screen "sources": the breadcrumbs whose sources have to be fetched
+    var drains: DotDrains? = nil
+    var mixed: DotMixed? = nil
+    var several: DotSeveral? = nil
+    let later: Int            // what the review still has to ask that the app does not yet
 }
 
-/// What he has answered so far in the DOT review.
+/// What he has answered so far in the DOT review (the review's own "choices", his Yes and No, and how far he is).
 struct DotSaid: Equatable {
     var product: [String: String] = [:]       // slot key: product id
     var kind: [String: String] = [:]          // breadcrumb id: source or route
-    var ticks: [String: Bool] = [:]           // piece of work: ticked or not, where he changed it
+    var drains: [String: Bool] = [:]          // breadcrumb id: did he treat the drains on it
+    var spotFor: [String: String] = [:]       // press id: drains, others or both
+    var yes: [String: [String: Bool]] = [:]   // piece of work: source: Yes or No
+    var ticks: [String: Bool] = [:]           // the ticked list, where he changed a tick (before he taps its button)
+    var slotsDone = false
+    var kindsDone = false
+    var oneDone = false
+    var severalAt = 0
 
     /// As the review file takes it.
-    var wire: [String: Any] { ["product": product, "kind": kind] }
+    var wire: [String: Any] {
+        ["product": product, "kind": kind, "drains": drains, "spotFor": spotFor, "yes": yes,
+         "slotsDone": slotsDone, "kindsDone": kindsDone, "oneDone": oneDone, "severalAt": severalAt]
+    }
 }
 
 extension DotWork {
@@ -156,7 +232,9 @@ extension DotWork {
     static let lastTimeWords = "Last time\u{2019}s answers are filled in. Check each one."
     static let pickWords = "Pick the product for each one."
     static let endTitle = "That is as far as this build goes."
-    static let endWords = "Nothing has been sent to the Hub. The rest of the questions and Save are being built next."
+    static let endWords = "Nothing has been sent to the Hub. Save is being built next."
+    /// "3 more questions are still to come." What the review asks that the app does not yet.
+    static func laterWords(_ n: Int) -> String { n <= 0 ? "" : (n == 1 ? "1 more question is" : "\(n) more questions are") + " still to be built into the app." }
 
     /// "Check DOT-4A08 work"
     static func checkWords(_ name: String) -> String { name.isEmpty ? checkWords : "Check " + name + " work" }
@@ -164,13 +242,21 @@ extension DotWork {
     /// Is this piece of work ticked? His own change, else how the review starts it.
     static func ticked(_ row: DotOneRow, _ said: DotSaid) -> Bool { said.ticks[row.id] ?? row.ticked }
 
-    /// Which screens there are to show, in the review's order: slots (if a slot was used), breadcrumbs (if any),
-    /// the ticked list (if anything touched one source).
-    static func steps(_ model: DotModel) -> [String] {
-        var out: [String] = []
-        if model.slots.days.contains(where: { !$0.slots.isEmpty }) { out.append("slots") }
-        if !model.crumbs.rows.isEmpty { out.append("crumbs") }
-        if !model.one.rows.isEmpty { out.append("one") }
+    static let gettingWords = "Getting the sources\u{2026}"
+    static let noSignalWords = "No signal. The sources could not be fetched. Try again when you have signal."
+    static let busyWords = "The Hub is busy. The sources could not be fetched. Try again in an hour."
+    static let againWords = "Try again"
+    static let perAsk = 20          // breadcrumbs one ask may name (the upload function's own limit)
+
+    /// The breadcrumb ids, in the groups they are asked for.
+    static func groups(_ ids: [String]) -> [[String]] {
+        stride(from: 0, to: ids.count, by: perAsk).map { Array(ids[$0..<min($0 + perAsk, ids.count)]) }
+    }
+
+    /// He tapped the ticked list's button: Yes or No for each piece of work's one source, as ticked.
+    static func ticksSaid(_ rows: [DotOneRow], _ said: DotSaid) -> [String: [String: Bool]] {
+        var out = said.yes
+        for row in rows { out[row.id] = [row.sourceId: ticked(row, said)] }
         return out
     }
 }

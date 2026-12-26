@@ -92,13 +92,88 @@ var MADxDot = (function () {
             DotReview._busy = ReviewBack.busy((data.presses || []).map(function (x) { return x.time; }).concat((data.breadcrumbs || []).map(function (x) { return x.started_at; })));
             return JSON.stringify(DotReview.filledIn(DotReview.plan(data, blank()), data.slot_names, data.products));
         },
-        // The screens, for what he has answered so far. choicesText: { product: { key: id }, kind: { id: 'source' | 'route' } }.
-        model: function (choicesText) {
+        // THE NEXT SCREEN (App 22), by the review's own ladder (dotReview.js, _ladder), for what he has answered so far.
+        // saidText: { product, kind, drains, spotFor, yes: { work id: { source id: true | false } },
+        //             slotsDone, kindsDone, oneDone, severalAt }. The app keeps that; this file keeps nothing of his.
+        // Gives { screen, ... }: slots, crumbs, sources (breadcrumbs he changed to "source": their sources have to be
+        // fetched), drains, mixed, one, several, or end. TWIN: the sentences are the review's own screens'
+        // (_showSlots, _showKinds, _showDrains, _showMixed, _showOne, _showSeveral, _ynWire).
+        step: function (saidText) {
             if (!held) return 'null';
-            var said = JSON.parse(choicesText) || {}, choices = blank();
-            choices.product = said.product || {};
-            choices.kind = said.kind || {};
-            return JSON.stringify(model(choices));
+            var st = JSON.parse(saidText) || {}, choices = blank(), data = held;
+            choices.product = st.product || {}; choices.kind = st.kind || {}; choices.drains = st.drains || {}; choices.spotFor = st.spotFor || {};
+            var plan = DotReview.plan(data, choices), products = data.products || [], yes = st.yes || {};
+            var out = model(choices);
+            var word = function (n, lower) { return DotReview.drainWord(data, n, lower); };
+            var short = function (item) { return DotReview.itemLine(item, choices, products, plan.manyDays).replace(' \u00b7 ' + item.what + ' \u00b7 ', ' \u00b7 ').replace(/^[^\u00b7]*\u00b7 /, ''); };
+            var severalAt = Number(st.severalAt) || 0;
+            // What the review asks that the app does not yet: counted, never answered here.
+            out.later = plan.nearToAsk.length + plan.bunches.length;
+            if (!st.slotsDone && plan.days.length) { out.screen = 'slots'; return JSON.stringify(out); }
+            if (!st.kindsDone && plan.crumbs.length) { out.screen = 'crumbs'; return JSON.stringify(out); }
+            if (plan.needSources.length) { out.screen = 'sources'; out.need = plan.needSources.slice(); return JSON.stringify(out); }
+            if (plan.drainsToAsk.length) {
+                var item = plan.drainsToAsk[0], n = item.drains.length, done = Object.keys(choices.drains).length;
+                out.screen = 'drains';
+                out.drains = { id: item.id, band: word(n) + ' on this path', count: n, small: 'Breadcrumb ' + (done + 1) + ' of ' + (done + plan.drainsToAsk.length),
+                    title: 'Breadcrumb \u00b7 ' + DotReview.timeText(item.time, plan.manyDays), line: short(item),
+                    ask: 'Did you treat ' + (n === 1 ? 'it' : word(n, true) + ' on it') + '?',
+                    note: (n === 1 ? 'No is saved for it.' : 'No is saved for all ' + n + '.') + ' Yes asks about ' + (n === 1 ? 'it' : 'them') + ' next.' };
+                return JSON.stringify(out);
+            }
+            if (plan.mixedToAsk.length) {
+                var g = plan.mixedToAsk[0], k = g.items.length, nD = g.drains.length, nO = g.others.length, seen = g.what === 'observed';
+                var from = DotReview.timeText(g.time, plan.manyDays), to = DotReview.timeText(g.until, false);
+                var used = seen ? ['no product'] : g.items.map(function (i) { return DotReview.productName(i.day, i.slot, choices, products, i.id); }).filter(function (x, i, all) { return all.indexOf(x) === i; });
+                var theDrains = nD === 1 ? 'the ' + word(1, true) : 'the ' + nD + ' ' + word(nD, true), theOthers = nO === 1 ? 'the other source' : 'the ' + nO + ' other sources';
+                var cap = function (t) { return t.charAt(0).toUpperCase() + t.slice(1); };
+                out.screen = 'mixed';
+                out.mixed = { ids: g.items.map(function (i) { return i.id; }), count: k,
+                    band: (seen ? 'Observed' : (k === 1 ? 'Spot treatment' : 'Spot treatments')) + ' by ' + word(2, true),
+                    small: (k === 1 ? 'It' : 'They') + ' reached ' + (nO === 1 ? '1 other source' : nO + ' other sources') + ' too',
+                    title: (seen ? k + ' observed' : count(k, 'spot treatment', 'spot treatments')) + ' \u00b7 ' + (from === to || from.slice(-to.length) === to ? from : from + ' to ' + to),
+                    line: used.join(', '), ask: 'What ' + (k === 1 ? 'was this' : 'were these') + ' for?',
+                    options: [{ value: 'drains', head: word(2), small: 'Asks about ' + theDrains + '. ' + cap(theOthers) + ' ' + (nO === 1 ? 'is' : 'are') + ' saved as No.' },
+                              { value: 'others', head: 'Other sources', small: 'Asks about ' + theOthers + '. ' + cap(theDrains) + ' ' + (nD === 1 ? 'is' : 'are') + ' saved as No.' },
+                              { value: 'both', head: 'Both', small: 'Asks about everything' + (k === 1 ? '' : ', one press at a time') + '.' }] };
+                return JSON.stringify(out);
+            }
+            if (!st.oneDone && plan.one.length) { out.screen = 'one'; return JSON.stringify(out); }
+            if (severalAt < plan.several.length) {
+                var it = plan.several[severalAt], said = yes[it.id] || {};
+                var left = it.sources.filter(function (s) { return typeof said[s.id] !== 'boolean'; });
+                out.screen = 'several';
+                out.several = { id: it.id, count: it.sources.length, band: (severalAt + 1) + ' of ' + plan.several.length + '. Answer Yes or No for each one.',
+                    title: (it.what === 'breadcrumb' ? 'Breadcrumb' : it.what === 'observed' ? 'Observed' : 'Spot treatment') + ' \u00b7 ' + DotReview.timeText(it.time, plan.manyDays),
+                    line: short(it), ask: 'Which did you ' + (it.what === 'observed' ? 'observe' : 'treat') + '?', hint: 'Tap Yes or No for every one.',
+                    rows: it.sources.map(function (s) {
+                        return { id: String(s.id), name: String(s.name), kind: SprayReview._kind(s.type, data), letter: s.letter, color: s.color, note: DotReview.tapNote(it, s.id),
+                                 said: typeof said[s.id] === 'boolean' ? (said[s.id] ? 'yes' : 'no') : '' };
+                    }),
+                    ready: left.length === 0,
+                    next: left.length === 0 ? 'Next' : left.length > 4 ? 'Answer the ' + left.length + ' left first' : 'Answer ' + DotReview._list(left.map(function (s) { return s.letter; })) + ' first' };
+                return JSON.stringify(out);
+            }
+            out.screen = 'end';
+            return JSON.stringify(out);
+        },
+        // The sources for breadcrumbs he changed from route to source, added to the work held here. gotText: the Hub's
+        // answer to dot_review_data asked with also_source (as it came). (The review's own fetchSourcesFor.)
+        // lastText: "true" on the last answer: a breadcrumb the Hub would still not look up is then never asked for
+        // again: it is treated as looked up, with nothing near it (_getSources).
+        addSources: function (gotText, askedText, lastText) {
+            var got = JSON.parse(gotText), asked = JSON.parse(askedText) || [];
+            if (!held || !got || got.ok !== true) return 'false';
+            var byId = function (x, y) { var seen = {}; x.forEach(function (s) { seen[s.id] = true; }); return x.concat(y.filter(function (s) { return !seen[s.id]; })); };
+            var looked = {};
+            (got.breadcrumbs || []).forEach(function (c) { if (c.sources_looked_up === true) looked[c.id] = true; });
+            if (lastText === 'true') asked.forEach(function (id) { looked[id] = true; });
+            var a = held.sources || {}, b = got.sources || {};
+            held = Object.assign({}, held, {
+                sources: { fields: byId(a.fields || [], b.fields || []), polylines: byId(a.polylines || [], b.polylines || []), pointSites: byId(a.pointSites || [], b.pointSites || []), drains: byId(a.drains || [], b.drains || []) },
+                breadcrumbs: (held.breadcrumbs || []).map(function (c) { return looked[c.id] ? Object.assign({}, c, { sources_looked_up: true }) : c; })
+            });
+            return 'true';
         },
         // The label of the ticked list's button, as the review writes it.
         tickWords: function (ticked, all) {

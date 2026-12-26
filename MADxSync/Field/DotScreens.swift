@@ -2,12 +2,14 @@
 //  DotScreens.swift
 //  MADxSync
 //
-//  THE DOT REVIEW'S FIRST SCREENS (App 21): what was in each slot, each breadcrumb a
-//  source or a route, and the ticked list of work that touched one source. In the
-//  review's own order and words (the Hub's js/dotReview.js: _showSlots, _showKinds,
-//  _showOne). What is shown and what is kept is in Field/DotWork.swift.
+//  THE DOT REVIEW'S SCREENS: what was in each slot, each breadcrumb a source or a
+//  route (App 21); then the sources for a breadcrumb he changed to "source", the
+//  drains a breadcrumb passed, "what was this for?", the ticked list, and Yes or No
+//  for work that touched several sources (App 22). Which screen comes next, and every
+//  word on it, is the Hub's own review file's (js/dotReview.js: _ladder and its
+//  _show... screens). What is kept is in Field/DotWork.swift.
 //
-//  Added Dec 26 2026 with App 21.
+//  Added Dec 26 2026 with App 21. The review's own order with App 22.
 //
 
 import SwiftUI
@@ -16,14 +18,13 @@ struct DotSheet: View {
     @ObservedObject var store: FieldStore
     let close: () -> Void
 
-    @State private var at = 0             // which of the screens he is on
     @State private var nudged = false     // he tapped Next too early: the ones still waiting are marked
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                if at > 0 {
-                    Button(action: { nudged = false; at -= 1 }) {
+                if store.dotCanBack {
+                    Button(action: { nudged = false; store.dotBack() }) {
                         HStack(spacing: 6) { Image(systemName: "chevron.left"); Text("Back") }
                             .font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.go)
                     }
@@ -34,17 +35,11 @@ struct DotSheet: View {
                     .accessibilityIdentifier("dot-close")
             }
             .padding(.horizontal, 18).frame(height: 52)
-            if let model = store.dotModel {
-                let steps = DotWork.steps(model)
+            if let step = store.dotStep {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if at >= steps.count { end }
-                        else if steps[at] == "slots" { slots(model) }
-                        else if steps[at] == "crumbs" { crumbs(model) }
-                        else { one(model) }
-                    }
-                    .padding(.horizontal, 20).padding(.bottom, 30).frame(maxWidth: 640, alignment: .leading)
-                    .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 14) { screen(step) }
+                        .padding(.horizontal, 20).padding(.bottom, 30).frame(maxWidth: 640, alignment: .leading)
+                        .frame(maxWidth: .infinity)
                 }
             } else {
                 Spacer()
@@ -55,9 +50,21 @@ struct DotSheet: View {
         .background(FieldLook.back.ignoresSafeArea())
     }
 
+    /// The screen the review's own ladder says is next.
+    @ViewBuilder private func screen(_ step: DotStep) -> some View {
+        if step.screen == "slots" { slots(step) }
+        else if step.screen == "crumbs" { crumbs(step) }
+        else if step.screen == "sources" { sources }
+        else if step.screen == "drains", let d = step.drains { drains(d) }
+        else if step.screen == "mixed", let m = step.mixed { mixed(m) }
+        else if step.screen == "one" { one(step) }
+        else if step.screen == "several", let s = step.several { several(s) }
+        else { end(step) }
+    }
+
     // ---- 1. What was in each slot? ----
 
-    @ViewBuilder private func slots(_ model: DotModel) -> some View {
+    @ViewBuilder private func slots(_ model: DotStep) -> some View {
         let s = model.slots
         title(s.title)
         words(s.intro + " " + (s.filled > 0 ? DotWork.lastTimeWords : DotWork.pickWords))
@@ -74,7 +81,7 @@ struct DotSheet: View {
                         if !s.noProducts {
                             Menu {
                                 ForEach(model.products) { product in
-                                    Button(product.name) { store.setDot(product: product.id, slot: slot.key) }
+                                    Button(product.name) { store.dot { $0.product[slot.key] = product.id } }
                                 }
                             } label: {
                                 HStack {
@@ -93,12 +100,12 @@ struct DotSheet: View {
                 .padding(.vertical, 4)
             }
         }
-        next(s.next, ready: s.ready)
+        next(s.next, ready: s.ready) { $0.slotsDone = true }
     }
 
     // ---- 2. Each breadcrumb: a source, or a fog / WALS route? ----
 
-    @ViewBuilder private func crumbs(_ model: DotModel) -> some View {
+    @ViewBuilder private func crumbs(_ model: DotStep) -> some View {
         let c = model.crumbs
         title(c.title)
         words(c.intro)
@@ -107,19 +114,19 @@ struct DotSheet: View {
                 Text(row.head).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
                 Text(row.line).font(.system(size: 15)).foregroundColor(row.kind.isEmpty ? FieldLook.bad : FieldLook.quiet)
                 HStack(spacing: 8) {
-                    pick(DotWork.sourceWords, on: row.kind == "source", id: "dot-source-" + row.id) { store.setDot(kind: "source", crumb: row.id) }
-                    pick(DotWork.routeWords, on: row.kind == "route", id: "dot-route-" + row.id) { store.setDot(kind: "route", crumb: row.id) }
+                    pick(DotWork.sourceWords, on: row.kind == "source", id: "dot-source-" + row.id) { store.dot { $0.kind[row.id] = "source" } }
+                    pick(DotWork.routeWords, on: row.kind == "route", id: "dot-route-" + row.id) { store.dot { $0.kind[row.id] = "route" } }
                 }
             }
             .padding(12)
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(row.kind.isEmpty && nudged ? FieldLook.bad : FieldLook.line, lineWidth: row.kind.isEmpty && nudged ? 2 : 1))
         }
-        next(c.next, ready: c.ready)
+        next(c.next, ready: c.ready) { $0.kindsDone = true }
     }
 
     // ---- 3. Work that touched one source: one list, already ticked ----
 
-    @ViewBuilder private func one(_ model: DotModel) -> some View {
+    @ViewBuilder private func one(_ model: DotStep) -> some View {
         let o = model.one
         let on = o.rows.filter { DotWork.ticked($0, store.dotSaid) }.count
         Text(o.band).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
@@ -127,7 +134,7 @@ struct DotSheet: View {
         words(o.intro)
         ForEach(o.rows) { row in
             let ticked = DotWork.ticked(row, store.dotSaid)
-            Button(action: { store.setDot(tick: !ticked, work: row.id) }) {
+            Button(action: { store.dot { $0.ticks[row.id] = !ticked } }) {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: ticked ? "checkmark.square.fill" : "square").font(.system(size: 28))
                         .foregroundColor(ticked ? FieldLook.on : FieldLook.quiet)
@@ -142,14 +149,90 @@ struct DotSheet: View {
             }
             .accessibilityIdentifier("dot-tick-" + row.id)
         }
-        next(store.dotTickWords(on, of: o.rows.count), ready: true)
+        next(store.dotTickWords(on, of: o.rows.count), ready: true) { said in
+            said.yes = DotWork.ticksSaid(o.rows, said)
+            said.oneDone = true
+        }
+    }
+
+    // ---- a breadcrumb he changed to "source": its sources are fetched ----
+
+    @ViewBuilder private var sources: some View {
+        if store.dotTrouble.isEmpty {
+            HStack(spacing: 12) { ProgressView().tint(FieldLook.text); title(DotWork.gettingWords) }
+                .task { await store.dotFetchSources() }
+        } else {
+            words(store.dotTrouble)
+            big(DotWork.againWords, id: "dot-retry", bright: true) { Task { await store.dotFetchSources() } }
+        }
+    }
+
+    // ---- the drains a breadcrumb passed: asked once ----
+
+    @ViewBuilder private func drains(_ d: DotDrains) -> some View {
+        band("\(d.count)", d.band, d.small)
+        title(d.title)
+        words(d.line)
+        Text(d.ask).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 10) {
+            pick("No", on: false, id: "dot-drains-no") { store.dot(forward: true) { $0.drains[d.id] = false } }
+            pick("Yes", on: false, id: "dot-drains-yes") { store.dot(forward: true) { $0.drains[d.id] = true } }
+        }
+        Text(d.note).font(.system(size: 15)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
+    }
+
+    // ---- presses that reached drains and other sources: what were they for? ----
+
+    @ViewBuilder private func mixed(_ m: DotMixed) -> some View {
+        band("\(m.count)", m.band, m.small)
+        title(m.title)
+        words(m.line)
+        Text(m.ask).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text)
+        ForEach(m.options) { option in
+            Button(action: { store.dot(forward: true) { said in for id in m.ids { said.spotFor[id] = option.value } } }) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(option.head).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.text)
+                    Text(option.small).font(.system(size: 15)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+            }
+            .accessibilityIdentifier("dot-for-" + option.value)
+        }
+    }
+
+    // ---- one piece of work that touched several sources: Yes or No for every one ----
+
+    @ViewBuilder private func several(_ s: DotSeveral) -> some View {
+        band("\(s.count)", s.band, "")
+        title(s.title)
+        words(s.line)
+        Text(s.ask + " " + s.hint).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+        ForEach(s.rows) { row in
+            HStack(spacing: 12) {
+                Text(row.letter).font(.system(size: 17, weight: .heavy)).foregroundColor(Color(uiColor: HubColor.ui(row.color)))
+                    .frame(width: 38, height: 38).overlay(Circle().stroke(Color(uiColor: HubColor.ui(row.color)), lineWidth: 3))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.name).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
+                    if !row.kind.isEmpty { Text(row.kind).font(.system(size: 14)).foregroundColor(FieldLook.quiet) }
+                    if !row.note.isEmpty { Text(row.note).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true) }
+                }
+                Spacer(minLength: 0)
+                pick("Yes", on: row.said == "yes", id: "dot-yes-" + row.id) { store.dot { $0.yes[s.id, default: [:]][row.id] = true } }.frame(width: 76)
+                pick("No", on: row.said == "no", id: "dot-no-" + row.id) { store.dot { $0.yes[s.id, default: [:]][row.id] = false } }.frame(width: 76)
+            }
+            .padding(10)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(row.said.isEmpty && nudged ? FieldLook.bad : FieldLook.line, lineWidth: row.said.isEmpty && nudged ? 2 : 1))
+        }
+        next(s.next, ready: s.ready) { $0.severalAt += 1 }
     }
 
     // ---- as far as this build goes ----
 
-    @ViewBuilder private var end: some View {
+    @ViewBuilder private func end(_ step: DotStep) -> some View {
         title(DotWork.endTitle)
         words(DotWork.endWords)
+        if step.later > 0 { words(DotWork.laterWords(step.later)) }
         big("Close", id: "dot-end", bright: true, tap: close)
     }
 
@@ -161,11 +244,25 @@ struct DotSheet: View {
     private func words(_ text: String) -> some View {
         Text(text).font(.system(size: 17)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
     }
-    private func next(_ words: String, ready: Bool) -> some View {
+    /// The screen's own button. Ready: what finishing this screen sets, and on to the next. Not ready: the ones
+    /// still waiting are marked.
+    private func next(_ words: String, ready: Bool, done: @escaping (inout DotSaid) -> Void) -> some View {
         big(words, id: "dot-next", bright: ready) {
-            if ready { nudged = false; at += 1 } else { nudged = true }
+            if ready { nudged = false; store.dot(forward: true, done) } else { nudged = true }
         }
         .padding(.top, 8)
+    }
+    /// The band over a question: a number, what it counts, and a smaller line.
+    private func band(_ number: String, _ words: String, _ small: String) -> some View {
+        HStack(spacing: 12) {
+            Text(number).font(.system(size: 20, weight: .heavy)).foregroundColor(FieldLook.onGo)
+                .frame(minWidth: 44, minHeight: 44).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(words).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                if !small.isEmpty { Text(small).font(.system(size: 14)).foregroundColor(FieldLook.quiet) }
+            }
+            Spacer(minLength: 0)
+        }
     }
     private func big(_ words: String, id: String, bright: Bool, tap: @escaping () -> Void) -> some View {
         Button(action: tap) {
