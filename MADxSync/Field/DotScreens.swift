@@ -20,6 +20,8 @@ struct DotSheet: View {
     var showMap: (String) -> Void = { _ in }      // "Show me the map" for a piece of work ("": the one on the screen)
 
     @State private var nudged = false     // he tapped Next too early: the ones still waiting are marked
+    @State private var atTicked: [String] = []    // "What was it at?" for a path: the rows he has ticked
+    @State private var atFor = ""                 // ... and the piece of work they are for
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,6 +60,8 @@ struct DotSheet: View {
         else if step.screen == "sources" { sources }
         else if step.screen == "drains", let d = step.drains { drains(d) }
         else if step.screen == "mixed", let m = step.mixed { mixed(m) }
+        else if step.screen == "at", let a = step.at { at(a) }
+        else if step.screen == "bunch", let b = step.bunch { bunch(b) }
         else if step.screen == "one" { one(step) }
         else if step.screen == "several", let s = step.several { several(s) }
         else { end(step) }
@@ -208,6 +212,98 @@ struct DotSheet: View {
         }
     }
 
+    // ---- "What was it at?" ----
+
+    @ViewBuilder private func at(_ a: DotAt) -> some View {
+        let ticked = atFor == a.id ? atTicked : []
+        Text(a.fresh).font(.system(size: 15, weight: .heavy)).foregroundColor(FieldLook.onGo)
+            .padding(.horizontal, 12).padding(.vertical, 6).background(FieldLook.go).clipShape(Capsule())
+        title(a.title)
+        words(a.line)
+        Text(a.why).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+        if !a.rows.isEmpty { mapButton("") }
+        Text(a.ask + (a.hint.isEmpty ? "" : " " + a.hint)).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+        ForEach(a.rows) { row in
+            let on = ticked.contains(row.id)
+            Button(action: {
+                if a.several {
+                    atTicked = on ? ticked.filter { $0 != row.id } : ticked + [row.id]
+                    atFor = a.id
+                } else {
+                    store.dot(forward: true) { $0.at.append(DotAtSaid(id: a.id, picks: [row.id])) }
+                }
+            }) {
+                HStack(spacing: 12) {
+                    Text(row.letter).font(.system(size: 17, weight: .heavy)).foregroundColor(.white)
+                        .frame(width: 38, height: 38).background(Color(uiColor: HubColor.ui(row.color))).clipShape(Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.head).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
+                        Text(row.small).font(.system(size: 15)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                        if !row.tapped.isEmpty { Text(row.tapped).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.on) }
+                    }
+                    Spacer(minLength: 0)
+                    if a.several { Image(systemName: on ? "checkmark.square.fill" : "square").font(.system(size: 26)).foregroundColor(on ? FieldLook.on : FieldLook.quiet) }
+                }
+                .padding(12)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(on ? FieldLook.on : FieldLook.line, lineWidth: on ? 2 : 1))
+            }
+            .accessibilityIdentifier("dot-at-" + row.id)
+        }
+        if a.several && !ticked.isEmpty {
+            big(DotWork.putWords(ticked.count), id: "dot-at-put", bright: true) {
+                let picks = a.rows.map { $0.id }.filter { ticked.contains($0) }
+                atTicked = []
+                store.dot(forward: true) { $0.at.append(DotAtSaid(id: a.id, picks: picks)) }
+            }
+        }
+        Button(action: { atTicked = []; store.dot(forward: true) { $0.at.append(DotAtSaid(id: a.id, picks: [])) } }) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(a.noneHead).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.text)
+                Text(a.noneSmall).font(.system(size: 15)).foregroundColor(FieldLook.quiet)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+        }
+        .accessibilityIdentifier("dot-at-none")
+    }
+
+    // ---- presses beside drains that sit close together: asked once ----
+
+    @ViewBuilder private func bunch(_ b: DotBunch) -> some View {
+        band("\(b.count)", b.band, b.small)
+        title(b.title)
+        words(b.line)
+        mapButton("")
+        if !b.each {
+            Text(b.askAll).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text)
+            HStack(spacing: 10) {
+                pick(b.notWords, on: false, id: "dot-bunch-not") {
+                    if b.count == 1 { store.dotKeep(bunch: b.id, answers: Dictionary(uniqueKeysWithValues: b.drains.map { ($0, false) })) }
+                    else { store.dot { $0.bunchEach[b.id] = true } }
+                }
+                pick(b.allWords, on: false, id: "dot-bunch-all") {
+                    store.dotKeep(bunch: b.id, answers: Dictionary(uniqueKeysWithValues: b.drains.map { ($0, true) }))
+                }
+            }
+            if !b.note.isEmpty { Text(b.note).font(.system(size: 15)).foregroundColor(FieldLook.quiet) }
+        } else {
+            if !b.few.isEmpty { Text(b.few).font(.system(size: 15)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true) }
+            Text(b.askEach + " " + b.hint).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+            ForEach(b.rows) { row in
+                yesNoRow(row, yes: { store.dot { $0.bunch[b.id, default: [:]][row.id] = true } }, no: { store.dot { $0.bunch[b.id, default: [:]][row.id] = false } })
+            }
+            big(b.next, id: "dot-next", bright: b.ready) {
+                if b.ready {
+                    nudged = false
+                    var answers: [String: Bool] = [:]
+                    for row in b.rows { answers[row.id] = row.said == "yes" }
+                    store.dotKeep(bunch: b.id, answers: answers)
+                } else { nudged = true }
+            }
+            .padding(.top, 8)
+        }
+    }
+
     // ---- one piece of work that touched several sources: Yes or No for every one ----
 
     @ViewBuilder private func several(_ s: DotSeveral) -> some View {
@@ -217,20 +313,7 @@ struct DotSheet: View {
         mapButton("")
         Text(s.ask + " " + s.hint).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
         ForEach(s.rows) { row in
-            HStack(spacing: 12) {
-                Text(row.letter).font(.system(size: 17, weight: .heavy)).foregroundColor(Color(uiColor: HubColor.ui(row.color)))
-                    .frame(width: 38, height: 38).overlay(Circle().stroke(Color(uiColor: HubColor.ui(row.color)), lineWidth: 3))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.name).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
-                    if !row.kind.isEmpty { Text(row.kind).font(.system(size: 14)).foregroundColor(FieldLook.quiet) }
-                    if !row.note.isEmpty { Text(row.note).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true) }
-                }
-                Spacer(minLength: 0)
-                pick("Yes", on: row.said == "yes", id: "dot-yes-" + row.id) { store.dot { $0.yes[s.id, default: [:]][row.id] = true } }.frame(width: 76)
-                pick("No", on: row.said == "no", id: "dot-no-" + row.id) { store.dot { $0.yes[s.id, default: [:]][row.id] = false } }.frame(width: 76)
-            }
-            .padding(10)
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(row.said.isEmpty && nudged ? FieldLook.bad : FieldLook.line, lineWidth: row.said.isEmpty && nudged ? 2 : 1))
+            yesNoRow(row, yes: { store.dot { $0.yes[s.id, default: [:]][row.id] = true } }, no: { store.dot { $0.yes[s.id, default: [:]][row.id] = false } })
         }
         next(s.next, ready: s.ready) { $0.severalAt += 1 }
     }
@@ -251,6 +334,23 @@ struct DotSheet: View {
     }
     private func words(_ text: String) -> some View {
         Text(text).font(.system(size: 17)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+    }
+    /// One source with its letter, and Yes and No.
+    private func yesNoRow(_ row: DotYesNo, yes: @escaping () -> Void, no: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Text(row.letter).font(.system(size: 17, weight: .heavy)).foregroundColor(.white)
+                .frame(width: 38, height: 38).background(Color(uiColor: HubColor.ui(row.color))).clipShape(Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
+                if !row.kind.isEmpty { Text(row.kind).font(.system(size: 14)).foregroundColor(FieldLook.quiet) }
+                if !row.note.isEmpty { Text(row.note).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 0)
+            pick("Yes", on: row.said == "yes", id: "dot-yes-" + row.id, tap: yes).frame(width: 76)
+            pick("No", on: row.said == "no", id: "dot-no-" + row.id, tap: no).frame(width: 76)
+        }
+        .padding(10)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(row.said.isEmpty && nudged ? FieldLook.bad : FieldLook.line, lineWidth: row.said.isEmpty && nudged ? 2 : 1))
     }
     /// The screen's own button. Ready: what finishing this screen sets, and on to the next. Not ready: the ones
     /// still waiting are marked.

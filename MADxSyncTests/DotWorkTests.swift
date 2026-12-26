@@ -2,7 +2,7 @@
 //  DotWorkTests.swift
 //  MADxSyncTests
 //
-//  A DOT'S {"ok":true,"unit_name":"DOT-E4F5","products":[{"id":"p1","name":"Made-up product","unit":"oz"}],"sources":{"fields":[{"id":"F0","name":"F0","points":[[35.99986263736264,-119.50016921867676],[35.99986263736264,-119.49983078132324],[36.00013736263736,-119.49983078132324],[36.00013736263736,-119.50016921867676]]},{"id":"F1","name":"F1","points":[[35.99986263736264,-119.49678484514159],[35.99986263736264,-119.49644640778808],[36.00013736263736,-119.49644640778808],[36.00013736263736,-119.49678484514159]]},{"id":"F3","name":"F3","points":[[35.99986263736264,-119.49001609807128],[35.99986263736264,-119.48967766071776],[36.00013736263736,-119.48967766071776],[36.00013736263736,-119.49001609807128]]}],"polylines":[],"pointSites":[{"id":"S2","name":"S2","lat":36,"lon":-119.49319740919432}],"drains":[]},"drain_near_feet":0,"drain_map_feet":0,"map_near":[],"presses":[{"id":"p0","power_up":1,"row_no":1,"time":"2026-11-08T17:00:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.5,"weak_fix":false,"tags":[]},{"id":"p1","power_up":1,"row_no":1,"time":"2026-11-08T17:10:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.49661562646484,"weak_fix":false,"tags":[]},{"id":"o2","power_up":1,"row_no":1,"time":"2026-11-08T17:20:00Z","kind":"OBSERVED","reach_ft":25,"slot":null,"amount":null,"unit":null,"method":null,"amount_said":null,"lat":36,"lon":-119.49323125292968,"weak_fix":false,"tags":[]}],"breadcrumbs":[{"id":"c3","started_at":"2026-11-08T17:30:00Z","ended_at":"2026-11-08T17:40:00.000Z","kind":"source","slot":1,"method":"truck","reach_ft":25,"amount":1,"unit":"gal","amount_said":true,"mistake":false,"finished":true,"points":[[36,-119.48998225433593],[36,-119.48971150445311]],"weak_points":0,"tags":[],"sources_looked_up":true}]} WAITING FOR HIS ANSWERS (App 20): what the Hub's own DOT review file,
+//  A DOT'S WORK WAITING FOR HIS ANSWERS (App 20): what the Hub's own DOT review file,
 //  run inside the app, makes of the work the Hub hands over, and the strip's line.
 //  The work below is made up (a made-up DOT, places near 40, -100): two spot
 //  treatments and a breadcrumb in fields, and an observed press at a point.
@@ -182,6 +182,93 @@ final class DotWorkTests: XCTestCase {
         XCTAssertNil(step.several)
     }
 
+    // ---- "What was it at?" and bunches of drains (App 22c) ----
+
+    // work3, and: the district's "close by" distance (300 ft); a press 100 ft from a field and 260 ft from a ditch
+    // (it touched nothing); two presses beside two drains that sit close together; a press inside that field, with
+    // the ditch 110 ft away.
+    private let work4 = #"""
+{"ok":true,"unit_name":"DOT-E4F5","products":[{"id":"p1","name":"Made-up product","unit":"oz"}],"sources":{"fields":[{"id":"F0","name":"F0","points":[[35.99986263736264,-119.50016921867676],[35.99986263736264,-119.49983078132324],[36.00013736263736,-119.49983078132324],[36.00013736263736,-119.50016921867676]]},{"id":"F1","name":"F1","points":[[35.99986263736264,-119.49678484514159],[35.99986263736264,-119.49644640778808],[36.00013736263736,-119.49644640778808],[36.00013736263736,-119.49678484514159]]},{"id":"F4","name":"F4","points":[[35.99986263736264,-119.48663172453611],[35.99986263736264,-119.4862932871826],[36.00013736263736,-119.4862932871826],[36.00013736263736,-119.48663172453611]]},{"id":"F9","name":"F9","points":[[35.99986263736264,-119.46920220083004],[35.99986263736264,-119.46886376347652],[36.00013736263736,-119.46886376347652],[36.00013736263736,-119.46920220083004]]}],"polylines":[{"id":"L1","name":"L1","points":[[36.00002747252747,-119.49678484514159],[36.00002747252747,-119.49644640778808]]},{"id":"L9","name":"L9","points":[[35.99989010989011,-119.46866070106441],[36.00010989010989,-119.46866070106441]]}],"pointSites":[],"drains":[{"id":"D4","name":"D4","lat":36,"lon":-119.486428662124},{"id":"D6","name":"D6","lat":36,"lon":-119.47965991505369},{"id":"D7","name":"D7","lat":36,"lon":-119.47959222758298},{"id":"DA","name":"DA","lat":36,"lon":-119.4593705957104},{"id":"DB","name":"DB","lat":36,"lon":-119.45933675197504}]},"drain_near_feet":0,"drain_map_feet":0,"map_near":[],"slot_names":[],"source_pick_feet":300,"presses":[{"id":"p0","power_up":1,"row_no":1,"time":"2026-11-08T17:00:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.5,"weak_fix":false,"tags":[]},{"id":"p1","power_up":1,"row_no":1,"time":"2026-11-08T17:10:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.49661562646484,"weak_fix":false,"tags":[]},{"id":"p4","power_up":1,"row_no":1,"time":"2026-11-08T17:40:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.48646250585935,"weak_fix":false,"tags":[]},{"id":"p9","power_up":1,"row_no":1,"time":"2026-11-08T17:45:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.46954063818355,"weak_fix":false,"tags":[]},{"id":"pA","power_up":1,"row_no":1,"time":"2026-11-08T17:50:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.45938751757807,"weak_fix":false,"tags":[]},{"id":"pB","power_up":1,"row_no":1,"time":"2026-11-08T17:51:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.45935367384271,"weak_fix":false,"tags":[]},{"id":"pC","power_up":1,"row_no":1,"time":"2026-11-08T17:55:00Z","kind":"SPOT","reach_ft":25,"slot":2,"amount":2,"unit":"oz","method":"hand_can","amount_said":true,"lat":36,"lon":-119.46903298215328,"weak_fix":false,"tags":[]}],"breadcrumbs":[{"id":"c6","started_at":"2026-11-08T18:00:00Z","ended_at":"2026-11-08T18:10:00.000Z","kind":"source","slot":1,"method":"truck","reach_ft":25,"amount":1,"unit":"gal","amount_said":true,"mistake":false,"finished":true,"points":[[36,-119.47969375878904],[36,-119.47955838384763]],"weak_points":0,"tags":[],"sources_looked_up":true},{"id":"c8","started_at":"2026-11-08T18:30:00Z","ended_at":"2026-11-08T18:40:00.000Z","kind":"route","slot":1,"method":"truck","reach_ft":25,"amount":1,"unit":"gal","amount_said":true,"mistake":false,"finished":true,"points":[[36,-119.47292501171871],[36,-119.4727896367773]],"weak_points":0,"tags":[],"sources_looked_up":false}]}
+"""#
+
+    func testWhatWasItAtAndABunchOfDrains() throws {
+        let book = try FieldBook()
+        var said = DotSaid(product: try XCTUnwrap(try book.dotOpen(Data(work4.utf8))))
+        said.slotsDone = true; said.kindsDone = true; said.drains["c6"] = false; said.spotFor["p4"] = "others"
+        // 1. A press that touched nothing, with a field and a ditch close by: what was it at?
+        var step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "at")
+        var at = try XCTUnwrap(step.at)
+        XCTAssertEqual(at.id, "p9")
+        XCTAssertFalse(at.several, "a press is at ONE source")
+        XCTAssertEqual(at.fresh, "New spot treatment")
+        XCTAssertEqual(at.why, "It touched no source. 2 sources are close by.")
+        XCTAssertEqual(at.hint, "Tap one.")
+        XCTAssertEqual(at.rows.map { $0.id + " " + $0.letter }, ["F9 A", "L9 B"], "every kind in one list, nearest first, lettered across them")
+        XCTAssertTrue(at.rows[1].small.hasSuffix(" ft from where you pressed"), at.rows[1].small)
+        XCTAssertEqual(at.rows[0].small, "F9 \u{00B7} 100 ft from where you pressed")
+        XCTAssertEqual(at.noneSmall, "Kept as work not on a source.")
+        said.at.append(DotAtSaid(id: "p9", picks: ["F9"]))
+        // 2. Two presses beside two drains: asked once.
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "bunch")
+        var bunch = try XCTUnwrap(step.bunch)
+        XCTAssertEqual(bunch.count, 2)
+        XCTAssertFalse(bunch.each)
+        XCTAssertEqual(bunch.small, "You pressed 2 times")
+        XCTAssertEqual(bunch.askAll, "Did you treat all 2?")
+        XCTAssertEqual(bunch.notWords, "Not all")
+        XCTAssertEqual(bunch.allWords, "Yes, all 2")
+        XCTAssertEqual(bunch.drains, ["DA", "DB"])
+        // "Not all": the drains one at a time.
+        said.bunchEach[bunch.id] = true
+        said.bunch[bunch.id] = ["DA": true]
+        bunch = try XCTUnwrap(try XCTUnwrap(try book.dotStep(said)).bunch)
+        XCTAssertTrue(bunch.each)
+        XCTAssertEqual(bunch.rows.map { $0.id + ":" + $0.said }, ["DA:yes", "DB:"])
+        XCTAssertFalse(bunch.ready)
+        XCTAssertEqual(bunch.next, "Answer " + bunch.rows[1].letter + " first")
+        // Kept: each drain's answer on every press that reached it.
+        let yes = try XCTUnwrap(try book.dotBunchKeep(said, bunch: bunch.id, answers: ["DA": true, "DB": false]))
+        XCTAssertEqual(yes, ["pA": ["DA": true, "DB": false], "pB": ["DA": true, "DB": false]])
+        XCTAssertNil(try book.dotBunchKeep(said, bunch: "no such bunch", answers: [:]))
+        said.yes = yes; said.bunch = [:]
+        // 3. The ticked list. (The press he put on the field is answered: it is not asked about again.)
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "one")
+        XCTAssertEqual(step.one.rows.map { $0.id }, ["p0", "p4", "pC"])
+        said.ticks["pC"] = false
+        said.yes = DotWork.ticksSaid(step.one.rows, said); said.oneDone = true
+        XCTAssertEqual(said.yes["pA"], ["DA": true, "DB": false], "the bunch's answers stand")
+        said.yes["p1"] = ["F1": true, "L1": false]; said.severalAt = 1
+        // 4. He said No for the one source a press touched, and a ditch is close by: what was it at?
+        step = try XCTUnwrap(try book.dotStep(said))
+        XCTAssertEqual(step.screen, "at")
+        at = try XCTUnwrap(step.at)
+        XCTAssertEqual(at.id, "pC")
+        XCTAssertEqual(at.why, "You said No for what it touched. 1 source is close by.")
+        XCTAssertEqual(at.rows.map { $0.id }, ["L9"])
+        XCTAssertEqual(at.noneSmall, "Your No answers stand.")
+        // The map follows: the press, and (in a book holding none of the iPad's sources) no letter.
+        XCTAssertEqual(try XCTUnwrap(try book.dotLook(said)).path, [])
+        said.at.append(DotAtSaid(id: "pC", picks: []))
+        XCTAssertEqual(try XCTUnwrap(try book.dotStep(said)).screen, "end", "not at a source: his No stands, and there is nothing left to ask")
+    }
+
+    func testThePutButtonAndWhatGoesToTheReviewFile() {
+        XCTAssertEqual(DotWork.putWords(1), "Put it on this 1 source")
+        XCTAssertEqual(DotWork.putWords(3), "Put it on these 3 sources")
+        var said = DotSaid()
+        said.at = [DotAtSaid(id: "c1", picks: ["a", "b"]), DotAtSaid(id: "p2", picks: [])]
+        said.bunch["b1"] = ["d1": true]; said.bunchEach["b1"] = true
+        let wire = said.wire
+        XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: wire))
+        let at = wire["at"] as? [[String: Any]]
+        XCTAssertEqual(at?.count, 2)
+        XCTAssertEqual(at?[0]["picks"] as? [String], ["a", "b"], "in the order he answered")
+        XCTAssertEqual(at?[1]["picks"] as? [String], [])
+    }
+
     func testShowMeTheMapFollowsTheQuestionOnTheScreen() throws {
         let book = try FieldBook()
         var said = DotSaid(product: try XCTUnwrap(try book.dotOpen(Data(work3.utf8))))
@@ -217,7 +304,7 @@ final class DotWorkTests: XCTestCase {
         var said = DotSaid()
         said.kind["c1"] = "route"; said.drains["c1"] = true; said.severalAt = 2
         let wire = said.wire
-        XCTAssertEqual(Set(wire.keys), ["product", "kind", "drains", "spotFor", "yes", "slotsDone", "kindsDone", "oneDone", "severalAt"])
+        XCTAssertEqual(Set(wire.keys), ["product", "kind", "drains", "spotFor", "yes", "at", "bunch", "bunchEach", "slotsDone", "kindsDone", "oneDone", "severalAt"])
         XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: wire))
         XCTAssertEqual(wire["severalAt"] as? Int, 2)
     }

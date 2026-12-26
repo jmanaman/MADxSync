@@ -666,6 +666,15 @@ final class FieldStore: ObservableObject {
         showDot()
     }
 
+    /// He answered a bunch of drains (all of them at once, or each one): kept as the review keeps it, and on.
+    func dotKeep(bunch: String, answers: [String: Bool]) {
+        guard let book = book, let yes = try? book.dotBunchKeep(dotSaid, bunch: bunch, answers: answers) else { return }
+        dot(forward: true) { said in
+            said.yes = yes
+            said.bunch[bunch] = nil
+        }
+    }
+
     /// Back one screen, with what he had answered when he reached it.
     func dotBack() {
         guard let was = dotBefore.popLast() else { return }

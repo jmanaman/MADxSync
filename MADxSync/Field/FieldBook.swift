@@ -366,6 +366,15 @@ final class FieldBook {
         return try? JSONDecoder().decode(DotStep.self, from: data)
     }
 
+    /// He answered a bunch of drains: each drain's answer goes on every press that reached it, as the review keeps it.
+    /// Gives the whole of his Yes and No with the bunch's in it. Nothing when that bunch is not being asked.
+    func dotBunchKeep(_ said: DotSaid, bunch: String, answers: [String: Bool]) throws -> [String: [String: Bool]]? {
+        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let all = (try? JSONSerialization.data(withJSONObject: answers)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("bunchKeep", [wire, bunch, all], doing: "keeping the answers for the drains", on: "MADxDot")
+        return (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: [String: Bool]]
+    }
+
     /// The sources for breadcrumbs he changed from route to source, added to the work the review holds.
     /// `answer`: the Hub's answer for those breadcrumbs, as it came. `last`: nothing more will be asked for them.
     func dotAddSources(_ answer: Data, asked: [String], last: Bool) throws -> Bool {

@@ -69,8 +69,9 @@ enum DotWork {
 //  several sources.
 //
 //  WHAT HE HAS ANSWERED IS KEPT IN THE APP WHILE IT IS OPEN, AND NOTHING IS SENT YET.
-//  "What was it at?", bunches of drains, and Save are the next builds. Until Save is
-//  built nothing here reaches the Hub.
+//  App 22c adds "What was it at?" and bunches of drains. Missing amounts, "fix
+//  something" and Save are the next build. Until Save is built nothing here reaches
+//  the Hub.
 
 struct DotProduct: Decodable, Equatable, Identifiable {
     let id: String
@@ -188,9 +189,62 @@ struct DotSeveral: Decodable, Equatable {
     let next: String
 }
 
+struct DotAtRow: Decodable, Equatable, Identifiable {
+    let id: String
+    let letter: String
+    let color: String
+    let head: String          // "A · Field"
+    let small: String         // "North lot · 42 ft from where you pressed"
+    let tapped: String        // "You tapped it on the map", or ""
+}
+
+/// "What was it at?": work that touched no source, or that he said No to everything for, with sources close by.
+/// A press is at ONE source (a tap on a row is his answer). A path can be at several (he ticks, then one button).
+struct DotAt: Decodable, Equatable {
+    let id: String
+    let several: Bool
+    let fresh: String         // "New spot treatment"
+    let title: String
+    let line: String
+    let why: String
+    let ask: String
+    let hint: String
+    let rows: [DotAtRow]
+    let noneHead: String
+    let noneSmall: String
+}
+
+/// Presses beside drains that sit close together: asked about ONCE.
+struct DotBunch: Decodable, Equatable {
+    let id: String
+    let count: Int
+    let each: Bool            // the drains one at a time (he said "Not all", or there are more drains than presses)
+    let band: String
+    let small: String
+    let title: String
+    let line: String
+    let askAll: String
+    let notWords: String
+    let allWords: String
+    let note: String
+    let few: String
+    let askEach: String
+    let hint: String
+    let drains: [String]
+    let rows: [DotYesNo]
+    let ready: Bool
+    let next: String
+}
+
+/// One "What was it at?" he has answered: the piece of work, and the sources he put it on (none: not at a source).
+struct DotAtSaid: Equatable {
+    let id: String
+    let picks: [String]
+}
+
 /// The review's next screen, by the review's own ladder, with every screen's words.
 struct DotStep: Decodable, Equatable {
-    let screen: String        // slots, crumbs, sources, drains, mixed, one, several or end
+    let screen: String        // slots, crumbs, sources, drains, mixed, at, bunch, one, several or end
     let unit: String
     let products: [DotProduct]
     let slots: DotSlots
@@ -200,6 +254,8 @@ struct DotStep: Decodable, Equatable {
     var drains: DotDrains? = nil
     var mixed: DotMixed? = nil
     var several: DotSeveral? = nil
+    var at: DotAt? = nil
+    var bunch: DotBunch? = nil
     let later: Int            // what the review still has to ask that the app does not yet
 }
 
@@ -209,6 +265,9 @@ struct DotSaid: Equatable {
     var kind: [String: String] = [:]          // breadcrumb id: source or route
     var drains: [String: Bool] = [:]          // breadcrumb id: did he treat the drains on it
     var spotFor: [String: String] = [:]       // press id: drains, others or both
+    var at: [DotAtSaid] = []                  // "What was it at?", in the order he answered
+    var bunch: [String: [String: Bool]] = [:] // a bunch being answered drain by drain: drain: Yes or No (until he taps Next)
+    var bunchEach: [String: Bool] = [:]       // a bunch he said "Not all" for: its drains are asked one at a time
     var yes: [String: [String: Bool]] = [:]   // piece of work: source: Yes or No
     var ticks: [String: Bool] = [:]           // the ticked list, where he changed a tick (before he taps its button)
     var slotsDone = false
@@ -219,6 +278,7 @@ struct DotSaid: Equatable {
     /// As the review file takes it.
     var wire: [String: Any] {
         ["product": product, "kind": kind, "drains": drains, "spotFor": spotFor, "yes": yes,
+         "at": at.map { ["id": $0.id, "picks": $0.picks] as [String: Any] }, "bunch": bunch, "bunchEach": bunchEach,
          "slotsDone": slotsDone, "kindsDone": kindsDone, "oneDone": oneDone, "severalAt": severalAt]
     }
 }
@@ -232,7 +292,7 @@ extension DotWork {
     static let lastTimeWords = "Last time\u{2019}s answers are filled in. Check each one."
     static let pickWords = "Pick the product for each one."
     static let endTitle = "That is as far as this build goes."
-    static let endWords = "Nothing has been sent to the Hub. Save is being built next."
+    static let endWords = "Every question is answered. Nothing has been sent to the Hub: Save is being built next."
     /// "3 more questions are still to come." What the review asks that the app does not yet.
     static func laterWords(_ n: Int) -> String { n <= 0 ? "" : (n == 1 ? "1 more question is" : "\(n) more questions are") + " still to be built into the app." }
 
@@ -242,6 +302,8 @@ extension DotWork {
     /// Is this piece of work ticked? His own change, else how the review starts it.
     static func ticked(_ row: DotOneRow, _ said: DotSaid) -> Bool { said.ticks[row.id] ?? row.ticked }
 
+    /// The button under a path's ticked rows: "Put it on this 1 source" / "Put it on these 3 sources".
+    static func putWords(_ n: Int) -> String { n == 1 ? "Put it on this 1 source" : "Put it on these \(n) sources" }
     static let mapWords = "Show me the map"
     static let backToWords = "Back to the question"
     static let mapNote = "Your DOT work and the sources it asks about. Look only: answer on the question."

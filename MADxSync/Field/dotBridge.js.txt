@@ -81,6 +81,69 @@ var MADxDot = (function () {
         };
     }
 
+    // ---- WHICH QUESTION IS NEXT (App 22, 22c): the review's own ladder (dotReview.js, _ladder) ----
+
+    // "What was it at?" for one piece of work, if the review is asking it now: a press that touched nothing with
+    // sources close by (plan.nearToAsk), or work he said No to everything for (afterNo). Else null.
+    function atItem(plan, choices, yes, id) {
+        var near = plan.nearToAsk.filter(function (i) { return i.id === id; })[0];
+        if (near) return near;
+        var again = DotReview.afterNo(held, plan, choices, yes).filter(function (x) { return x.item.id === id && !x.answered; })[0];
+        return again ? Object.assign({}, again.item, { near: again.near, around: again.around, picks: again.picks, afterNo: true }) : null;
+    }
+
+    // The review's "choices" from what the app keeps. What he said a piece of work was AT (said.at, in the order he
+    // said it: [{ id, picks: [source id] }]) is put in as the review's own _sayAt puts it, one after another, each
+    // against the plan as it stood when he answered: a press is at ONE source or none; a path at every one he picked.
+    function choicesOf(st) {
+        var c = blank(), yes = st.yes || {};
+        c.product = st.product || {}; c.kind = st.kind || {}; c.drains = st.drains || {}; c.spotFor = st.spotFor || {};
+        (st.at || []).forEach(function (a) {
+            var item = atItem(DotReview.plan(held, c), c, yes, String(a.id));
+            if (!item) return;
+            var want = a.picks || [], picks = ReviewAt.all(DotReview, item).filter(function (d) { return want.indexOf(d.id) >= 0; });
+            if (item.what === 'breadcrumb') {
+                c.pathAt[item.id] = { picks: picks.map(function (p) { return { id: p.id, type: p.type, name: p.name, feet: p.feet }; }), done: true };
+            } else {
+                var pick = picks[0];
+                c.stoodAt[item.id] = pick ? pick.id : 'none';
+                if (pick && pick.type !== 'sd') c.mapPick[item.id] = { id: pick.id, type: pick.type, name: pick.name, feet: pick.feet, color: pick.color };
+            }
+        });
+        return c;
+    }
+
+    // { screen, choices, plan, yes, and the thing the screen is about }.
+    function ladder(st) {
+        var choices = choicesOf(st), plan = DotReview.plan(held, choices), yes = st.yes || {}, severalAt = Number(st.severalAt) || 0;
+        var out = { choices: choices, plan: plan, yes: yes, severalAt: severalAt, screen: 'end' };
+        if (!st.slotsDone && plan.days.length) { out.screen = 'slots'; return out; }
+        if (!st.kindsDone && plan.crumbs.length) { out.screen = 'crumbs'; return out; }
+        if (plan.needSources.length) { out.screen = 'sources'; return out; }
+        if (plan.drainsToAsk.length) { out.screen = 'drains'; out.item = plan.drainsToAsk[0]; return out; }
+        if (plan.mixedToAsk.length) { out.screen = 'mixed'; out.group = plan.mixedToAsk[0]; return out; }
+        if (plan.nearToAsk.length) { out.screen = 'at'; out.item = plan.nearToAsk[0]; return out; }
+        var bunch = plan.bunches.filter(function (b) { return !DotReview.bunchDone(b, yes); })[0];
+        if (bunch) { out.screen = 'bunch'; out.bunch = bunch; return out; }
+        if (!st.oneDone && plan.one.length) { out.screen = 'one'; return out; }
+        if (severalAt < plan.several.length) { out.screen = 'several'; out.item = plan.several[severalAt]; return out; }
+        var again = DotReview.afterNo(held, plan, choices, yes).filter(function (x) { return !x.answered; })[0];
+        if (again) { out.screen = 'at'; out.item = Object.assign({}, again.item, { near: again.near, around: again.around, picks: again.picks, afterNo: true }); return out; }
+        return out;
+    }
+
+    // Yes / No rows, and the button under them (the review's _ynRows and _ynWire).
+    function ynRows(sources, said, item) {
+        return sources.map(function (s) {
+            return { id: String(s.id), name: String(s.name), kind: SprayReview._kind(s.type, held), letter: s.letter, color: s.color, note: item ? DotReview.tapNote(item, s.id) : '',
+                     said: typeof said[s.id] === 'boolean' ? (said[s.id] ? 'yes' : 'no') : '' };
+        });
+    }
+    function ynNext(sources, said) {
+        var left = sources.filter(function (s) { return typeof said[s.id] !== 'boolean'; });
+        return { ready: left.length === 0, next: left.length === 0 ? 'Next' : left.length > 4 ? 'Answer the ' + left.length + ' left first' : 'Answer ' + DotReview._list(left.map(function (s) { return s.letter; })) + ' first' };
+    }
+
     return {
         // He opened the review. dataText: the Hub's answer to dot_review_data, as it came. Gives the products the
         // review fills in from last time ({ '<day>|<slot>': product id }), or null when that is not a review's answer.
@@ -88,103 +151,121 @@ var MADxDot = (function () {
             var data = JSON.parse(dataText);
             if (!data || data.ok !== true) { held = null; return 'null'; }
             held = data;
+            DotReview._state = { data: data };     // (ReviewAt and the tap test read the work from here)
             // (The minutes with more than one piece of work in them: there the review writes the seconds too.)
             DotReview._busy = ReviewBack.busy((data.presses || []).map(function (x) { return x.time; }).concat((data.breadcrumbs || []).map(function (x) { return x.started_at; })));
             return JSON.stringify(DotReview.filledIn(DotReview.plan(data, blank()), data.slot_names, data.products));
         },
-        // THE NEXT SCREEN (App 22), by the review's own ladder (dotReview.js, _ladder), for what he has answered so far.
-        // saidText: { product, kind, drains, spotFor, yes: { work id: { source id: true | false } },
+        // THE NEXT SCREEN (App 22, 22c), by the review's own ladder, for what he has answered so far.
+        // saidText: { product, kind, drains, spotFor, at: [{ id, picks }], yes: { work id: { source id: true | false } },
+        //             bunch: { bunch id: { drain id: true | false } }, bunchEach: { bunch id: true },
         //             slotsDone, kindsDone, oneDone, severalAt }. The app keeps that; this file keeps nothing of his.
         // Gives { screen, ... }: slots, crumbs, sources (breadcrumbs he changed to "source": their sources have to be
-        // fetched), drains, mixed, one, several, or end. TWIN: the sentences are the review's own screens'
-        // (_showSlots, _showKinds, _showDrains, _showMixed, _showOne, _showSeveral, _ynWire).
+        // fetched), drains, mixed, at ("What was it at?"), bunch, one, several, or end. TWIN: the sentences are the
+        // review's own screens' (_showSlots, _showKinds, _showDrains, _showMixed, ReviewAt.what, _showBunch, _showOne,
+        // _showSeveral, _ynWire).
         step: function (saidText) {
             if (!held) return 'null';
-            var st = JSON.parse(saidText) || {}, choices = blank(), data = held;
-            choices.product = st.product || {}; choices.kind = st.kind || {}; choices.drains = st.drains || {}; choices.spotFor = st.spotFor || {};
-            var plan = DotReview.plan(data, choices), products = data.products || [], yes = st.yes || {};
+            var st = JSON.parse(saidText) || {}, at = ladder(st), choices = at.choices, plan = at.plan, yes = at.yes, data = held, products = data.products || [];
             var out = model(choices);
             var word = function (n, lower) { return DotReview.drainWord(data, n, lower); };
             var short = function (item) { return DotReview.itemLine(item, choices, products, plan.manyDays).replace(' \u00b7 ' + item.what + ' \u00b7 ', ' \u00b7 ').replace(/^[^\u00b7]*\u00b7 /, ''); };
-            var severalAt = Number(st.severalAt) || 0;
-            // What the review asks that the app does not yet: counted, never answered here.
-            out.later = plan.nearToAsk.length + plan.bunches.length;
-            if (!st.slotsDone && plan.days.length) { out.screen = 'slots'; return JSON.stringify(out); }
-            if (!st.kindsDone && plan.crumbs.length) { out.screen = 'crumbs'; return JSON.stringify(out); }
-            if (plan.needSources.length) { out.screen = 'sources'; out.need = plan.needSources.slice(); return JSON.stringify(out); }
-            if (plan.drainsToAsk.length) {
-                var item = plan.drainsToAsk[0], n = item.drains.length, done = Object.keys(choices.drains).length;
-                out.screen = 'drains';
+            var whatWord = function (item) { return item.what === 'breadcrumb' ? 'Breadcrumb' : item.what === 'observed' ? 'Observed' : 'Spot treatment'; };
+            var span = function (g) { var from = DotReview.timeText(g.time, plan.manyDays), to = DotReview.timeText(g.until, false); return from === to || from.slice(-to.length) === to ? from : from + ' to ' + to; };
+            var used = function (g) { return g.what === 'observed' ? ['no product'] : g.items.map(function (i) { return DotReview.productName(i.day, i.slot, choices, products, i.id); }).filter(function (x, i, all) { return all.indexOf(x) === i; }); };
+            out.later = 0;
+            out.screen = at.screen;
+            if (at.screen === 'sources') out.need = plan.needSources.slice();
+            if (at.screen === 'drains') {
+                var item = at.item, n = item.drains.length, done = Object.keys(choices.drains).length;
                 out.drains = { id: item.id, band: word(n) + ' on this path', count: n, small: 'Breadcrumb ' + (done + 1) + ' of ' + (done + plan.drainsToAsk.length),
                     title: 'Breadcrumb \u00b7 ' + DotReview.timeText(item.time, plan.manyDays), line: short(item),
                     ask: 'Did you treat ' + (n === 1 ? 'it' : word(n, true) + ' on it') + '?',
                     note: (n === 1 ? 'No is saved for it.' : 'No is saved for all ' + n + '.') + ' Yes asks about ' + (n === 1 ? 'it' : 'them') + ' next.' };
-                return JSON.stringify(out);
             }
-            if (plan.mixedToAsk.length) {
-                var g = plan.mixedToAsk[0], k = g.items.length, nD = g.drains.length, nO = g.others.length, seen = g.what === 'observed';
-                var from = DotReview.timeText(g.time, plan.manyDays), to = DotReview.timeText(g.until, false);
-                var used = seen ? ['no product'] : g.items.map(function (i) { return DotReview.productName(i.day, i.slot, choices, products, i.id); }).filter(function (x, i, all) { return all.indexOf(x) === i; });
+            if (at.screen === 'mixed') {
+                var g = at.group, k = g.items.length, nD = g.drains.length, nO = g.others.length, seen = g.what === 'observed';
                 var theDrains = nD === 1 ? 'the ' + word(1, true) : 'the ' + nD + ' ' + word(nD, true), theOthers = nO === 1 ? 'the other source' : 'the ' + nO + ' other sources';
                 var cap = function (t) { return t.charAt(0).toUpperCase() + t.slice(1); };
-                out.screen = 'mixed';
                 out.mixed = { ids: g.items.map(function (i) { return i.id; }), count: k,
                     band: (seen ? 'Observed' : (k === 1 ? 'Spot treatment' : 'Spot treatments')) + ' by ' + word(2, true),
                     small: (k === 1 ? 'It' : 'They') + ' reached ' + (nO === 1 ? '1 other source' : nO + ' other sources') + ' too',
-                    title: (seen ? k + ' observed' : count(k, 'spot treatment', 'spot treatments')) + ' \u00b7 ' + (from === to || from.slice(-to.length) === to ? from : from + ' to ' + to),
-                    line: used.join(', '), ask: 'What ' + (k === 1 ? 'was this' : 'were these') + ' for?',
+                    title: (seen ? k + ' observed' : count(k, 'spot treatment', 'spot treatments')) + ' \u00b7 ' + span(g),
+                    line: used(g).join(', '), ask: 'What ' + (k === 1 ? 'was this' : 'were these') + ' for?',
                     options: [{ value: 'drains', head: word(2), small: 'Asks about ' + theDrains + '. ' + cap(theOthers) + ' ' + (nO === 1 ? 'is' : 'are') + ' saved as No.' },
                               { value: 'others', head: 'Other sources', small: 'Asks about ' + theOthers + '. ' + cap(theDrains) + ' ' + (nD === 1 ? 'is' : 'are') + ' saved as No.' },
                               { value: 'both', head: 'Both', small: 'Asks about everything' + (k === 1 ? '' : ', one press at a time') + '.' }] };
-                return JSON.stringify(out);
             }
-            if (!st.oneDone && plan.one.length) { out.screen = 'one'; return JSON.stringify(out); }
-            if (severalAt < plan.several.length) {
-                var it = plan.several[severalAt], said = yes[it.id] || {};
-                var left = it.sources.filter(function (s) { return typeof said[s.id] !== 'boolean'; });
-                out.screen = 'several';
-                out.several = { id: it.id, count: it.sources.length, band: (severalAt + 1) + ' of ' + plan.several.length + '. Answer Yes or No for each one.',
-                    title: (it.what === 'breadcrumb' ? 'Breadcrumb' : it.what === 'observed' ? 'Observed' : 'Spot treatment') + ' \u00b7 ' + DotReview.timeText(it.time, plan.manyDays),
-                    line: short(it), ask: 'Which did you ' + (it.what === 'observed' ? 'observe' : 'treat') + '?', hint: 'Tap Yes or No for every one.',
-                    rows: it.sources.map(function (s) {
-                        return { id: String(s.id), name: String(s.name), kind: SprayReview._kind(s.type, data), letter: s.letter, color: s.color, note: DotReview.tapNote(it, s.id),
-                                 said: typeof said[s.id] === 'boolean' ? (said[s.id] ? 'yes' : 'no') : '' };
+            if (at.screen === 'at') {
+                var w = at.item, all = ReviewAt.all(DotReview, w), many = DotReview._atSeveral(w);
+                var own = function (d) { var kind = DotReview._atWord(d.type, 1) + ' '; return String(d.name).toLowerCase().indexOf(kind.toLowerCase()) === 0 ? String(d.name).slice(kind.length) : d.name; };
+                out.at = { id: w.id, several: many, fresh: 'New ' + DotReview._atName(w), title: whatWord(w) + ' \u00b7 ' + DotReview.timeText(w.time, plan.manyDays), line: short(w),
+                    why: (w.afterNo ? 'You said No for what it touched.' : 'It touched no source.') + (all.length ? ' ' + all.length + ' ' + (all.length === 1 ? 'source is' : 'sources are') + ' close by.' : ''),
+                    ask: 'What was it at?', hint: all.length === 0 ? '' : many ? 'Tap every one it was at.' : 'Tap one.',
+                    rows: all.map(function (d) {
+                        return { id: String(d.id), letter: d.letter, color: d.color, head: d.letter + ' \u00b7 ' + DotReview._atWord(d.type, 1),
+                                 small: own(d) + ' \u00b7 ' + Math.round(d.feet) + ' ft ' + DotReview._atFrom(w), tapped: d.tapped ? ReviewAt.TAPPED_WORDS : '' };
                     }),
-                    ready: left.length === 0,
-                    next: left.length === 0 ? 'Next' : left.length > 4 ? 'Answer the ' + left.length + ' left first' : 'Answer ' + DotReview._list(left.map(function (s) { return s.letter; })) + ' first' };
-                return JSON.stringify(out);
+                    noneHead: 'Not at a source', noneSmall: w.afterNo ? 'Your No answers stand.' : 'Kept as work not on a source.' };
             }
-            out.screen = 'end';
+            if (at.screen === 'bunch') {
+                var b = at.bunch, bk = b.items.length, bn = b.drains.length, total = plan.bunches.length, nth = plan.bunches.indexOf(b) + 1;
+                var verb = b.what === 'observed' ? 'observe' : 'treat', canAll = bk >= bn;
+                var said = Object.assign({}, DotReview.bunchSaid(b, yes), (st.bunch || {})[b.id] || {}), each = (st.bunchEach || {})[b.id] === true || !canAll, yn = ynNext(b.drains, said);
+                out.bunch = { id: b.id, count: bn, each: each, band: word(bn) + ' here', small: 'You pressed ' + bk + ' times' + (total > 1 ? ' \u00b7 ' + nth + ' of ' + total : ''),
+                    title: (b.what === 'observed' ? bk + ' observed' : count(bk, 'spot treatment', 'spot treatments')) + ' \u00b7 ' + span(b), line: used(b).join(', '),
+                    askAll: 'Did you ' + verb + ' ' + (bn === 1 ? 'it' : 'all ' + bn) + '?', notWords: bn === 1 ? 'No' : 'Not all', allWords: bn === 1 ? 'Yes' : 'Yes, all ' + bn,
+                    note: bn === 1 ? '' : 'Not all lets you answer them one at a time.',
+                    few: canAll ? '' : 'You pressed ' + bk + ' times. ' + bn + ' ' + word(bn, true) + ' are in reach.',
+                    askEach: 'Which did you ' + verb + '?', hint: 'Tap Yes or No for every one.',
+                    drains: b.drains.map(function (d) { return String(d.id); }), rows: ynRows(b.drains, said, null), ready: yn.ready, next: yn.next };
+            }
+            if (at.screen === 'several') {
+                var it = at.item, itSaid = yes[it.id] || {}, sy = ynNext(it.sources, itSaid);
+                out.several = { id: it.id, count: it.sources.length, band: (at.severalAt + 1) + ' of ' + plan.several.length + '. Answer Yes or No for each one.',
+                    title: whatWord(it) + ' \u00b7 ' + DotReview.timeText(it.time, plan.manyDays), line: short(it),
+                    ask: 'Which did you ' + (it.what === 'observed' ? 'observe' : 'treat') + '?', hint: 'Tap Yes or No for every one.',
+                    rows: ynRows(it.sources, itSaid, it), ready: sy.ready, next: sy.next };
+            }
             return JSON.stringify(out);
+        },
+        // He answered a bunch: each drain's answer is kept on every press that reached it (the review's keepBunch).
+        // saidAllText: { drain id: true | false }. Gives the whole of his Yes and No, with the bunch's in it; null if
+        // that bunch is not being asked.
+        bunchKeep: function (saidText, idText, saidAllText) {
+            if (!held) return 'null';
+            var st = JSON.parse(saidText) || {}, at = ladder(st);
+            var bunch = at.plan.bunches.filter(function (b) { return b.id === idText; })[0];
+            if (!bunch) return 'null';
+            var yes = JSON.parse(JSON.stringify(at.yes));
+            DotReview.keepBunch(bunch, JSON.parse(saidAllText) || {}, yes);
+            return JSON.stringify(yes);
         },
         // "SHOW ME THE MAP" (App 22b). The piece of work the screen asks about, for the app's own map: where he pressed
         // or the path he walked, and each source in the question with the screen's own letter and colour (a source the
         // question does not letter is a plain dot in the review's colour for its kind). A map to LOOK at: it answers
-        // nothing. idText: the piece of work ("" : the one the screen is about). Gives { mid, path, marks }, or null.
-        // The letters are placed by the truck review's own marks() (reviewBridge.js.txt): only sources the iPad holds.
+        // nothing. idText: a piece of work on the ticked list ("": what the screen is about). Gives { mid, path, marks },
+        // or null. The letters are placed by the truck review's own marks() (reviewBridge.js.txt): only sources the
+        // iPad holds.
         look: function (saidText, idText) {
             if (!held) return 'null';
-            var st = JSON.parse(saidText) || {}, choices = blank(), data = held;
-            choices.product = st.product || {}; choices.kind = st.kind || {}; choices.drains = st.drains || {}; choices.spotFor = st.spotFor || {};
-            var plan = DotReview.plan(data, choices), id = String(idText || ''), dot = '\u2022';
+            var st = JSON.parse(saidText) || {}, at = ladder(st), plan = at.plan, id = String(idText || ''), dot = '\u2022';
             var points = [], sources = [];
             var plain = function (list, color) { return list.map(function (s) { return { id: s.id, type: s.type || 'sd', letter: dot, color: color }; }); };
             var lettered = function (list) { return list.map(function (s) { return { id: s.id, type: s.type, letter: s.letter || dot, color: s.color || DotReview.OTHER_COLOR }; }); };
-            var find = function (list) { return list.filter(function (i) { return i.id === id; })[0]; };
-            var item = find(plan.one) || find(plan.several);
-            var group = !item && plan.mixedToAsk.length && (!id || plan.mixedToAsk[0].items.some(function (i) { return i.id === id; })) && !plan.drainsToAsk.length ? plan.mixedToAsk[0] : null;
-            if (item) { points = item.points; sources = lettered(item.sources); }
-            else if (plan.drainsToAsk.length && (!id || plan.drainsToAsk[0].id === id)) { points = plan.drainsToAsk[0].points; sources = plain(plan.drainsToAsk[0].drains, DotReview.DRAIN_COLOR); }
-            else if (group) { points = group.items.map(function (i) { return i.points[0]; }); sources = plain(group.others, DotReview.OTHER_COLOR).concat(plain(group.drains, DotReview.DRAIN_COLOR)); }
-            else {
-                var at = Number(st.severalAt) || 0;
-                if (at >= plan.several.length) return 'null';
-                points = plan.several[at].points; sources = lettered(plan.several[at].sources);
-            }
+            var row = id ? plan.one.concat(plan.several).filter(function (i) { return i.id === id; })[0] : null;
+            if (row) { points = row.points; sources = lettered(row.sources); }
+            else if (at.screen === 'drains') { points = at.item.points; sources = plain(at.item.drains, DotReview.DRAIN_COLOR); }
+            else if (at.screen === 'mixed') { points = at.group.items.map(function (i) { return i.points[0]; }); sources = plain(at.group.others, DotReview.OTHER_COLOR).concat(plain(at.group.drains, DotReview.DRAIN_COLOR)); }
+            else if (at.screen === 'at') { points = at.item.points; sources = lettered(ReviewAt.all(DotReview, at.item)); }
+            else if (at.screen === 'bunch') { points = at.bunch.items.map(function (i) { return i.points[0]; }); sources = lettered(at.bunch.drains); }
+            else if (at.screen === 'several') { points = at.item.points; sources = lettered(at.item.sources); }
+            else return 'null';
             points = (points || []).filter(function (p) { return p && p.length === 2 && isFinite(Number(p[0])) && isFinite(Number(p[1])); });
             if (!points.length) return 'null';
+            var isPath = (at.screen === 'drains' || (at.item && at.item.what === 'breadcrumb') || (row && row.what === 'breadcrumb')) && points.length > 1;
             var mid = points[Math.floor(points.length / 2)];
-            return JSON.stringify({ mid: mid, path: points.length > 1 ? points : [], marks: JSON.parse(MADxReview.marks(JSON.stringify(mid), JSON.stringify(sources))) });
+            return JSON.stringify({ mid: mid, path: isPath ? points : [], marks: JSON.parse(MADxReview.marks(JSON.stringify(mid), JSON.stringify(sources))) });
         },
         // The sources for breadcrumbs he changed from route to source, added to the work held here. gotText: the Hub's
         // answer to dot_review_data asked with also_source (as it came). (The review's own fetchSourcesFor.)
@@ -202,6 +283,7 @@ var MADxDot = (function () {
                 sources: { fields: byId(a.fields || [], b.fields || []), polylines: byId(a.polylines || [], b.polylines || []), pointSites: byId(a.pointSites || [], b.pointSites || []), drains: byId(a.drains || [], b.drains || []) },
                 breadcrumbs: (held.breadcrumbs || []).map(function (c) { return looked[c.id] ? Object.assign({}, c, { sources_looked_up: true }) : c; })
             });
+            DotReview._state = { data: held };
             return 'true';
         },
         // The label of the ticked list's button, as the review writes it.
