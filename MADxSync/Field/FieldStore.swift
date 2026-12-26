@@ -132,6 +132,9 @@ final class FieldStore: ObservableObject {
     /// A DOT's work waiting for his answers (Field/DotWork.swift). nil: none, or not told yet.
     @Published private(set) var dotOffer: DotOffer?
     @Published private(set) var dotName = ""
+    /// The DOT review while it is open: its screens, and what he has answered so far (kept only while the app is open).
+    @Published private(set) var dotModel: DotModel?
+    @Published private(set) var dotSaid = DotSaid()
     /// The sources waiting for the office (Field/AddSource.swift), less his own still on this iPad. nil: not told yet.
     @Published private(set) var pending: [HubPending]?
     /// The sources he built that the Hub does not have yet: waiting for signal, or refused. Drawn dashed.
@@ -177,6 +180,8 @@ final class FieldStore: ObservableObject {
     private let review = HubReview()
     private let dotPasses = HubShelves.dotPasses(HubChoice.shelf)
     private var askingDot = false
+    private var dotData: Data?                   // the DOT's work as the Hub handed it over
+    private var dotOpened: Data?                 // ... the work the review now open was opened with
     private var rounding = false
     private var roundTried: Date?
     private var roundTimes: [Date] = []          // when the Hub was asked for the upload in hand (HubRound.due)
@@ -232,7 +237,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotModel = nil; dotSaid = DotSaid(); dotData = nil; dotOpened = nil; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -607,6 +612,7 @@ final class FieldStore: ObservableObject {
                 let offer = try book?.dotOffer(data)
                 dotName = dot.name
                 dotOffer = (offer?.asked ?? 0) > 0 ? offer : nil
+                dotData = dotOffer == nil ? nil : data
             } catch {
                 dotOffer = nil
             }
@@ -614,10 +620,37 @@ final class FieldStore: ObservableObject {
             // The Hub no longer opens a review with this pass: it is let go of, and nothing is shown.
             if dotPasses.load(dot.serial) == pass { dotPasses.remove(dot.serial) }
             dotOffer = nil
+            dotData = nil
         case .tooMany, .noSignal:
             break
         }
     }
+
+    /// He tapped "Check DOT work". The review file takes the work in; last time's products are filled in. What he
+    /// answered before stays as he left it when it is the same work. False: there is nothing to open.
+    func openDot() -> Bool {
+        guard let data = dotData, let book = book else { return false }
+        if dotOpened != data || dotModel == nil {
+            guard let filled = try? book.dotOpen(data) else { return false }
+            dotSaid = DotSaid(product: filled)
+            dotOpened = data
+        } else {
+            guard (try? book.dotOpen(data)) != nil else { return false }       // (the review file holds one DOT's work at a time)
+        }
+        return showDot()
+    }
+
+    @discardableResult
+    private func showDot() -> Bool {
+        guard let book = book, let model = try? book.dotModel(dotSaid) else { return false }
+        if model != dotModel { dotModel = model }
+        return true
+    }
+
+    func setDot(product: String, slot: String) { dotSaid.product[slot] = product; showDot() }
+    func setDot(kind: String, crumb: String) { dotSaid.kind[crumb] = kind; showDot() }
+    func setDot(tick: Bool, work: String) { dotSaid.ticks[work] = tick }
+    func dotTickWords(_ ticked: Int, of all: Int) -> String { book?.dotTickWords(ticked, of: all) ?? "" }
 
     /// A log was delivered: ask the Hub now, not at the next half minute.
     func logDelivered() async {

@@ -77,6 +77,8 @@ struct UnitStrip: View {
     let mine: [String]              // the serials of the units he picked for today
     let facts: StripFacts
     var dotWork = ""                // a DOT's work waiting for his answers, in one line (Field/DotWork.swift); empty: none
+    var dotCheck = ""               // the button that opens that DOT's review ("Check DOT-4A08 work")
+    var checkDot: () -> Void = {}
     let answer: () -> Void          // he tapped Answer: the questions, one kind after another
     let change: () -> Void          // he tapped "Change an answer"
     let openPage: () -> Void        // he tapped "Open the unit's page"
@@ -93,8 +95,16 @@ struct UnitStrip: View {
             if plan.answer != nil || plan.answeredLine != nil { answerRow(plan) }
             unitRow(plan)
             if !dotWork.isEmpty {
-                Text(dotWork).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("dot-work")
+                HStack(spacing: 12) {
+                    Button(action: checkDot) {
+                        Text(dotCheck).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo)
+                            .padding(.horizontal, 18).padding(.vertical, 11).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .accessibilityIdentifier("dot-check")
+                    Text(dotWork).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("dot-work")
+                    Spacer(minLength: 0)
+                }
             }
             if let note = plan.note { Text(note).font(.system(size: 13)).foregroundColor(FieldLook.quiet).accessibilityIdentifier("strip-note") }
             totalsLine

@@ -351,6 +351,26 @@ final class FieldBook {
         return DotOffer(asked: (top["asked"] as? NSNumber)?.intValue ?? 0, words: (top["words"] as? String) ?? "", unit: (top["unit"] as? String) ?? "")
     }
 
+    /// He opened the DOT review: the review file takes the work in and keeps it while he answers. Gives the products
+    /// it fills in from last time (slot key: product id). Nothing when that is not a review's answer.
+    func dotOpen(_ answer: Data) throws -> [String: String]? {
+        let text = try call("open", [String(data: answer, encoding: .utf8) ?? "null"], doing: "opening the DOT review", on: "MADxDot")
+        return (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: String]
+    }
+
+    /// The review's screens for what he has answered so far, worded by the Hub's own review file.
+    func dotModel(_ said: DotSaid) throws -> DotModel? {
+        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("model", [wire], doing: "reading the DOT review", on: "MADxDot")
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(DotModel.self, from: data)
+    }
+
+    /// The ticked list's button, as the review writes it: "Yes, all 4", "Yes to 2 of 4", "None of these".
+    func dotTickWords(_ ticked: Int, of all: Int) -> String {
+        (try? call("tickWords", [ticked, all], doing: "wording the DOT review", on: "MADxDot")) ?? ""
+    }
+
     /// Build the answers to send from what he said, against the view hubPlan() read last. Only for a spray the
     /// Hub's view shows touching the very same sources. Call it straight after hubPlan(), with nothing between.
     func hubAnswers(_ answers: [SprayAnswer]) throws -> HubBuilt {

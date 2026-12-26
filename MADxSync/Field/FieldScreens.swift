@@ -174,6 +174,7 @@ struct FieldMapScreen: View {
     @State private var addStep: AddStep?             // he is adding a source (Field/AddScreens.swift)
     @State private var addDraft = AddDraft()         // ... what he has put on the map of it so far
     @State private var pendingOpen: String?          // the waiting source whose card is open
+    @State private var dotOpen = false               // the DOT review is on the screen (Field/DotScreens.swift)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -271,6 +272,8 @@ struct FieldMapScreen: View {
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
             UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: DotWork.line(store.dotOffer, name: store.dotName),
+                      dotCheck: DotWork.checkWords(store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName),
+                      checkDot: { if store.openDot() { dotOpen = true } },
                       answer: { store.picked = nil; sheet = (sheet == nil || sheet == .answered) ? nextQuestion : nil },
                       change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
                       openPage: { units.pageOpen = true })
@@ -318,6 +321,7 @@ struct FieldMapScreen: View {
         // The Hub took a DOT's log: ask it for that DOT's work. And once when the map opens.
         .onChange(of: units.dotDelivered) { _, _ in Task { await store.askDot(units.lastDot) } }
         .task { await store.askDot(units.lastDot) }
+        .sheet(isPresented: $dotOpen) { DotSheet(store: store, close: { dotOpen = false }) }
         // And every ten seconds while the map is up, in case there is something to send or a try failed.
         // (Nothing is asked of the Hub unless there is a reason: HubRound.due.)
         .task {

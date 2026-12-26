@@ -56,3 +56,121 @@ enum DotWork {
         if let data = try? JSONEncoder().encode(dot) { keep.set(data, forKey: key(shelf)) }
     }
 }
+
+// MARK: - The review's first screens (App 21)
+//
+//  Slots, breadcrumbs, and the ticked list of work that touched one source. Every word
+//  on them is made by the Hub's own review file (through Field/dotBridge.js.txt): the
+//  app draws what it is handed and keeps what he answers.
+//
+//  WHAT HE HAS ANSWERED IS KEPT IN THE APP WHILE IT IS OPEN, AND NOTHING IS SENT YET.
+//  The questions about several sources, drains and "What was it at?", and Save, are
+//  the next builds. Until Save is built nothing here reaches the Hub.
+
+struct DotProduct: Decodable, Equatable, Identifiable {
+    let id: String
+    let name: String
+}
+
+struct DotSlot: Decodable, Equatable, Identifiable {
+    let key: String           // "<day>|<slot>": what the review names a slot by
+    let name: String          // "P1"
+    let line: String          // "1 breadcrumb, 2 spot treatments · 8:05 AM · backpack"
+    let product: String       // the product picked for it; "": none yet
+    var id: String { key }
+}
+
+struct DotSlotDay: Decodable, Equatable {
+    let label: String         // "Saturday Nov 21", or "" when the work is all one day
+    let slots: [DotSlot]
+}
+
+struct DotSlots: Decodable, Equatable {
+    let title: String
+    let intro: String
+    let who: String
+    let noProducts: Bool
+    let days: [DotSlotDay]
+    let ready: Bool
+    let next: String
+    let filled: Int
+}
+
+struct DotCrumb: Decodable, Equatable, Identifiable {
+    let id: String
+    let head: String          // "8:05 AM · BVA 2"
+    let line: String
+    let kind: String          // source, route, or "" (not said on the DOT and not picked yet)
+}
+
+struct DotCrumbs: Decodable, Equatable {
+    let title: String
+    let intro: String
+    let rows: [DotCrumb]
+    let ready: Bool
+    let next: String
+}
+
+struct DotOneRow: Decodable, Equatable, Identifiable {
+    let id: String
+    let what: String          // spot, observed or breadcrumb
+    let source: String        // the one source it touched
+    let sourceId: String
+    let line: String          // "9:10 AM · breadcrumb · BVA 2 · 0.5 gal"
+    let note: String          // why it starts unticked (his tap and his DOT do not agree); else ""
+    let ticked: Bool          // how the review starts it
+}
+
+struct DotOne: Decodable, Equatable {
+    let band: String
+    let title: String
+    let intro: String
+    let rows: [DotOneRow]
+}
+
+struct DotModel: Decodable, Equatable {
+    let unit: String
+    let products: [DotProduct]
+    let slots: DotSlots
+    let crumbs: DotCrumbs
+    let one: DotOne
+    let later: Int            // what the review still has to ask that these screens do not
+}
+
+/// What he has answered so far in the DOT review.
+struct DotSaid: Equatable {
+    var product: [String: String] = [:]       // slot key: product id
+    var kind: [String: String] = [:]          // breadcrumb id: source or route
+    var ticks: [String: Bool] = [:]           // piece of work: ticked or not, where he changed it
+
+    /// As the review file takes it.
+    var wire: [String: Any] { ["product": product, "kind": kind] }
+}
+
+extension DotWork {
+    static let checkWords = "Check DOT work"
+    static let slotHint = "Pick a product"
+    static let sourceWords = "Source"
+    static let routeWords = "Fog/WALS"
+    static let noProductsWords = "No products are listed for your district. Tell the office. You can go on without them."
+    static let lastTimeWords = "Last time\u{2019}s answers are filled in. Check each one."
+    static let pickWords = "Pick the product for each one."
+    static let endTitle = "That is as far as this build goes."
+    static let endWords = "Nothing has been sent to the Hub. The rest of the questions and Save are being built next."
+
+    /// "Check DOT-4A08 work"
+    static func checkWords(_ name: String) -> String { name.isEmpty ? checkWords : "Check " + name + " work" }
+
+    /// Is this piece of work ticked? His own change, else how the review starts it.
+    static func ticked(_ row: DotOneRow, _ said: DotSaid) -> Bool { said.ticks[row.id] ?? row.ticked }
+
+    /// Which screens there are to show, in the review's order: slots (if a slot was used), breadcrumbs (if any),
+    /// the ticked list (if anything touched one source).
+    static func steps(_ model: DotModel) -> [String] {
+        var out: [String] = []
+        if model.slots.days.contains(where: { !$0.slots.isEmpty }) { out.append("slots") }
+        if !model.crumbs.rows.isEmpty { out.append("crumbs") }
+        if !model.one.rows.isEmpty { out.append("one") }
+        return out
+    }
+}
