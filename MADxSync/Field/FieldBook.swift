@@ -502,6 +502,60 @@ final class FieldBook {
         return MapLook(lat: mid.latitude, lon: mid.longitude, marks: marks, path: [], all: true, ties: ties)
     }
 
+    /// THE DAY PAGE: one day of the DOT's work, and what the Hub could work out for each piece ("" the newest day).
+    func dotDay(_ key: String = "") throws -> DotDayPage? {
+        let text = try call("day", [key], doing: "laying out the day's work", on: "MADxDot")
+        return text.data(using: .utf8).flatMap { try? JSONDecoder().decode(DotDayPage.self, from: $0) }
+    }
+
+    /// That day as the map draws it: every source in the day outlined in its state's colour, every piece of work
+    /// as its number in its state's colour, a line from a number to the source it is on, and each path he walked.
+    /// placed: what he did on the page. picked: the number he tapped ("" none): only the sources it may be put on
+    /// stay lit, each of them a thing he can tap, and every other source fades.
+    static func dayLook(_ page: DotDayPage, placed: [String: DayPlaced] = [:], picked: String = "") -> MapLook? {
+        func place(_ p: [Double]) -> CLLocationCoordinate2D? {
+            guard p.count >= 2 else { return nil }
+            let at = CLLocationCoordinate2D(latitude: p[0], longitude: p[1])
+            return CLLocationCoordinate2DIsValid(at) ? at : nil
+        }
+        // Each source as it stands: green with a piece of work on it, amber when one that is still his to sort
+        // could be on it, and faded otherwise.
+        var on = Set<String>(), could = Set<String>()
+        for item in page.items {
+            let now = DotWork.dayNow(item, placed)
+            if now.state == .on { on.insert(now.source) }
+            if now.state == .pick { item.cands.forEach { could.insert($0.id) } }
+        }
+        let chosen = page.items.first { String($0.n) == picked && !picked.isEmpty }
+        let offered = Set((chosen.map { DotWork.dayNow($0, placed).state == .route ? [] : $0.cands } ?? []).map { $0.id })
+        var marks: [MapMark] = []
+        for source in page.sources {
+            let outline = source.points.compactMap(place)
+            guard let first = outline.first else { continue }
+            let color = on.contains(source.id) ? DotWork.DayState.on.color : DotWork.DayState.pick.color
+            if offered.contains(source.id) {
+                // One he can tap for the piece of work he picked: lit, and named for the map by its id.
+                marks.append(MapMark(letter: DotWork.daySourcePrefix + source.id, color: color, at: first, outline: outline, closed: source.closed, pinned: false, style: "lit"))
+            } else {
+                let plain = chosen == nil && (on.contains(source.id) || could.contains(source.id))
+                marks.append(MapMark(letter: "", color: color, at: first, outline: outline, closed: source.closed, pinned: false, style: plain ? "day" : "fade"))
+            }
+        }
+        var lat = 0.0, lon = 0.0, pins = 0.0
+        var ties: [[[Double]]] = []
+        for item in page.items {
+            guard let at = place(item.at) else { continue }
+            let now = DotWork.dayNow(item, placed)
+            marks.append(MapMark(letter: String(item.n), color: now.state.color, at: at, outline: [], closed: false))
+            lat += at.latitude; lon += at.longitude; pins += 1
+            // A line from the number to the source it is on.
+            if now.state == .on, let to = item.cands.first(where: { $0.id == now.source }), to.at.count >= 2 { ties.append([item.at, to.at]) }
+        }
+        guard pins > 0 else { return nil }
+        return MapLook(lat: lat / pins, lon: lon / pins, marks: marks, path: [], all: false, ties: ties,
+                       day: true, paths: page.items.filter { $0.path.count >= 2 }.map { $0.path }, fitKey: "day:" + page.key)
+    }
+
     // MARK: - Inside
 
     /// A list of sprays as the bridge hands them over.

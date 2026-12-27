@@ -226,7 +226,7 @@ struct FieldMapScreen: View {
                                 .accessibilityIdentifier("hint")
                         }
                         Spacer()
-                        if overTaps == nil && !placing && flagStep == nil && addStep == nil && !store.showUnits {
+                        if overTaps == nil && !placing && flagStep == nil && addStep == nil && !store.showUnits && store.dotDay == nil {       // (not on the day page: it is his day, not a place to add things)
                             toolButton(Adds.buttonWords, id: "add") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; addDraft = AddDraft(); addStep = .place }
                             toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; flagAt = nil; flagStep = .place }
                             // He found larvae or pupae and has no DOT in his hand: a mark, anywhere on the map.
@@ -280,7 +280,11 @@ struct FieldMapScreen: View {
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
             UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: store.dotWaiting > 0 ? DotWork.waitingLine(store.dotWaiting, name: store.dotName) : DotWork.line(store.dotOffer, name: store.dotName),
                       dotCheck: store.dotWaiting > 0 ? "" : DotWork.checkWords(store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName),
-                      checkDot: { if store.openDot() { dotOpen = true } },
+                      // The day page first: his day on one map. (No work it can lay out: the questions, as before.)
+                      checkDot: {
+                          if store.openDay() { store.picked = nil; sheet = nil }
+                          else if store.openDot() { dotOpen = true }
+                      },
                       answer: { store.picked = nil; sheet = (sheet == nil || sheet == .answered) ? nextQuestion : nil },
                       change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
                       openPage: { units.pageOpen = true })
@@ -400,8 +404,95 @@ struct FieldMapScreen: View {
         store.dotLook != nil || addStep != nil || flagStep != nil || store.pendingSource(pendingOpen) != nil || store.flag(flagOpen) != nil
     }
 
+    /// THE DAY PAGE's panel (Apps 26 and 27): the day and its counts in one line, and the card of the piece of work
+    /// he tapped: what it was, where it stands, and what he can do with it. Kept short: the map is the page.
+    @ViewBuilder private func dayPanel(_ page: DotDayPage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(DotWork.dayTitle(page)).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
+            if page.days.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(page.days) { day in
+                            Button(action: { _ = store.openDay(day.key) }) {
+                                Text(day.label + " \u{00B7} \(day.count)").font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(day.key == page.key ? FieldLook.onGo : FieldLook.text)
+                                    .padding(.horizontal, 12).frame(minHeight: 40)
+                                    .background(day.key == page.key ? FieldLook.go : Color.clear).clipShape(Capsule())
+                                    .overlay(Capsule().stroke(FieldLook.line, lineWidth: day.key == page.key ? 0 : 1))
+                            }
+                            .accessibilityIdentifier("day-tab-" + day.key)
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 14) {
+                ForEach(DotWork.dayCounts(store.dayCounts ?? page.counts)) { count in
+                    HStack(spacing: 6) {
+                        Circle().fill(Color(uiColor: HubColor.ui(count.state.color))).frame(width: 14, height: 14)
+                        Text(count.words).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }
+            }
+            .accessibilityIdentifier("day-counts")
+            if !store.dotAllSaid.isEmpty {
+                Text(store.dotAllSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
+            } else if let item = store.dayItem {
+                dayCard(item)
+            } else {
+                Text(DotWork.dayHint).font(.system(size: 15)).foregroundColor(FieldLook.quiet)
+            }
+            HStack(spacing: 10) {
+                Button(action: { store.dotHideMap(); dotOpen = true }) {
+                    Text(DotWork.dayAnswerWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.go)
+                        .frame(maxWidth: .infinity, minHeight: 44).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.go, lineWidth: 1.5))
+                }
+                .accessibilityIdentifier("day-answer")
+                Button(action: { store.dotHideMap() }) {
+                    Text(DotWork.dayCloseWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+                        .padding(.horizontal, 20).frame(minHeight: 44).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+                }
+                .accessibilityIdentifier("day-close")
+            }
+            Text(DotWork.dayOnlyShows).font(.system(size: 13)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12).frame(maxWidth: 520, alignment: .leading)
+        .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+        .padding(.horizontal, 12)
+    }
+
+    /// The piece of work he tapped: what it was, where it stands, and what he can do with it.
+    @ViewBuilder private func dayCard(_ item: DotDayItem) -> some View {
+        let now = DotWork.dayNow(item, store.dayPlaced)
+        let did = store.dayPlaced[item.id]
+        VStack(alignment: .leading, spacing: 6) {
+            Text(DotWork.numbered(item.n, item.line)).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+            Text(DotWork.daySays(item, store.dayPlaced)).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+            if now.state == .pick {
+                Text(DotWork.dayTapSourceWords).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
+            }
+            HStack(spacing: 8) {
+                if now.state == .pick { dayButton(DotWork.dayNotOnWords, id: "day-not-on") { store.dayNotOnSource() } }
+                if now.state == .on { dayButton(DotWork.dayTakeOffWords, id: "day-take-off") { store.dayTakeOff() } }
+                if did != nil { dayButton(DotWork.dayUndoWords, id: "day-undo") { store.dayUndo() } }
+            }
+        }
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(uiColor: HubColor.ui(now.state.color)), lineWidth: 2))
+        .accessibilityIdentifier("day-picked")
+    }
+    private func dayButton(_ words: String, id: String, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            Text(words).font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.text)
+                .padding(.horizontal, 12).frame(minHeight: 44).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+        }
+        .accessibilityIdentifier(id)
+    }
+
     @ViewBuilder private var toolPanel: some View {
-        if store.dotLook != nil {
+        if let page = store.dotDay {
+            dayPanel(page)
+        } else if store.dotLook != nil {
             VStack(alignment: .leading, spacing: 10) {
                 if store.dotLook?.all == true {
                     Text(DotWork.allNote).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
@@ -605,6 +696,7 @@ struct FieldMapScreen: View {
 
     /// He tapped a letter on the map while "What was it at?" is open: the same as tapping its row.
     private func tapMark(_ letter: String) {
+        if store.dotDay != nil { store.dayTap(letter); return }                      // the day page: a number, to see what it was
         if store.dotLook?.all == true { store.dotTap(number: letter); return }       // the map of all a DOT's work: a number
         guard sheet == .at, !store.showUnits, let spray = store.toAnswer.none.first else { return }
         atPut = Answers.ticking(atFor == spray.start ? atPut : [], letter: letter, of: spray)
@@ -613,6 +705,7 @@ struct FieldMapScreen: View {
 
     /// The letters ticked for the spray on the screen, for the map to ring.
     private var tickedLetters: Set<String> {
+        if store.dotDay != nil { return store.dotDayPicked.isEmpty ? [] : [store.dotDayPicked] }
         if store.dotLook?.all == true { return store.dotTickedNumbers }
         guard sheet == .at, let spray = store.toAnswer.none.first, atFor == spray.start else { return [] }
         return Set((spray.near ?? []).filter { atPut.contains($0.id) }.map { $0.letter })

@@ -345,6 +345,69 @@ struct DotDone: Decodable, Equatable {
     let taps: Int             // pieces of work his taps on the map answered: "See or change" is offered
 }
 
+// ---- THE DAY PAGE (App 26): one day of his work on one map, as a picture and not a quiz ----
+
+struct DotDayTab: Decodable, Equatable, Identifiable {
+    let key: String           // 2026-12-26
+    let label: String         // Saturday Dec 26
+    let count: Int            // pieces of work that day
+    var id: String { key }
+}
+
+struct DotDayItem: Decodable, Equatable, Identifiable {
+    let id: String
+    let n: Int                // the work's number, as everywhere
+    let what: String          // spot, observed, breadcrumb
+    let at: [Double]          // where he pressed (the middle of a path he walked): lat, lon
+    let path: [[Double]]      // a breadcrumb: the path he walked
+    let state: String         // on, pick, none, route (DotWork.DayState)
+    let line: String          // "Spot treatment · 4:23 PM · Practice Oil · 0.25 gal · hand can"
+    let says: String          // "On River ditch." / "It touched no source. 2 are close by." / "Not on a source."
+    let ties: [[[Double]]]    // from where he pressed to each source it touched
+    let onId: String          // the ONE source it touched ("": it touched none, or several)
+    let cands: [DotDayCand]   // the sources he may put it on: the ones it touched, then the ones close by
+}
+
+/// A source a piece of work may be put on.
+struct DotDayCand: Decodable, Equatable {
+    let id: String
+    let name: String
+    let type: String
+    let at: [Double]          // the corner of it nearest to where he was: the line from the number ends here
+}
+
+/// WHAT HE DID WITH A PIECE OF WORK ON THE DAY PAGE (App 27). Nothing kept for it: as the Hub worked it out.
+struct DayPlaced: Equatable {
+    var source = ""           // he put it on this source
+    var none = false          // he looked, and it is not on a source
+    // (source "" and none false: he took it off its source, and has not said more)
+}
+
+struct DotDaySource: Decodable, Equatable {
+    let id: String
+    let name: String
+    let type: String
+    let state: String         // on: a piece of work is on it. pick: one could be
+    let points: [[Double]]
+    let closed: Bool
+}
+
+struct DotDayCounts: Decodable, Equatable {
+    let on: Int
+    let pick: Int
+    let none: Int
+    let route: Int
+}
+
+struct DotDayPage: Decodable, Equatable {
+    let days: [DotDayTab]
+    let key: String
+    let label: String
+    let items: [DotDayItem]
+    let sources: [DotDaySource]
+    let counts: DotDayCounts
+}
+
 /// "Fix something" (App 23b): every spot treatment and breadcrumb as it stands, and what he may change.
 struct DotMethod: Decodable, Equatable, Identifiable {
     let id: String            // as the DOT writes it: hand_can
@@ -540,6 +603,85 @@ extension DotWork {
 
     /// The button under a path's ticked rows: "Put it on this 1 source" / "Put it on these 3 sources".
     static func putWords(_ n: Int) -> String { n == 1 ? "Put it on this 1 source" : "Put it on these \(n) sources" }
+    // ---- the day page (App 26) ----
+
+    /// What the Hub could work out for a piece of work, and the one colour that says so on the day page.
+    /// (On that page a colour means ONLY this: the district's own colours are dimmed under it.)
+    enum DayState: String, CaseIterable {
+        case on, pick, none, route
+        var color: String {
+            switch self {
+            case .on: return "#16a34a"        // green: on a source
+            case .pick: return "#f59e0b"      // amber: his to sort
+            case .none: return "#8a93a6"      // grey: not on a source
+            case .route: return "#5b6bd6"     // a fog / WALS route
+            }
+        }
+        func words(_ n: Int) -> String {
+            switch self {
+            case .on: return "\(n) on a source"
+            case .pick: return "\(n) to sort"
+            case .none: return "\(n) not on a source"
+            case .route: return n == 1 ? "1 route" : "\(n) routes"
+            }
+        }
+    }
+    static func dayColor(_ state: String) -> String { (DayState(rawValue: state) ?? .none).color }
+
+    /// A PIECE OF WORK AS IT STANDS: what the Hub worked out, changed by what he did on the page.
+    /// Gives its state and the source it is on ("" none).
+    static func dayNow(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> (state: DayState, source: String) {
+        let hub = DayState(rawValue: item.state) ?? .none
+        if hub == .route { return (.route, "") }
+        guard let did = placed[item.id] else { return (hub, hub == .on ? item.onId : "") }
+        if !did.source.isEmpty, item.cands.contains(where: { $0.id == did.source }) { return (.on, did.source) }
+        if did.none { return (.none, "") }
+        return (item.cands.isEmpty ? .none : .pick, "")       // taken off its source: his to sort again
+    }
+    /// The counts as they stand.
+    static func dayCounts(_ page: DotDayPage, _ placed: [String: DayPlaced]) -> DotDayCounts {
+        var n: [DayState: Int] = [:]
+        for item in page.items { n[dayNow(item, placed).state, default: 0] += 1 }
+        return DotDayCounts(on: n[.on] ?? 0, pick: n[.pick] ?? 0, none: n[.none] ?? 0, route: n[.route] ?? 0)
+    }
+    /// What the card says of it, as it stands.
+    static func daySays(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> String {
+        guard let did = placed[item.id], (DayState(rawValue: item.state) ?? .none) != .route else { return item.says }
+        let now = dayNow(item, placed)
+        if now.state == .on {
+            let name = item.cands.first { $0.id == now.source }?.name ?? ""
+            return "On " + (name.isEmpty ? "a source" : name) + ". You put it there."
+        }
+        if did.none { return "Not on a source. You said so." }
+        return "Taken off its source."
+    }
+    /// How strongly a number is drawn on the day page: the one he picked at full strength and the rest faded back;
+    /// with none picked, all of them at full strength.
+    static func dayPinStrength(picked: Bool, anyPicked: Bool) -> CGFloat { picked || !anyPicked ? 1 : 0.3 }
+    static let dayTapSourceWords = "Tap one of the lit sources on the map."
+    static let dayNotOnWords = "Not on a source"
+    static let dayTakeOffWords = "Take it off this source"
+    static let dayUndoWords = "Undo"
+    /// What the map sends for a tap on a source he may pick: this, then the source's id.
+    static let daySourcePrefix = "src:"
+    /// One line of the counts under the map: a colour and "24 on a source".
+    struct DayCount: Identifiable, Equatable {
+        let state: DayState
+        let words: String
+        var id: String { state.rawValue }
+    }
+    /// The counts under the map, the ones that are not nothing.
+    static func dayCounts(_ c: DotDayCounts) -> [DayCount] {
+        [(DayState.on, c.on), (.pick, c.pick), (.none, c.none), (.route, c.route)].filter { $0.1 > 0 }.map { DayCount(state: $0.0, words: $0.0.words($0.1)) }
+    }
+    static func dayTitle(_ page: DotDayPage) -> String {
+        page.label + " \u{00B7} " + (page.items.count == 1 ? "1 piece of work" : "\(page.items.count) pieces of work")
+    }
+    static let dayHint = "Tap a number to see what it was."
+    static let dayOnlyShows = "Nothing is saved from this page yet. To save, use the questions."
+    static let dayAnswerWords = "Answer the questions"
+    static let dayCloseWords = "Close"
+
     // ---- numbers, and "Show all on the map" (App 25) ----
 
     /// The work's number before its line, where there is no room for the circle: "#4 · 9:00 AM · BVA 2".
@@ -565,6 +707,21 @@ extension DotWork {
         // A WRONG TICK IS A WRONG RECORD: on two numbers at once, nothing is changed and he is told why.
         return hits.count == 1 ? .one(hits[0].1) : .tooClose
     }
+    /// How far a point on the screen is from an outline drawn there (its edges; one point: that point).
+    static func farFrom(_ p: CGPoint, _ ring: [CGPoint], closed: Bool) -> CGFloat {
+        guard let first = ring.first else { return .greatestFiniteMagnitude }
+        if ring.count == 1 { return hypot(first.x - p.x, first.y - p.y) }
+        var least = CGFloat.greatestFiniteMagnitude
+        let last = closed ? ring.count : ring.count - 1
+        for i in 0..<last {
+            let a = ring[i], b = ring[(i + 1) % ring.count]
+            let dx = b.x - a.x, dy = b.y - a.y, long = dx * dx + dy * dy
+            let t = long > 0 ? max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / long)) : 0
+            least = min(least, hypot(a.x + t * dx - p.x, a.y + t * dy - p.y))
+        }
+        return least
+    }
+
     /// The numbers ringed green on that map: the rows ticked as they stand.
     static func tickedNumbers(_ rows: [DotOneRow], _ said: DotSaid) -> Set<String> {
         Set(rows.filter { ticked($0, said) }.compactMap { $0.n.map(String.init) })

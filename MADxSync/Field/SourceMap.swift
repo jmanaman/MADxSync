@@ -228,9 +228,10 @@ struct MapMark: Equatable {
     let outline: [CLLocationCoordinate2D]
     let closed: Bool
     var pinned = true               // false: only its outline is drawn (a source on the map of all a DOT's work)
+    var style = ""                  // how its outline is drawn. "": heavy, as in a question. The day page: "day", "lit", "fade"
 
     static func == (a: MapMark, b: MapMark) -> Bool {
-        a.pinned == b.pinned && a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
+        a.style == b.style && a.pinned == b.pinned && a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
     }
 }
 
@@ -252,6 +253,13 @@ struct MapLook: Equatable {
     // the middle, a line joins each number to its source, and a tap on a number is an answer (DotWork.numberTap).
     var all = false
     var ties: [[[Double]]] = []     // each: from a number to its source, lat then lon
+    // THE DAY PAGE (App 26): one day of a DOT's work. The district's own colours are dimmed under it, so a colour
+    // there means only what the Hub worked out. A number keeps the colour it was given; the one he tapped is ringed.
+    var day = false
+    var paths: [[[Double]]] = []    // each path he walked that day
+    // The map moves to show a look only when this changes ("": every time, as a question does). The day page is
+    // drawn again at every tap, and must not jump back each time: he has zoomed to where he is working.
+    var fitKey = ""
 }
 
 /// A letter standing on the map (or, with no letter, the spray itself).
@@ -457,6 +465,7 @@ struct SourceMap: UIViewRepresentable {
         var drawn = -1
         var toMe = 0
         var looked: MapLook?
+        private var lastFit = ""                          // the look the map last moved to show (MapLook.fitKey)
         var ticked: Set<String> = []
         var ringed: Int?
         var fitted = 0
@@ -673,17 +682,35 @@ struct SourceMap: UIViewRepresentable {
             map.removeAnnotations(markPins)
             markOverlays = []
             markPins = []
-            guard let look = look else { return }
+            guard let look = look else { lastFit = ""; return }
             let middle = CLLocationCoordinate2D(latitude: look.lat, longitude: look.lon)
             guard CLLocationCoordinate2DIsValid(middle) else { return }
+            if look.day {
+                // A dark sheet over the ground and the district's colours, under everything of the day's.
+                var corners = [CLLocationCoordinate2D(latitude: middle.latitude - 1, longitude: middle.longitude - 1),
+                               CLLocationCoordinate2D(latitude: middle.latitude - 1, longitude: middle.longitude + 1),
+                               CLLocationCoordinate2D(latitude: middle.latitude + 1, longitude: middle.longitude + 1),
+                               CLLocationCoordinate2D(latitude: middle.latitude + 1, longitude: middle.longitude - 1)]
+                let veil = MKPolygon(coordinates: &corners, count: corners.count)
+                veil.title = "veil"
+                markOverlays.append(veil)
+            }
+            for walked in look.paths {
+                let line = walked.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
+                guard line.count >= 2 else { continue }
+                let piece = MKPolyline(coordinates: line, count: line.count)
+                piece.title = "crumb"
+                markOverlays.append(piece)
+            }
             for one in look.marks {
+                let title = one.style.isEmpty ? "mark" : "mark-" + one.style
                 if one.closed, one.outline.count >= 3 {
                     let piece = MKPolygon(coordinates: one.outline, count: one.outline.count)
-                    piece.title = "mark"; piece.subtitle = one.color
+                    piece.title = title; piece.subtitle = one.color
                     markOverlays.append(piece)
                 } else if one.outline.count >= 2 {
                     let piece = MKPolyline(coordinates: one.outline, count: one.outline.count)
-                    piece.title = "mark"; piece.subtitle = one.color
+                    piece.title = title; piece.subtitle = one.color
                     markOverlays.append(piece)
                 }
                 guard one.pinned else { continue }
@@ -696,7 +723,7 @@ struct SourceMap: UIViewRepresentable {
                 let ends = tie.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
                 guard ends.count == 2 else { continue }
                 let piece = MKPolyline(coordinates: ends, count: 2)
-                piece.title = "mark"; piece.subtitle = DotWork.tieColor
+                piece.title = "tie"
                 markOverlays.append(piece)
             }
             let walked = look.path.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
@@ -705,7 +732,7 @@ struct SourceMap: UIViewRepresentable {
                 piece.title = "draft"               // (drawn as the source he is building is: dark and dashed)
                 markOverlays.append(piece)
             }
-            if !look.all {
+            if !look.all && !look.day {
                 let spray = MarkPin()               // (no letter: the spray itself)
                 spray.coordinate = middle
                 markPins.append(spray)
@@ -720,7 +747,10 @@ struct SourceMap: UIViewRepresentable {
             let grow = max(0, least - all.size.width) / 2, growTall = max(0, least - all.size.height) / 2
             all = all.insetBy(dx: -grow, dy: -growTall)
             // (Under an answer screen, the lower part of the map is covered. The map of all the work has only a small panel.)
-            let under = look.all ? 200 : max(0, min(map.bounds.height * 0.6, map.bounds.height - 160))
+            let under = look.all ? 200 : look.day ? 300 : max(0, min(map.bounds.height * 0.6, map.bounds.height - 160))
+            let moves = look.fitKey.isEmpty || look.fitKey != lastFit
+            lastFit = look.fitKey
+            guard moves else { return }
             map.setVisibleMapRect(all, edgePadding: UIEdgeInsets(top: 50, left: 50, bottom: under + 20, right: 50), animated: true)
         }
 
@@ -729,9 +759,19 @@ struct SourceMap: UIViewRepresentable {
         private func dress(_ view: MKAnnotationView, _ pin: MarkPin) {
             let on = ticked.contains(pin.letter)
             if looked?.all == true { view.backgroundColor = on ? UIColor(red: 0.05, green: 0.6, blue: 0.3, alpha: 1) : HubColor.ui(pin.color) }
+            if looked?.day == true { view.backgroundColor = HubColor.ui(pin.color) }       // its colour is what the Hub worked out; the ring is the one he tapped
             view.layer.borderWidth = on ? 5 : 3
             view.layer.borderColor = (on ? UIColor(red: 0, green: 0.9, blue: 0.5, alpha: 1) : UIColor.white).cgColor
             view.transform = on ? CGAffineTransform(scaleX: 1.25, y: 1.25) : .identity
+            view.alpha = 1
+            if looked?.day == true {
+                // THE DAY PAGE, WITH ONE NUMBER PICKED (App 27b): that number is the only bright one, bigger and ringed
+                // white (green would say "on a source"); every other number fades back, as the sources do. With none
+                // picked, every number is at full strength again: the page is asking for the next tap.
+                view.layer.borderColor = UIColor.white.cgColor
+                view.transform = on ? CGAffineTransform(scaleX: 1.4, y: 1.4) : .identity
+                view.alpha = DotWork.dayPinStrength(picked: on, anyPicked: !ticked.isEmpty)
+            }
         }
 
         func showTicks(on map: MKMapView) {
@@ -749,6 +789,18 @@ struct SourceMap: UIViewRepresentable {
             }
             if let best = best { return best.0 }
             return marks.first(where: { $0.closed && inside(place, $0.outline) })?.letter
+        }
+
+        /// Which lit source did he tap on the day page? The one his finger is inside; else the one whose edge (or
+        /// line, or point) is nearest, within a finger's width. rings: each one's outline on the screen.
+        static func source(at point: CGPoint, place: CLLocationCoordinate2D, lit: [MapMark], rings: [[CGPoint]], reach: CGFloat = 34) -> String? {
+            if let within = lit.first(where: { $0.closed && inside(place, $0.outline) }) { return within.letter }
+            var best: (String, CGFloat)?
+            for (i, mark) in lit.enumerated() where i < rings.count {
+                let far = DotWork.farFrom(point, rings[i], closed: mark.closed)
+                if far <= reach, best == nil || far < (best?.1 ?? 0) { best = (mark.letter, far) }
+            }
+            return best?.0
         }
 
         /// Is a place inside an outline? (A line from the place crosses the outline an odd number of times.)
@@ -914,11 +966,17 @@ struct SourceMap: UIViewRepresentable {
             // (The mark's own recognizer usually takes the tap first. If this one did, the mark is told from here.)
             if let spot = map.hitTest(tap.location(in: map), with: nil) as? SpotView { spot.tapped?(); return }
             // While a spray is asked about, a tap on the map is about that question: a letter, or nothing.
-            if let look = looked, look.all {
+            if let look = looked, look.all || look.day {
                 // The map of all a DOT's work: a tap on ONE number is its answer. On two at once: nothing, and he is told.
                 let pins = look.marks.filter { $0.pinned }
                 switch DotWork.numberTap(at: tap.location(in: map), spots: pins.map { (map.convert($0.at, toPointTo: map), $0.letter) }) {
-                case .none: break
+                case .none:
+                    // The day page: not on a number. On one of the lit sources, it is where he puts the work he picked.
+                    let point = tap.location(in: map)
+                    let lit = look.marks.filter { $0.style == "lit" }
+                    if let source = Coordinator.source(at: point, place: map.convert(point, toCoordinateFrom: map), lit: lit,
+                                                       rings: lit.map { $0.outline.map { map.convert($0, toPointTo: map) } }) { owner.onMark(source) }
+                    else if look.day { owner.onMark("") }       // on nothing: he is done with that number, and the page is whole again
                 case .one(let number): owner.onMark(number)
                 case .tooClose: owner.onMark(DotWork.allTooClose)
                 }
@@ -981,6 +1039,8 @@ struct SourceMap: UIViewRepresentable {
                 let r = MKPolygonRenderer(polygon: piece)
                 if piece.title == "dim" {
                     r.fillColor = UIColor.black.withAlphaComponent(0.5)
+                } else if piece.title == "veil" {
+                    r.fillColor = UIColor.black.withAlphaComponent(0.55)
                 } else if piece.title == "waiting" {
                     r.strokeColor = HubColor.ui(Adds.color)
                     r.fillColor = HubColor.ui("#e6e9ee", alpha: 0.25)
@@ -991,6 +1051,20 @@ struct SourceMap: UIViewRepresentable {
                     r.fillColor = HubColor.ui(Adds.draftColor, alpha: 0.12)
                     r.lineWidth = 4
                     r.lineDashPattern = [6, 6]
+                } else if piece.title == "mark-day" {
+                    // The day page: a source of the day, in the colour of what stands on it. Lighter than a question's.
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
+                    r.fillColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.14)
+                    r.lineWidth = 3
+                } else if piece.title == "mark-lit" {
+                    // ... one he can tap for the piece of work he picked: bright.
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
+                    r.fillColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.38)
+                    r.lineWidth = 6
+                } else if piece.title == "mark-fade" {
+                    // ... and one that is not in play just now: barely there.
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.35)
+                    r.lineWidth = 1.5
                 } else if piece.title == "mark" {
                     // A source in the question: outlined in its letter's colour, over a white line so it shows on any ground.
                     r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
@@ -1016,9 +1090,27 @@ struct SourceMap: UIViewRepresentable {
                     r.strokeColor = HubColor.ui(Adds.draftColor)
                     r.lineWidth = 4
                     r.lineDashPattern = [6, 6]
+                } else if piece.title == "mark-day" {
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
+                    r.lineWidth = 4
+                } else if piece.title == "mark-lit" {
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
+                    r.lineWidth = 8
+                } else if piece.title == "mark-fade" {
+                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.35)
+                    r.lineWidth = 2
                 } else if piece.title == "mark" {
                     r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
                     r.lineWidth = 7
+                } else if piece.title == "tie" {
+                    // From a number to the source it is on: white, and wide enough to find at a glance.
+                    r.strokeColor = HubColor.ui(DotWork.tieColor)
+                    r.lineWidth = 4.5
+                } else if piece.title == "crumb" {
+                    // A path he walked.
+                    r.strokeColor = UIColor.white
+                    r.lineWidth = 4
+                    r.lineDashPattern = [8, 6]
                 } else {
                     r.strokeColor = picked
                     r.lineWidth = 6

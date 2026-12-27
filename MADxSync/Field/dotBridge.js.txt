@@ -28,7 +28,7 @@ var MADxDot = (function () {
     // far. TWIN: the sentences below are the ones on the review's own screens (dotReview.js: _showSlots, _showKinds,
     // _showOne). The lines for each slot, breadcrumb and piece of work are made by the review file itself.
     function model(choices) {
-        var data = held, plan = DotReview.plan(data, choices), products = data.products || [];
+        var data = held, plan = planOf(choices), products = data.products || [];
         var slots = [].concat.apply([], plan.days.map(function (d) { return d.slots; }));
         var name = function (s) { return s.slot ? 'P' + s.slot : '?'; };
         var dayOf = {};
@@ -101,15 +101,31 @@ var MADxDot = (function () {
         return c ? { rec: c, day: DotReview.dayKey(c.started_at) } : null;
     }
 
+    // THE PLAN IS WORKED OUT ONCE for what he has said, not once for every thing a screen asks (App 25b, Dec 26 2026).
+    // Working it out is the heavy part: every piece of work against every source near it. One screen asks for it
+    // several times over (its rows, its numbers, its map), and a review of a few hundred pieces of work made the
+    // app stand still. It is kept until the work held or his choices change. Nobody changes a plan once made.
+    var planKept = null;
+    function planOf(choices) {
+        var key = JSON.stringify(choices);
+        if (planKept && planKept.held === held && planKept.key === key) return planKept.plan;
+        var plan = DotReview.plan(held, choices);
+        planKept = { held: held, key: key, plan: plan };
+        return plan;
+    }
+    var numbersKept = null;
+
     // EVERY PIECE OF WORK HAS A NUMBER (App 25, Dec 26 2026): 1, 2, 3 in the order he did them, through the whole
     // of the DOT's log. The same number on every screen and on the map, so he can look away and find his place again.
     // A number is the work's; the letters (A, B, C) are the sources'.
     function numbers() {
+        if (numbersKept && numbersKept.held === held) return numbersKept.out;
         var all = (held.presses || []).map(function (p) { return { id: p.id, t: p.time }; })
             .concat((held.breadcrumbs || []).map(function (c) { return { id: c.id, t: c.started_at }; }));
         all.sort(function (a, b) { var x = Date.parse(a.t) || 0, y = Date.parse(b.t) || 0; return x !== y ? x - y : (String(a.id) < String(b.id) ? -1 : 1); });
         var out = {};
         all.forEach(function (w, i) { out[w.id] = i + 1; });
+        numbersKept = { held: held, out: out };
         return out;
     }
 
@@ -145,7 +161,7 @@ var MADxDot = (function () {
             if (list.length) c.added[id] = list;
         });
         (st.at || []).forEach(function (a) {
-            var item = atItem(DotReview.plan(held, c), c, yes, String(a.id));
+            var item = atItem(planOf(c), c, yes, String(a.id));
             if (!item) return;
             var want = a.picks || [], picks = ReviewAt.all(DotReview, item).filter(function (d) { return want.indexOf(d.id) >= 0; });
             if (item.what === 'breadcrumb') {
@@ -161,7 +177,7 @@ var MADxDot = (function () {
 
     // { screen, choices, plan, yes, and the thing the screen is about }.
     function ladder(st) {
-        var choices = choicesOf(st), plan = DotReview.plan(held, choices), yes = st.yes || {}, severalAt = Number(st.severalAt) || 0;
+        var choices = choicesOf(st), plan = planOf(choices), yes = st.yes || {}, severalAt = Number(st.severalAt) || 0;
         var out = { choices: choices, plan: plan, yes: yes, severalAt: severalAt, screen: 'end' };
         if (!st.slotsDone && plan.days.length) { out.screen = 'slots'; return out; }
         if (!st.kindsDone && plan.crumbs.length) { out.screen = 'crumbs'; return out; }
@@ -429,6 +445,106 @@ var MADxDot = (function () {
             var lat = 0, lon = 0;
             pins.forEach(function (p) { lat += p.at[0] / pins.length; lon += p.at[1] / pins.length; });
             return JSON.stringify({ mid: [lat, lon], pins: pins, shapes: shapes, ties: ties });
+        },
+        // THE DAY PAGE (App 26, Dec 26 2026): ONE DAY OF HIS WORK ON ONE MAP, AS A PICTURE AND NOT A QUIZ.
+        // Every spot treatment, observed press and breadcrumb of that day, where he did it, and what the Hub can
+        // work out for itself, by the reach rules the review uses (the Hub's dotReach.js and its close-by distance):
+        //   'on'     it touched ONE source: joined to it (green)
+        //   'pick'   it touched several, or none with sources close by: those are outlined (amber). His to sort.
+        //   'none'   nothing in reach and nothing close by: "not on a source" (grey). That is a true answer.
+        //   'route'  a breadcrumb he said was a fog / WALS route: it turns no source green
+        // THIS BUILD ONLY SHOWS. Nothing here is an answer, nothing is saved, and the review's questions are untouched.
+        // key: the day to show ("" the newest). Gives { days: [{ key, label, count }], key, label, items, sources, counts }.
+        day: function (key) {
+            if (!held) return 'null';
+            var map = held.sources || {}, pick = DotReview.pickFeet(held), num = numbers(), products = held.products || [];
+            var good = function (p) { return Array.isArray(p) && p.length >= 2 && isFinite(Number(p[0])) && isFinite(Number(p[1])); };
+            var work = [];
+            (held.presses || []).forEach(function (p) {
+                if ((p.kind !== 'SPOT' && p.kind !== 'OBSERVED') || p.mistake === true) return;
+                work.push({ id: p.id, what: p.kind === 'OBSERVED' ? 'observed' : 'spot', rec: p, time: p.time, points: [[p.lat, p.lon]].filter(good) });
+            });
+            (held.breadcrumbs || []).forEach(function (c) {
+                if (c.mistake === true) return;
+                work.push({ id: c.id, what: 'breadcrumb', rec: c, time: c.started_at, points: (Array.isArray(c.points) ? c.points : []).filter(good) });
+            });
+            work = work.filter(function (w) { return w.points.length > 0; });
+            work.sort(function (a, b) { return (num[a.id] || 0) - (num[b.id] || 0); });
+            var byDay = {};
+            work.forEach(function (w) { w.day = DotReview.dayKey(w.time); (byDay[w.day] = byDay[w.day] || []).push(w); });
+            var keys = Object.keys(byDay).sort();
+            if (!keys.length) return 'null';
+            var chosen = byDay[key] ? key : keys[keys.length - 1];
+            // A source's shape, from the work the Hub handed over (so the page needs nothing else): its outline, and
+            // the corner of it nearest to where he was.
+            var shapeOf = function (s) {
+                var list = s.type === 'polygon' ? map.fields : s.type === 'polyline' ? map.polylines : s.type === 'ps' ? map.pointSites : map.drains;
+                var found = (list || []).filter(function (x) { return String(x.id) === String(s.id); })[0];
+                if (!found) return null;
+                var pts = (s.type === 'ps' || s.type === 'sd') ? [[found.lat, found.lon]] : (found.points || []);
+                pts = pts.filter(good);
+                return pts.length ? { points: pts, closed: s.type === 'polygon' } : null;
+            };
+            var nearest = function (from, pts) {
+                var best = pts[0], least = Infinity;
+                pts.forEach(function (p) { var d = Math.pow(p[0] - from[0], 2) + Math.pow((p[1] - from[1]) * Math.cos(from[0] * Math.PI / 180), 2); if (d < least) { least = d; best = p; } });
+                return best;
+            };
+            var sources = {}, counts = { on: 0, pick: 0, none: 0, route: 0 };
+            var keep = function (s, state) {
+                var shape = shapeOf(s);
+                if (!shape) return null;
+                var had = sources[s.id];
+                // (green wins: a source one piece of work is on stays green though another only has it close by)
+                if (!had || (state === 'on' && had.state !== 'on') || (state === 'pick' && had.state === 'near')) sources[s.id] = { id: String(s.id), name: String(s.name || ''), type: s.type, state: state, points: shape.points, closed: shape.closed };
+                return shape;
+            };
+            var items = byDay[chosen].map(function (w) {
+                var mid = w.points[Math.floor(w.points.length / 2)], crumb = w.what === 'breadcrumb';
+                var out = { id: w.id, n: num[w.id] || 0, what: w.what, at: mid, path: crumb ? w.points : [], state: 'none', on: '', onId: '', near: [], ties: [], drains: 0, cands: [] };
+                // (App 27) THE SOURCES HE MAY PUT IT ON: the ones it touched, then the ones close by, nearest first.
+                // Each with the corner of it nearest to where he was, for the line from the number to it.
+                var offer = function (s) {
+                    if (out.cands.some(function (c) { return c.id === String(s.id); })) return;
+                    var shape = shapeOf(s);
+                    if (shape) out.cands.push({ id: String(s.id), name: String(s.name || ''), type: s.type, at: nearest(mid, shape.points) });
+                };
+                var slot = crumb || w.what === 'spot' ? w.rec.slot : null;
+                out.line = [w.what === 'breadcrumb' ? 'Breadcrumb' : w.what === 'observed' ? 'Observed' : 'Spot treatment', DotReview.timeText(w.time, false),
+                            w.what === 'observed' ? '' : DotReview.productName(w.day, slot, { product: DotReview.filledIn(planOf(blank()), held.slot_names, products) }, products, w.id),
+                            DotReview.amountText(w.rec), DotReview.methodText(w.rec.method)].filter(Boolean).join(' \u00b7 ');
+                var kind = crumb ? (w.rec.kind === 'source' || w.rec.kind === 'route' ? w.rec.kind : null) : 'source';
+                if (kind === 'route') { out.state = 'route'; out.says = 'A fog / WALS route. It turns no source green.'; counts.route++; return out; }
+                var hit = DotReach.touched({ points: w.points, reachFeet: w.rec.reach_ft }, map);
+                // A breadcrumb can pass dozens of drains: they are counted here, never each joined to it.
+                if (crumb) { out.drains = hit.filter(function (h) { return h.type === 'sd'; }).length; hit = hit.filter(function (h) { return h.type !== 'sd'; }); }
+                var tie = function (s) { var shape = keep(s, hit.length === 1 ? 'on' : 'pick'); if (shape) out.ties.push([mid, nearest(mid, shape.points)]); };
+                var close = pick > 0 ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 6) : [];
+                hit.forEach(offer); close.forEach(offer);
+                // (a source only close by is on the page too, so it can be lit when he taps this piece of work)
+                close.forEach(function (s) { if (!sources[s.id]) keep(s, 'near'); });
+                if (hit.length === 1) {
+                    out.state = 'on'; out.on = String(hit[0].name || ''); out.onId = String(hit[0].id); tie(hit[0]); counts.on++;
+                    out.says = 'On ' + (out.on || 'a source') + '.';
+                } else if (hit.length > 1) {
+                    out.state = 'pick'; out.near = hit.map(function (h) { return String(h.name || ''); }); hit.forEach(tie); counts.pick++;
+                    out.says = 'It touched ' + hit.length + ' sources.';
+                } else {
+                    var around = pick > 0 ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 4) : [];
+                    if (around.length) {
+                        out.state = 'pick'; out.near = around.map(function (h) { return String(h.name || ''); }); counts.pick++;
+                        around.forEach(function (s) { keep(s, 'pick'); });
+                        out.says = 'It touched no source. ' + around.length + (around.length === 1 ? ' is close by.' : ' are close by.');
+                    } else { counts.none++; out.says = 'Not on a source.'; }
+                }
+                if (out.drains > 0) out.says += ' It passed ' + out.drains + (out.drains === 1 ? ' storm drain.' : ' storm drains.');
+                return out;
+            });
+            return JSON.stringify({
+                days: keys.map(function (k) { return { key: k, label: DotReview.dayLabel(k), count: byDay[k].length }; }),
+                key: chosen, label: DotReview.dayLabel(chosen), items: items,
+                sources: Object.keys(sources).map(function (id) { return sources[id]; }), counts: counts
+            });
         },
         // The sources for breadcrumbs he changed from route to source, added to the work held here. gotText: the Hub's
         // answer to dot_review_data asked with also_source (as it came). (The review's own fetchSourcesFor.)

@@ -498,6 +498,135 @@ final class DotWorkTests: XCTestCase {
         XCTAssertTrue(look.ties.allSatisfy { $0.count == 2 })
     }
 
+    // ---- the day page (App 26) ----
+
+    func testTheDayPageLaysOutADayAndWhatTheHubCouldWorkOut() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        XCTAssertEqual(page.days.count, 1)
+        XCTAssertEqual(page.days[0].count, 10)
+        XCTAssertEqual(page.key, page.days[0].key)
+        XCTAssertEqual(page.items.map { $0.n }, Array(1...10), "every piece of work of the day, by its number")
+        XCTAssertEqual(page.counts, DotDayCounts(on: 3, pick: 5, none: 1, route: 1))
+        func item(_ id: String) throws -> DotDayItem { try XCTUnwrap(page.items.first { $0.id == id }) }
+        // It touched one source: joined to it.
+        XCTAssertEqual(try item("p0").state, "on")
+        XCTAssertEqual(try item("p0").says, "On F0.")
+        XCTAssertEqual(try item("p0").ties.count, 1)
+        // It touched two: his to sort. It touched none, with two close by: his to sort too.
+        XCTAssertEqual(try item("p1").state, "pick")
+        XCTAssertEqual(try item("p1").says, "It touched 2 sources.")
+        XCTAssertEqual(try item("p9").state, "pick")
+        XCTAssertEqual(try item("p9").says, "It touched no source. 2 are close by.")
+        // A breadcrumb that passed only drains is on no source, and says how many it passed. A route is a route.
+        XCTAssertEqual(try item("c6").state, "none")
+        XCTAssertEqual(try item("c6").says, "Not on a source. It passed 2 storm drains.")
+        XCTAssertEqual(try item("c6").path.count, 2)
+        XCTAssertEqual(try item("c8").state, "route")
+        // A source a piece of work is on is green though another only has it close by.
+        XCTAssertEqual(page.sources.first { $0.id == "F0" }?.state, "on")
+        XCTAssertEqual(page.sources.first { $0.id == "F1" }?.state, "pick")
+        // A day that is not there: the newest.
+        XCTAssertEqual(try XCTUnwrap(try book.dotDay("1999-01-01")).key, page.key)
+    }
+
+    func testTheDayPageOnTheMap() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        let look = try XCTUnwrap(FieldBook.dayLook(page))
+        XCTAssertTrue(look.day)
+        XCTAssertFalse(look.all)
+        let pins = look.marks.filter { $0.pinned }
+        XCTAssertEqual(pins.map { $0.letter }, (1...10).map(String.init), "one number for each piece of work")
+        XCTAssertEqual(pins.first { $0.letter == "1" }?.color, DotWork.DayState.on.color)
+        XCTAssertEqual(pins.first { $0.letter == "4" }?.color, DotWork.DayState.pick.color)
+        XCTAssertEqual(pins.first { $0.letter == "9" }?.color, DotWork.DayState.none.color)
+        XCTAssertEqual(pins.first { $0.letter == "10" }?.color, DotWork.DayState.route.color)
+        XCTAssertEqual(look.marks.filter { !$0.pinned }.count, page.sources.count, "every source of the day, outlined")
+        XCTAssertTrue(look.marks.filter { !$0.pinned }.allSatisfy { $0.style == "day" || $0.style == "fade" })
+        XCTAssertEqual(look.ties.count, 3, "a line only from a number to the ONE source it is on")
+        XCTAssertEqual(look.paths.count, 2, "each path he walked")
+        // The counts, in words: only the ones that are not nothing.
+        XCTAssertEqual(DotWork.dayCounts(page.counts).map { $0.words }, ["3 on a source", "5 to sort", "1 not on a source", "1 route"])
+        XCTAssertEqual(DotWork.dayCounts(DotDayCounts(on: 2, pick: 0, none: 0, route: 3)).map { $0.words }, ["2 on a source", "3 routes"])
+        XCTAssertEqual(Set(DotWork.DayState.allCases.map { $0.color }).count, 4, "four states, four colours")
+    }
+
+    // ---- the day page: tap a number, tap a source (App 27) ----
+
+    func testHePutsAPieceOfWorkOnASourceAndTakesItOff() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        func item(_ id: String) throws -> DotDayItem { try XCTUnwrap(page.items.first { $0.id == id }) }
+        var placed: [String: DayPlaced] = [:]
+        // As the Hub worked it out.
+        XCTAssertEqual(DotWork.dayNow(try item("p0"), placed).state, .on)
+        XCTAssertEqual(DotWork.dayNow(try item("p0"), placed).source, "F0")
+        XCTAssertEqual(try item("p9").cands.map { $0.id }, ["F9", "L9"], "what it may be put on: nearest first")
+        XCTAssertEqual(DotWork.dayCounts(page, placed), page.counts)
+        // He taps number 4 (p9), then source L9: it is on L9.
+        placed["p9"] = DayPlaced(source: "L9")
+        XCTAssertEqual(DotWork.dayNow(try item("p9"), placed).state, .on)
+        XCTAssertEqual(DotWork.dayNow(try item("p9"), placed).source, "L9")
+        XCTAssertEqual(DotWork.daySays(try item("p9"), placed), "On L9. You put it there.")
+        XCTAssertEqual(DotWork.dayCounts(page, placed), DotDayCounts(on: 4, pick: 4, none: 1, route: 1))
+        // A source it could never be on is no answer: it stands as he took it off.
+        placed["p9"] = DayPlaced(source: "F0")
+        XCTAssertEqual(DotWork.dayNow(try item("p9"), placed).state, .pick)
+        // He looked, and it is not on a source.
+        placed["p9"] = DayPlaced(none: true)
+        XCTAssertEqual(DotWork.dayNow(try item("p9"), placed).state, DotWork.DayState.none)
+        XCTAssertEqual(DotWork.daySays(try item("p9"), placed), "Not on a source. You said so.")
+        XCTAssertEqual(DotWork.dayCounts(page, placed), DotDayCounts(on: 3, pick: 4, none: 2, route: 1))
+        // The DOT put number 1 on F0 and that was wrong: he takes it off, and it is his to sort.
+        placed["p0"] = DayPlaced()
+        XCTAssertEqual(DotWork.dayNow(try item("p0"), placed).state, .pick)
+        XCTAssertEqual(DotWork.daySays(try item("p0"), placed), "Taken off its source.")
+        // Undo: as the Hub worked it out again.
+        placed["p0"] = nil
+        XCTAssertEqual(DotWork.dayNow(try item("p0"), placed).state, .on)
+        // A route is a route whatever is kept for it.
+        placed["c8"] = DayPlaced(source: "F0")
+        XCTAssertEqual(DotWork.dayNow(try item("c8"), placed).state, .route)
+    }
+
+    func testThePieceOfWorkHePickedLightsOnlyTheSourcesItMayGoOn() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        // Nothing picked: no source can be tapped.
+        let plain = try XCTUnwrap(FieldBook.dayLook(page))
+        XCTAssertTrue(plain.marks.filter { $0.style == "lit" }.isEmpty)
+        XCTAssertEqual(plain.fitKey, "day:" + page.key)
+        // Number 4 (p9) picked: F9 and L9 are lit and named for the map by their ids; every other source is faded.
+        let picked = try XCTUnwrap(FieldBook.dayLook(page, placed: [:], picked: "4"))
+        XCTAssertEqual(Set(picked.marks.filter { $0.style == "lit" }.map { $0.letter }), ["src:F9", "src:L9"])
+        XCTAssertTrue(picked.marks.filter { !$0.pinned && $0.style != "lit" }.allSatisfy { $0.style == "fade" })
+        XCTAssertEqual(picked.fitKey, plain.fitKey, "the same day: the map does not move when he taps")
+        // Put on L9: its number is green and a line joins them.
+        let put = try XCTUnwrap(FieldBook.dayLook(page, placed: ["p9": DayPlaced(source: "L9")], picked: "4"))
+        XCTAssertEqual(put.marks.first { $0.letter == "4" }?.color, DotWork.DayState.on.color)
+        XCTAssertEqual(put.ties.count, plain.ties.count + 1)
+    }
+
+    func testOnlyTheNumberHePickedIsBrightAndAllAreWhenNoneIs() {
+        XCTAssertEqual(DotWork.dayPinStrength(picked: true, anyPicked: true), 1)
+        XCTAssertLessThan(DotWork.dayPinStrength(picked: false, anyPicked: true), 0.5, "the others fade back")
+        XCTAssertEqual(DotWork.dayPinStrength(picked: false, anyPicked: false), 1, "none picked: every number invites a tap")
+    }
+
+    func testHowFarATapIsFromAnOutline() {
+        let square = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100), CGPoint(x: 0, y: 100)]
+        XCTAssertEqual(DotWork.farFrom(CGPoint(x: 50, y: -10), square, closed: true), 10, accuracy: 0.01)
+        XCTAssertEqual(DotWork.farFrom(CGPoint(x: -20, y: 50), square, closed: true), 20, accuracy: 0.01, "the edge that closes it counts")
+        XCTAssertEqual(DotWork.farFrom(CGPoint(x: -20, y: 50), square, closed: false), CGFloat(20 * 20 + 50 * 50).squareRoot(), accuracy: 0.01, "a line has no closing edge")
+        XCTAssertEqual(DotWork.farFrom(CGPoint(x: 3, y: 4), [CGPoint(x: 0, y: 0)], closed: false), 5, accuracy: 0.01, "a point source")
+        XCTAssertEqual(DotWork.farFrom(CGPoint(x: 3, y: 4), [], closed: false), .greatestFiniteMagnitude)
+    }
+
     func testTheMapIsAskedForAgainOnlyWhenTheHubTookSomething() {
         var tally = DotTally()
         XCTAssertFalse(DotWork.mapAgain(tally), "nothing went: nothing new to draw")

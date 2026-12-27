@@ -145,6 +145,10 @@ final class FieldStore: ObservableObject {
     @Published private(set) var dotWaiting = 0
     /// "Show me the map": the piece of DOT work the main map is showing now (nil: none).
     @Published private(set) var dotLook: MapLook?
+    @Published private(set) var dotDay: DotDayPage?        // the day page that is open
+    @Published private(set) var dotDayPicked = ""         // the number he tapped on it
+    @Published private(set) var dayPlaced: [String: DayPlaced] = [:]   // what he did on the day page, by piece of work
+    private var dayFor: Data?                             // the work those are for
     @Published private(set) var dotAllSaid = ""           // on the map of all the work: why a tap changed nothing
     @Published var dotCameFrom: String?                   // the row he left to look at the map: the list comes back to it
     /// Can he step back a screen?
@@ -714,7 +718,49 @@ final class FieldStore: ObservableObject {
         dotLook = look
         return true
     }
-    func dotHideMap() { dotLook = nil; dotAllSaid = "" }
+    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = "" }
+
+    // THE DAY PAGE (App 26): one day of the DOT's work on one map. This build only shows; the questions still answer.
+    /// Opens the day page ("" the newest day). False when there is no work to lay out: the questions open instead.
+    func openDay(_ key: String = "") -> Bool {
+        guard openDot(), let book = book, let page = try? book.dotDay(key) else { return false }
+        // What he did on the page is for the work the Hub handed over: other work, a clean page.
+        if dayFor != dotData { dayPlaced = [:]; dayFor = dotData }
+        guard let look = FieldBook.dayLook(page, placed: dayPlaced) else { return false }
+        dotAllSaid = ""; dotDayPicked = ""; dotCameFrom = nil
+        dotDay = page
+        dotLook = look
+        return true
+    }
+    /// The page is drawn again as it stands (the map does not move: MapLook.fitKey).
+    private func dayDraw() {
+        guard let page = dotDay, let look = FieldBook.dayLook(page, placed: dayPlaced, picked: dotDayPicked) else { return }
+        dotLook = look
+    }
+    /// He tapped the day page: a number (it is the one he is working on), two numbers at once (nothing, and he is
+    /// told why), or a lit source (the piece of work he is working on goes on it).
+    func dayTap(_ what: String) {
+        guard dotDay != nil else { return }
+        if what == DotWork.allTooClose { dotAllSaid = DotWork.allCloseWords; return }
+        dotAllSaid = ""
+        if what.hasPrefix(DotWork.daySourcePrefix) {
+            let source = String(what.dropFirst(DotWork.daySourcePrefix.count))
+            guard let item = dayItem, item.cands.contains(where: { $0.id == source }) else { return }
+            dayPlaced[item.id] = DayPlaced(source: source)
+            dotDayPicked = ""           // it is placed: every number is bright again, asking for the next tap (App 27b)
+        } else {
+            dotDayPicked = what
+        }
+        dayDraw()
+    }
+    /// The card's three buttons, for the piece of work he is working on.
+    func dayNotOnSource() { guard let item = dayItem else { return }; dayPlaced[item.id] = DayPlaced(none: true); dotDayPicked = ""; dayDraw() }
+    func dayTakeOff() { guard let item = dayItem else { return }; dayPlaced[item.id] = DayPlaced(); dayDraw() }
+    func dayUndo() { guard let item = dayItem else { return }; dayPlaced[item.id] = nil; dayDraw() }
+    /// The counts as they stand.
+    var dayCounts: DotDayCounts? { dotDay.map { DotWork.dayCounts($0, dayPlaced) } }
+    /// The piece of work he tapped there.
+    var dayItem: DotDayItem? { dotDay?.items.first { String($0.n) == dotDayPicked } }
 
     // "SHOW ALL ON THE MAP" (App 25): every piece of work on the ticked list, each as its number. Here a tap answers.
     func dotShowAll() -> Bool {
