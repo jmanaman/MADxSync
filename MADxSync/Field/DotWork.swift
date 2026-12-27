@@ -374,6 +374,7 @@ struct DotDayCand: Decodable, Equatable {
     let name: String
     let type: String
     let at: [Double]          // the corner of it nearest to where he was: the line from the number ends here
+    let touched: Bool?        // the work touched it (not only close by): lit bright and filled when he picks that work
 }
 
 /// WHAT HE DID WITH A PIECE OF WORK ON THE DAY PAGE (App 27). Nothing kept for it: as the Hub worked it out.
@@ -678,7 +679,24 @@ extension DotWork {
         page.label + " \u{00B7} " + (page.items.count == 1 ? "1 piece of work" : "\(page.items.count) pieces of work")
     }
     static let dayHint = "Tap a number to see what it was."
-    static let dayOnlyShows = "Nothing is saved from this page yet. To save, use the questions."
+    // ---- save the day (App 28) ----
+
+    /// THE SAVE BUTTON SAYS WHAT HE IS SIGNING: his tap on it is his word for the whole day.
+    /// "Save: 20 on a source, 9 not on a source". (A route is neither: it is saved as the route it is.)
+    static func daySaveWords(_ c: DotDayCounts) -> String {
+        let off = c.pick + c.none
+        var parts: [String] = []
+        if c.on > 0 { parts.append("\(c.on) on a source") }
+        if off > 0 { parts.append("\(off) not on a source") }
+        return parts.isEmpty ? "Save" : "Save: " + parts.joined(separator: ", ")
+    }
+    /// What the result says under "Saved.", in the same words.
+    static func daySaidWords(_ c: DotDayCounts) -> String {
+        let off = c.pick + c.none
+        return [c.on > 0 ? "\(c.on) on a source." : "", off > 0 ? "\(off) not on a source." : ""].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+    static let dayQuestionsWords = "Answer the questions instead"
+    static let dayDoneWords = "Done"
     static let dayAnswerWords = "Answer the questions"
     static let dayCloseWords = "Close"
 

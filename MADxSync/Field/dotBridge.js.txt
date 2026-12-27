@@ -501,7 +501,7 @@ var MADxDot = (function () {
             };
             var items = byDay[chosen].map(function (w) {
                 var mid = w.points[Math.floor(w.points.length / 2)], crumb = w.what === 'breadcrumb';
-                var out = { id: w.id, n: num[w.id] || 0, what: w.what, at: mid, path: crumb ? w.points : [], state: 'none', on: '', onId: '', near: [], ties: [], drains: 0, cands: [] };
+                var out = { id: w.id, n: num[w.id] || 0, what: w.what, at: mid, path: crumb ? w.points : [], state: 'none', on: '', onId: '', near: [], ties: [], drains: 0, cands: [], hits: [], crumb: crumb, kindSaid: '' };
                 // (App 27) THE SOURCES HE MAY PUT IT ON: the ones it touched, then the ones close by, nearest first.
                 // Each with the corner of it nearest to where he was, for the line from the number to it.
                 var offer = function (s) {
@@ -521,6 +521,11 @@ var MADxDot = (function () {
                 var tie = function (s) { var shape = keep(s, hit.length === 1 ? 'on' : 'pick'); if (shape) out.ties.push([mid, nearest(mid, shape.points)]); };
                 var close = pick > 0 ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 6) : [];
                 hit.forEach(offer); close.forEach(offer);
+                // (App 28) what it TOUCHED, of what he may put it on: those are lit bright and filled, the rest outlined;
+                // and at Save each one of them he did not put it on is a No, as the review's questions would have said.
+                out.hits = hit.map(function (h) { return { id: String(h.id), type: h.type }; });
+                out.cands.forEach(function (c) { c.touched = hit.some(function (h) { return String(h.id) === c.id; }); });
+                out.kindSaid = kind || '';
                 // (a source only close by is on the page too, so it can be lit when he taps this piece of work)
                 close.forEach(function (s) { if (!sources[s.id]) keep(s, 'near'); });
                 if (hit.length === 1) {
@@ -545,6 +550,38 @@ var MADxDot = (function () {
                 key: chosen, label: DotReview.dayLabel(chosen), items: items,
                 sources: Object.keys(sources).map(function (id) { return sources[id]; }), counts: counts
             });
+        },
+        // SAVE THE DAY (App 28): the day page's answers, as the upload function takes them (the review's own shape:
+        // DotReview.sends). placed: { work id: { source, none } }, what he did on the page.
+        //   work:    every piece of work of THAT DAY. It has been gone through: it is not asked about again.
+        //            A breadcrumb the DOT did not call source or route, that he put on a source, is a source.
+        //   sources: Yes for the source a piece of work is on (the one the Hub worked out, or the one he put it on);
+        //            No for every other source it touched. Work left "to sort" is on no source: No to what it touched.
+        //   slots:   the products the DOT's slots already have names for (last time's): none is asked for here.
+        // Gives { sends: [...], on, off }: on / off are the counts the Save button showed him.
+        daySends: function (key, placedText) {
+            if (!held) return 'null';
+            var page = JSON.parse(this.day(key));
+            if (!page) return 'null';
+            var placed = JSON.parse(placedText) || {}, work = [], sources = [], on = 0, off = 0;
+            page.items.forEach(function (item) {
+                var line = { id: item.id }, did = placed[item.id], chosen = '';
+                if (item.state !== 'route') {
+                    if (did) { if (did.source && item.cands.some(function (c) { return c.id === did.source; })) chosen = did.source; }
+                    else if (item.state === 'on') chosen = item.onId;
+                }
+                if (chosen) {
+                    var to = item.cands.filter(function (c) { return c.id === chosen; })[0];
+                    sources.push({ id: item.id, source_id: chosen, source_type: to.type, treated: true });
+                    if (item.crumb && item.kindSaid !== 'source') line.kind = 'source';
+                    on++;
+                } else if (item.state !== 'route') off++;
+                item.hits.forEach(function (h) { if (h.id !== chosen) sources.push({ id: item.id, source_id: h.id, source_type: h.type, treated: false }); });
+                work.push(line);
+            });
+            var plan = planOf(blank()), named = DotReview.filledIn(plan, held.slot_names, held.products || []), slots = [];
+            plan.days.forEach(function (d) { if (d.key === page.key) d.slots.forEach(function (s) { if (named[s.key]) slots.push({ day: d.key, slot: s.slot, product: named[s.key] }); }); });
+            return JSON.stringify({ sends: DotReview.sends({ slots: slots, work: work, sources: sources, added: [] }), on: on, off: off });
         },
         // The sources for breadcrumbs he changed from route to source, added to the work held here. gotText: the Hub's
         // answer to dot_review_data asked with also_source (as it came). (The review's own fetchSourcesFor.)

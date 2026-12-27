@@ -508,6 +508,22 @@ final class FieldBook {
         return text.data(using: .utf8).flatMap { try? JSONDecoder().decode(DotDayPage.self, from: $0) }
     }
 
+    /// SAVE THE DAY: the day page's answers as the upload function takes them, cut into sends, and the counts the
+    /// Save button showed him (on a source, not on a source).
+    func dotDaySends(_ key: String, placed: [String: DayPlaced]) throws -> (sends: [(body: Data, work: Int)], on: Int, off: Int)? {
+        let wire = placed.mapValues { ["source": $0.source, "none": $0.none] as [String: Any] }
+        let json = (try? JSONSerialization.data(withJSONObject: wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("daySends", [key, json], doing: "putting the day's answers together", on: "MADxDot")
+        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let all = top["sends"] as? [[String: Any]] else { return nil }
+        var out: [(body: Data, work: Int)] = []
+        for one in all {
+            guard let body = try? JSONSerialization.data(withJSONObject: one) else { return nil }
+            out.append((body, (one["work"] as? [Any])?.count ?? 0))
+        }
+        return (out, (top["on"] as? NSNumber)?.intValue ?? 0, (top["off"] as? NSNumber)?.intValue ?? 0)
+    }
+
     /// That day as the map draws it: every source in the day outlined in its state's colour, every piece of work
     /// as its number in its state's colour, a line from a number to the source it is on, and each path he walked.
     /// placed: what he did on the page. picked: the number he tapped ("" none): only the sources it may be put on
@@ -535,7 +551,14 @@ final class FieldBook {
             let color = on.contains(source.id) ? DotWork.DayState.on.color : DotWork.DayState.pick.color
             if offered.contains(source.id) {
                 // One he can tap for the piece of work he picked: lit, and named for the map by its id.
-                marks.append(MapMark(letter: DotWork.daySourcePrefix + source.id, color: color, at: first, outline: outline, closed: source.closed, pinned: false, style: "lit"))
+                // WHILE HE IS CHOOSING, EVERY CHOICE IS AMBER (App 28): green would say "done". One that already has a
+                // number on it keeps a GREEN EDGE: he can see his other work fell there, and add this one to it.
+                // The ones the work touched are filled; the ones only close by are outlined (still his to tap).
+                let touched = chosen?.cands.first { $0.id == source.id }?.touched == true
+                let all = chosen?.cands.contains { $0.touched == true } != true      // it touched none: every one close by is a first choice
+                marks.append(MapMark(letter: DotWork.daySourcePrefix + source.id, color: DotWork.DayState.pick.color, at: first, outline: outline,
+                                     closed: source.closed, pinned: false, style: touched || all ? "lit" : "near",
+                                     edge: on.contains(source.id) ? DotWork.DayState.on.color : DotWork.DayState.pick.color))
             } else {
                 let plain = chosen == nil && (on.contains(source.id) || could.contains(source.id))
                 marks.append(MapMark(letter: "", color: color, at: first, outline: outline, closed: source.closed, pinned: false, style: plain ? "day" : "fade"))

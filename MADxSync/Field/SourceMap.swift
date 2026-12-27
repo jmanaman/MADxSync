@@ -228,10 +228,11 @@ struct MapMark: Equatable {
     let outline: [CLLocationCoordinate2D]
     let closed: Bool
     var pinned = true               // false: only its outline is drawn (a source on the map of all a DOT's work)
-    var style = ""                  // how its outline is drawn. "": heavy, as in a question. The day page: "day", "lit", "fade"
+    var style = ""                  // how its outline is drawn. "": heavy, as in a question. The day page: "day", "lit", "near", "fade"
+    var edge = ""                   // "lit" and "near": the colour of its edge ("": as `color`)
 
     static func == (a: MapMark, b: MapMark) -> Bool {
-        a.style == b.style && a.pinned == b.pinned && a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
+        a.edge == b.edge && a.style == b.style && a.pinned == b.pinned && a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
     }
 }
 
@@ -704,13 +705,15 @@ struct SourceMap: UIViewRepresentable {
             }
             for one in look.marks {
                 let title = one.style.isEmpty ? "mark" : "mark-" + one.style
+                // (a choice on the day page carries two colours, inside then edge: SourceMap.two)
+                let colors = one.edge.isEmpty ? one.color : one.color + "|" + one.edge
                 if one.closed, one.outline.count >= 3 {
                     let piece = MKPolygon(coordinates: one.outline, count: one.outline.count)
-                    piece.title = title; piece.subtitle = one.color
+                    piece.title = title; piece.subtitle = colors
                     markOverlays.append(piece)
                 } else if one.outline.count >= 2 {
                     let piece = MKPolyline(coordinates: one.outline, count: one.outline.count)
-                    piece.title = title; piece.subtitle = one.color
+                    piece.title = title; piece.subtitle = colors
                     markOverlays.append(piece)
                 }
                 guard one.pinned else { continue }
@@ -801,6 +804,13 @@ struct SourceMap: UIViewRepresentable {
                 if far <= reach, best == nil || far < (best?.1 ?? 0) { best = (mark.letter, far) }
             }
             return best?.0
+        }
+
+        /// The two colours a choice on the day page carries, "inside|edge" (one colour: both).
+        nonisolated static func two(_ text: String?) -> (inside: String, edge: String) {
+            let parts = (text ?? "").split(separator: "|").map(String.init)
+            let first = parts.first ?? "#ffffff"
+            return (first, parts.count > 1 ? parts[1] : first)
         }
 
         /// Is a place inside an outline? (A line from the place crosses the outline an odd number of times.)
@@ -973,7 +983,7 @@ struct SourceMap: UIViewRepresentable {
                 case .none:
                     // The day page: not on a number. On one of the lit sources, it is where he puts the work he picked.
                     let point = tap.location(in: map)
-                    let lit = look.marks.filter { $0.style == "lit" }
+                    let lit = look.marks.filter { $0.letter.hasPrefix(DotWork.daySourcePrefix) }
                     if let source = Coordinator.source(at: point, place: map.convert(point, toCoordinateFrom: map), lit: lit,
                                                        rings: lit.map { $0.outline.map { map.convert($0, toPointTo: map) } }) { owner.onMark(source) }
                     else if look.day { owner.onMark("") }       // on nothing: he is done with that number, and the page is whole again
@@ -1057,10 +1067,16 @@ struct SourceMap: UIViewRepresentable {
                     r.fillColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.14)
                     r.lineWidth = 3
                 } else if piece.title == "mark-lit" {
-                    // ... one he can tap for the piece of work he picked: bright.
-                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
-                    r.fillColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.38)
+                    // ... one he can tap for the piece of work he picked, that the work touched: bright and filled.
+                    let c = Coordinator.two(piece.subtitle)
+                    r.strokeColor = HubColor.ui(c.edge)
+                    r.fillColor = HubColor.ui(c.inside, alpha: 0.42)
                     r.lineWidth = 6
+                } else if piece.title == "mark-near" {
+                    // ... and one only close by: outlined, not filled. Still his to tap.
+                    r.strokeColor = HubColor.ui(Coordinator.two(piece.subtitle).edge)
+                    r.lineWidth = 5
+                    r.lineDashPattern = [10, 6]
                 } else if piece.title == "mark-fade" {
                     // ... and one that is not in play just now: barely there.
                     r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.35)
@@ -1094,8 +1110,12 @@ struct SourceMap: UIViewRepresentable {
                     r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
                     r.lineWidth = 4
                 } else if piece.title == "mark-lit" {
-                    r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff")
+                    r.strokeColor = HubColor.ui(Coordinator.two(piece.subtitle).inside)
                     r.lineWidth = 8
+                } else if piece.title == "mark-near" {
+                    r.strokeColor = HubColor.ui(Coordinator.two(piece.subtitle).edge)
+                    r.lineWidth = 5
+                    r.lineDashPattern = [10, 6]
                 } else if piece.title == "mark-fade" {
                     r.strokeColor = HubColor.ui(piece.subtitle ?? "#ffffff", alpha: 0.35)
                     r.lineWidth = 2

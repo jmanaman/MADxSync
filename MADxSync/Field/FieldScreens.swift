@@ -226,7 +226,7 @@ struct FieldMapScreen: View {
                                 .accessibilityIdentifier("hint")
                         }
                         Spacer()
-                        if overTaps == nil && !placing && flagStep == nil && addStep == nil && !store.showUnits && store.dotDay == nil {       // (not on the day page: it is his day, not a place to add things)
+                        if overTaps == nil && !placing && flagStep == nil && addStep == nil && !store.showUnits && store.dotDay == nil && store.dayResult == nil {       // (not on the day page: it is his day, not a place to add things)
                             toolButton(Adds.buttonWords, id: "add") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; addDraft = AddDraft(); addStep = .place }
                             toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; flagAt = nil; flagStep = .place }
                             // He found larvae or pupae and has no DOT in his hand: a mark, anywhere on the map.
@@ -401,7 +401,7 @@ struct FieldMapScreen: View {
 
     /// Is he adding a source or dropping a flag, or is the card of a waiting source or a flag open?
     private var toolOpen: Bool {
-        store.dotLook != nil || addStep != nil || flagStep != nil || store.pendingSource(pendingOpen) != nil || store.flag(flagOpen) != nil
+        store.dayResult != nil || store.dotLook != nil || addStep != nil || flagStep != nil || store.pendingSource(pendingOpen) != nil || store.flag(flagOpen) != nil
     }
 
     /// THE DAY PAGE's panel (Apps 26 and 27): the day and its counts in one line, and the card of the piece of work
@@ -442,18 +442,25 @@ struct FieldMapScreen: View {
                 Text(DotWork.dayHint).font(.system(size: 15)).foregroundColor(FieldLook.quiet)
             }
             HStack(spacing: 10) {
-                Button(action: { store.dotHideMap(); dotOpen = true }) {
-                    Text(DotWork.dayAnswerWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.go)
-                        .frame(maxWidth: .infinity, minHeight: 44).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.go, lineWidth: 1.5))
+                // THE SAVE BUTTON SAYS WHAT HE IS SIGNING: "Save: 20 on a source, 9 not on a source".
+                Button(action: { Task { await store.saveDay() } }) {
+                    Text(store.dotSaving ? DotWork.savingWords : DotWork.daySaveWords(store.dayCounts ?? page.counts))
+                        .font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo).lineLimit(2).minimumScaleFactor(0.75).multilineTextAlignment(.center)
+                        .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
                 }
-                .accessibilityIdentifier("day-answer")
+                .disabled(store.dotSaving)
+                .accessibilityIdentifier("day-save")
                 Button(action: { store.dotHideMap() }) {
                     Text(DotWork.dayCloseWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
-                        .padding(.horizontal, 20).frame(minHeight: 44).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+                        .padding(.horizontal, 20).frame(minHeight: 52).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
                 }
                 .accessibilityIdentifier("day-close")
             }
-            Text(DotWork.dayOnlyShows).font(.system(size: 13)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
+            // (The questions are the old way to the same save. They stay until the day page does all they do.)
+            Button(action: { store.dotHideMap(); dotOpen = true }) {
+                Text(DotWork.dayQuestionsWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.quiet).underline().frame(minHeight: 32)
+            }
+            .accessibilityIdentifier("day-answer")
         }
         .padding(12).frame(maxWidth: 520, alignment: .leading)
         .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
@@ -489,8 +496,29 @@ struct FieldMapScreen: View {
         .accessibilityIdentifier(id)
     }
 
+    /// How saving a day went, until he taps Done.
+    @ViewBuilder private func dayResultPanel(_ result: DotResult) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(result.words).font(.system(size: 20, weight: .bold)).foregroundColor(result.good ? FieldLook.on : FieldLook.text).fixedSize(horizontal: false, vertical: true)
+            if !result.small.isEmpty { Text(result.small).font(.system(size: 16)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true) }
+            if !result.refused.isEmpty { Text(result.refused).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true) }
+            Button(action: { Task { await store.dayFinish(units.lastDot) } }) {
+                Text(DotWork.dayDoneWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
+                    .frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .accessibilityIdentifier("day-done")
+        }
+        .padding(14).frame(maxWidth: 520, alignment: .leading)
+        .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .accessibilityIdentifier("day-result")
+    }
+
     @ViewBuilder private var toolPanel: some View {
-        if let page = store.dotDay {
+        if let result = store.dayResult {
+            dayResultPanel(result)
+        } else if let page = store.dotDay {
             dayPanel(page)
         } else if store.dotLook != nil {
             VStack(alignment: .leading, spacing: 10) {

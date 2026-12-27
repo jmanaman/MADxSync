@@ -149,6 +149,7 @@ final class FieldStore: ObservableObject {
     @Published private(set) var dotDayPicked = ""         // the number he tapped on it
     @Published private(set) var dayPlaced: [String: DayPlaced] = [:]   // what he did on the day page, by piece of work
     private var dayFor: Data?                             // the work those are for
+    @Published private(set) var dayResult: DotResult?     // how saving a day went, until he taps Done
     @Published private(set) var dotAllSaid = ""           // on the map of all the work: why a tap changed nothing
     @Published var dotCameFrom: String?                   // the row he left to look at the map: the list comes back to it
     /// Can he step back a screen?
@@ -759,6 +760,40 @@ final class FieldStore: ObservableObject {
     func dayUndo() { guard let item = dayItem else { return }; dayPlaced[item.id] = nil; dayDraw() }
     /// The counts as they stand.
     var dayCounts: DotDayCounts? { dotDay.map { DotWork.dayCounts($0, dayPlaced) } }
+
+    /// SAVE THE DAY (App 28). His tap on the button, which says what he is signing, is his word for the whole day.
+    /// Kept on this iPad first and sent after, as every DOT answer is: no signal loses nothing, and never asks again.
+    func saveDay() async {
+        guard !dotSaving, let book = book, let with = dotPass, let page = dotDay,
+              let made = try? book.dotDaySends(page.key, placed: dayPlaced), !made.sends.isEmpty else { return }
+        dotSaving = true
+        defer { dotSaving = false }
+        let counts = DotWork.dayCounts(page, dayPlaced)
+        let fresh = made.sends.map { DotSend(id: UUID().uuidString, serial: with.serial, upload: with.pass.upload, key: with.pass.key, body: $0.body, work: $0.work) }
+        guard dotQueue.save(dotQueue.load() + fresh) else {
+            dayResult = DotResult(words: DotWork.notKeptWords, small: "", good: false, refused: "", more: false)
+            return
+        }
+        // The day's answers are in the queue now: the page, and anything half-answered in the questions, is finished with.
+        dotKept.remove(with.serial)
+        dotBefore = []
+        dotCanBack = false
+        let tally = await sendDotWaiting()
+        dayResult = DotWork.result(tally, said: DotWork.daySaidWords(counts), more: page.days.count > 1)
+        dotSaved(tally)
+        dotHideMap()
+        dayPlaced = [:]; dayFor = nil
+        dotOffer = nil
+        dotData = nil
+        dotOpened = nil
+        dotStep = nil
+        dotSaid = DotSaid()
+    }
+    /// He tapped Done on the day's result: the DOT's work is asked for again (another day may be waiting).
+    func dayFinish(_ dot: LastDot?) async {
+        dayResult = nil
+        await askDot(dot)
+    }
     /// The piece of work he tapped there.
     var dayItem: DotDayItem? { dotDay?.items.first { String($0.n) == dotDayPicked } }
 

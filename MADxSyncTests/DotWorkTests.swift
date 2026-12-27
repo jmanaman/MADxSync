@@ -612,6 +612,69 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(put.ties.count, plain.ties.count + 1)
     }
 
+    // ---- save the day (App 28) ----
+
+    func testTheDayIsSavedAsHeLeftIt() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        // Number 4 (p9) put on L9; number 2 (p1) looked at and not on a source; number 1 (p0) taken off F0.
+        let placed = ["p9": DayPlaced(source: "L9"), "p1": DayPlaced(none: true), "p0": DayPlaced()]
+        let made = try XCTUnwrap(try book.dotDaySends(page.key, placed: placed))
+        // What is sent is what the Save button said.
+        let counts = DotWork.dayCounts(page, placed)
+        XCTAssertEqual(made.on, counts.on)
+        XCTAssertEqual(made.off, counts.pick + counts.none)
+        XCTAssertEqual(DotWork.daySaveWords(counts), "Save: 3 on a source, 6 not on a source")
+        XCTAssertEqual(made.sends.count, 1)
+        XCTAssertEqual(made.sends[0].work, 10, "every piece of work of the day has been gone through")
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: made.sends[0].body) as? [String: Any])
+        let sources = try XCTUnwrap(body["sources"] as? [[String: Any]])
+        func said(_ work: String, _ source: String) -> Bool? {
+            sources.first { ($0["id"] as? String) == work && ($0["source_id"] as? String) == source }?["treated"] as? Bool
+        }
+        XCTAssertEqual(said("p9", "L9"), true, "where he put it")
+        XCTAssertEqual(sources.first { ($0["id"] as? String) == "p9" }?["source_type"] as? String, "polyline")
+        XCTAssertEqual(said("pC", "F9"), true, "what the Hub worked out, left alone")
+        XCTAssertEqual(said("pM", "F0"), true)
+        XCTAssertEqual(said("p0", "F0"), false, "taken off: a No for the source it touched")
+        XCTAssertEqual(said("p1", "F1"), false, "not on a source: a No for each one it touched")
+        XCTAssertEqual(said("p1", "L1"), false)
+        XCTAssertEqual(said("p4", "F4"), false, "left to sort: on no source")
+        XCTAssertNil(said("p9", "F9"), "close by and not touched: nothing is said of it")
+        XCTAssertEqual(sources.filter { $0["treated"] as? Bool == true }.count, made.on, "one Yes for each piece of work on a source")
+        // Nothing placed: as the Hub worked it out.
+        let plain = try XCTUnwrap(try book.dotDaySends(page.key, placed: [:]))
+        XCTAssertEqual(plain.on, page.counts.on)
+        XCTAssertEqual(plain.off, page.counts.pick + page.counts.none)
+    }
+
+    func testTheSaveButtonSaysWhatHeIsSigning() {
+        XCTAssertEqual(DotWork.daySaveWords(DotDayCounts(on: 20, pick: 5, none: 4, route: 1)), "Save: 20 on a source, 9 not on a source")
+        XCTAssertEqual(DotWork.daySaveWords(DotDayCounts(on: 20, pick: 0, none: 0, route: 0)), "Save: 20 on a source")
+        XCTAssertEqual(DotWork.daySaveWords(DotDayCounts(on: 0, pick: 2, none: 0, route: 0)), "Save: 2 not on a source")
+        XCTAssertEqual(DotWork.daySaveWords(DotDayCounts(on: 0, pick: 0, none: 0, route: 3)), "Save")
+        XCTAssertEqual(DotWork.daySaidWords(DotDayCounts(on: 20, pick: 5, none: 4, route: 1)), "20 on a source. 9 not on a source.")
+    }
+
+    func testWhileHeChoosesEveryChoiceIsAmberAndOneWithANumberKeepsAGreenEdge() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        // Number 7 (pC) touched F9 and has L9 close by. F9 has a number on it (pC itself).
+        let look = try XCTUnwrap(FieldBook.dayLook(page, placed: [:], picked: "7"))
+        let f9 = try XCTUnwrap(look.marks.first { $0.letter == "src:F9" })
+        let l9 = try XCTUnwrap(look.marks.first { $0.letter == "src:L9" })
+        XCTAssertEqual(f9.style, "lit", "what the work touched: filled")
+        XCTAssertEqual(l9.style, "near", "only close by: outlined, and still his to tap")
+        XCTAssertEqual(f9.color, DotWork.DayState.pick.color, "amber inside: a place it may go")
+        XCTAssertEqual(l9.color, DotWork.DayState.pick.color)
+        XCTAssertEqual(f9.edge, DotWork.DayState.on.color, "a green edge: a number is on it already")
+        XCTAssertEqual(l9.edge, DotWork.DayState.pick.color)
+        XCTAssertEqual(SourceMap.Coordinator.two("#f59e0b|#16a34a").edge, "#16a34a")
+        XCTAssertEqual(SourceMap.Coordinator.two("#f59e0b").edge, "#f59e0b")
+    }
+
     func testOnlyTheNumberHePickedIsBrightAndAllAreWhenNoneIs() {
         XCTAssertEqual(DotWork.dayPinStrength(picked: true, anyPicked: true), 1)
         XCTAssertLessThan(DotWork.dayPinStrength(picked: false, anyPicked: true), 0.5, "the others fade back")
