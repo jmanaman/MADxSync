@@ -21,6 +21,7 @@
 //
 
 import Foundation
+import CoreGraphics
 
 /// What the DOT review would offer him: how many things wait for an answer, and its own words for the work.
 struct DotOffer: Equatable {
@@ -168,6 +169,7 @@ struct DotCrumb: Decodable, Equatable, Identifiable {
     let head: String          // "8:05 AM · BVA 2"
     let line: String
     let kind: String          // source, route, or "" (not said on the DOT and not picked yet)
+    var n: Int? = nil         // the work's number, the same on every screen and on the map (App 25)
 }
 
 struct DotCrumbs: Decodable, Equatable {
@@ -186,6 +188,7 @@ struct DotOneRow: Decodable, Equatable, Identifiable {
     let line: String          // "9:10 AM · breadcrumb · BVA 2 · 0.5 gal"
     let note: String          // why it starts unticked (his tap and his DOT do not agree); else ""
     let ticked: Bool          // how the review starts it
+    var n: Int? = nil         // the work's number, the same on every screen and on the map (App 25)
 }
 
 struct DotOne: Decodable, Equatable {
@@ -248,6 +251,7 @@ struct DotSeveral: Decodable, Equatable {
     let rows: [DotYesNo]
     let ready: Bool
     let next: String
+    var n: Int? = nil         // the work's number (App 25)
 }
 
 struct DotAtRow: Decodable, Equatable, Identifiable {
@@ -273,6 +277,7 @@ struct DotAt: Decodable, Equatable {
     let rows: [DotAtRow]
     let noneHead: String
     let noneSmall: String
+    var n: Int? = nil         // the work's number (App 25)
 }
 
 /// Presses beside drains that sit close together: asked about ONCE.
@@ -307,6 +312,7 @@ struct DotAmountRow: Decodable, Equatable, Identifiable {
     let mistake: Bool
     let missing: Bool         // still without an amount (and not a mistake)
     let bad: Bool             // what he typed is not an amount
+    var n: Int? = nil         // the work's number (App 25)
 }
 
 struct DotAmounts: Decodable, Equatable {
@@ -335,6 +341,67 @@ struct DotDone: Decodable, Equatable {
     let also: [String]        // what else was in the file, a line each
     let said: String          // for after the save: "You said Yes for 5 sources: 5 treated, 0 observed."
     let more: Bool            // the Hub holds more of this DOT's work than one review takes
+    let canFix: Bool          // there is a spot treatment or a breadcrumb: "Fix something" is offered
+    let taps: Int             // pieces of work his taps on the map answered: "See or change" is offered
+}
+
+/// "Fix something" (App 23b): every spot treatment and breadcrumb as it stands, and what he may change.
+struct DotMethod: Decodable, Equatable, Identifiable {
+    let id: String            // as the DOT writes it: hand_can
+    let name: String          // as a person reads it: hand can
+}
+
+struct DotFixAdded: Decodable, Equatable {
+    let product: String
+    let name: String
+    let amount: String        // "4 oz"
+}
+
+struct DotFixRow: Decodable, Equatable, Identifiable {
+    let id: String
+    let mistake: Bool
+    let head: String          // "9:00 AM · BVA 2"
+    let small: String         // "Spot · 2 oz · hand can", or the mistake note
+    let title: String         // "9:00 AM · spot treatment"
+    let product: String       // the work's own product now ("": not named)
+    let amount: String        // "2", or "" when it has none
+    let unit: String
+    let method: String
+    let added: [DotFixAdded]  // the products he added to it
+    let left: [String]        // the products he may still add
+    let full: Bool            // it has as many products as one piece of work may
+    var n: Int? = nil         // the work's number (App 25)
+}
+
+struct DotFixes: Decodable, Equatable {
+    let title: String
+    let intro: String
+    let methods: [DotMethod]
+    let rows: [DotFixRow]
+}
+
+/// What his taps on the map answered for one piece of work.
+struct DotTapRow: Decodable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let kind: String
+    let tapped: Bool          // he tapped this source on the map
+    let said: Bool            // Yes or No, as it stands
+}
+
+struct DotTapItem: Decodable, Equatable, Identifiable {
+    let id: String
+    let line: String
+    let rows: [DotTapRow]
+    var n: Int? = nil         // the work's number (App 25)
+}
+
+/// A product he added to a piece of work, beside the DOT's own.
+struct DotAdded: Codable, Equatable {
+    var product = ""
+    var typed = ""
+    var unit = ""
+    var method = ""
 }
 
 /// What he typed for a piece of work with no amount (or that he marked it a mistake).
@@ -342,6 +409,8 @@ struct DotFix: Codable, Equatable {
     var typed = ""
     var unit = ""
     var mistake = false
+    var product = ""          // "Fix something": the product for this one piece of work ("": as its slot)
+    var method = ""           // ... and its method ("": as the DOT logged it)
 }
 
 /// One "What was it at?" he has answered: the piece of work, and the sources he put it on (none: not at a source).
@@ -385,6 +454,8 @@ struct DotSaid: Codable, Equatable {
     var oneDone = false
     var severalAt = 0
     var fix: [String: DotFix] = [:]           // piece of work: the amount he typed, or a mistake
+    var added: [String: [DotAdded]] = [:]     // piece of work: the products he added to it
+    var tapYes: [String: [String: Bool]] = [:] // what he changed of what his taps answered: piece of work: source: Yes or No
     var amountsAsked = false                  // the amounts screen has been shown (it stays until he taps its button)
     var amountsDone = false
 
@@ -392,7 +463,9 @@ struct DotSaid: Codable, Equatable {
     var wire: [String: Any] {
         ["product": product, "kind": kind, "drains": drains, "spotFor": spotFor, "yes": yes,
          "at": at.map { ["id": $0.id, "picks": $0.picks] as [String: Any] }, "bunch": bunch, "bunchEach": bunchEach,
-         "fix": fix.mapValues { ["typed": $0.typed, "unit": $0.unit, "mistake": $0.mistake] as [String: Any] },
+         "fix": fix.mapValues { ["typed": $0.typed, "unit": $0.unit, "mistake": $0.mistake, "product": $0.product, "method": $0.method] as [String: Any] },
+         "added": added.mapValues { $0.map { ["product": $0.product, "typed": $0.typed, "unit": $0.unit, "method": $0.method] } },
+         "tapYes": tapYes,
          "slotsDone": slotsDone, "kindsDone": kindsDone, "oneDone": oneDone, "severalAt": severalAt,
          "amountsAsked": amountsAsked, "amountsDone": amountsDone]
     }
@@ -416,6 +489,27 @@ extension DotWork {
     static let notKeptWords = "This iPad would not keep your answers. Nothing was saved. Free some space and tap Save again."
     static let moreWords = "More of this DOT\u{2019}s work is waiting for your answers."
     static let finishWords = "Finish"
+    /// After a send: is the map to be asked for again? Only when the Hub took something (it holds new work now).
+    static func mapAgain(_ tally: DotTally) -> Bool { tally.saved > 0 }
+
+    static let fixWords = "Fix something"
+    static let changeWords = "Change"
+    static let tapsWords = "See or change what your taps answered"
+    static let tapsTitle = "What your taps answered"
+    static let tapsIntro = "Tap Yes or No to change one."
+    static let tappedNote = "You tapped it on the map"
+    static let addWords = "+ Add a product"
+    static let addTitle = "Add a product"
+    static let addItWords = "Add it"
+    static let takeOffWords = "Take off"
+    static let addedNote = "added here"
+    static let fullWords = "4 products is the most for one piece of work."
+    static let pickProductWords = "Pick the product"
+    static let pickUnitWords = "Pick the unit."
+    static let productHint = "Product"
+    static let methodHint = "Method"
+    static let totalHint = "Total you used"
+    static let addMost = 3          // products added to one piece of work, beside its own (the review's ADD_MOST)
     static let mistakeWords = "This was a mistake"
     static let undoWords = "Undo"
     static let mistakeNote = "Marked a mistake. It will not be counted."
@@ -446,6 +540,40 @@ extension DotWork {
 
     /// The button under a path's ticked rows: "Put it on this 1 source" / "Put it on these 3 sources".
     static func putWords(_ n: Int) -> String { n == 1 ? "Put it on this 1 source" : "Put it on these \(n) sources" }
+    // ---- numbers, and "Show all on the map" (App 25) ----
+
+    /// The work's number before its line, where there is no room for the circle: "#4 · 9:00 AM · BVA 2".
+    static func numbered(_ n: Int?, _ line: String) -> String {
+        guard let n = n, n > 0 else { return line }
+        return "#\(n) \u{00B7} " + line
+    }
+    static let allWords = "Show all on the map"
+    static let allNote = "Tap a number to untick it. Tap again to tick it."
+    static let allBackWords = "Back to the list"
+    static let allCloseWords = "Those numbers are too close together. Zoom in, or use the list."
+    static func allCount(_ on: Int, of all: Int) -> String { "\(on) of \(all) ticked" }
+    /// What the map sends for a tap that landed on more than one number: nothing is changed.
+    static let allTooClose = "!close"
+    static let pinColor = "#55607a"
+    static let tieColor = "#ffffff"
+
+    /// A tap on the map of all the work. spots: where each number is on the screen, and its number.
+    enum NumberTap: Equatable { case none, one(String), tooClose }
+    static func numberTap(at point: CGPoint, spots: [(CGPoint, String)], reach: CGFloat = 30) -> NumberTap {
+        let hits = spots.filter { hypot($0.0.x - point.x, $0.0.y - point.y) <= reach }
+        if hits.isEmpty { return .none }
+        // A WRONG TICK IS A WRONG RECORD: on two numbers at once, nothing is changed and he is told why.
+        return hits.count == 1 ? .one(hits[0].1) : .tooClose
+    }
+    /// The numbers ringed green on that map: the rows ticked as they stand.
+    static func tickedNumbers(_ rows: [DotOneRow], _ said: DotSaid) -> Set<String> {
+        Set(rows.filter { ticked($0, said) }.compactMap { $0.n.map(String.init) })
+    }
+    /// The row a number on the map is for.
+    static func row(numbered text: String, in rows: [DotOneRow]) -> DotOneRow? {
+        rows.first { $0.n.map(String.init) == text }
+    }
+
     static let mapWords = "Show me the map"
     static let backToWords = "Back to the question"
     static let mapNote = "Your DOT work and the sources it asks about. Look only: answer on the question."

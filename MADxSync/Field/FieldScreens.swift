@@ -154,6 +154,7 @@ struct FieldMapScreen: View {
     @ObservedObject var store: FieldStore
     @ObservedObject var units: UnitStore
     @State private var toMe = 0
+    @State private var following = true              // the map is following the truck (Field/Follow.swift)
     @State private var zoom = 0.0
     @State private var signOutArmed = false
     @State private var sheet: AnswerSheet?
@@ -196,7 +197,9 @@ struct FieldMapScreen: View {
                        else if id.hasPrefix(Adds.mapPrefix) { pendingOpen = String(id.dropFirst(Adds.mapPrefix.count)) }
                        else { spotOpen = id }
                    },
-                   onMiddle: { at in store.middle = at })
+                   onMiddle: { at in store.middle = at },
+                   held: mapHeld,
+                   onFollow: { now in if following != now { following = now } })
                 .overlay { if placing || flagStep == .place || addStep == .place { placePin } }
                 VStack(spacing: 8) {
                     if !store.trouble.isEmpty {
@@ -235,11 +238,15 @@ struct FieldMapScreen: View {
                             }
                             .accessibilityIdentifier("mark")
                         }
-                        Button(action: { toMe += 1 }) {
-                            Image(systemName: "location.fill").font(.system(size: 22, weight: .bold)).foregroundColor(FieldLook.onGo)
-                                .frame(width: 54, height: 54).background(FieldLook.go).clipShape(Circle())
+                        Button(action: { following = true; toMe += 1 }) {
+                            // Filled: the map is following him. Hollow: he dragged it away, and one tap brings it back.
+                            Image(systemName: following ? "location.fill" : "location").font(.system(size: 22, weight: .bold))
+                                .foregroundColor(following ? FieldLook.onGo : FieldLook.go)
+                                .frame(width: 54, height: 54).background(following ? FieldLook.go : FieldLook.back.opacity(0.95)).clipShape(Circle())
+                                .overlay(Circle().stroke(FieldLook.go, lineWidth: following ? 0 : 2))
                         }
-                        .accessibilityLabel("Back to where I am")
+                        .accessibilityLabel(following ? Follow.onWords : Follow.offWords)
+                        .accessibilityIdentifier("to-me")
                     }
                     .padding(.horizontal, 12)
                     if let drains = overTaps {
@@ -327,7 +334,10 @@ struct FieldMapScreen: View {
             DotSheet(store: store, close: { dotOpen = false }, showMap: { work in
                 // The question steps aside and the map shows that piece of work; one button brings the question back.
                 if store.dotShowMap(work: work) { store.picked = nil; sheet = nil; dotOpen = false }
-            }, finish: { dotOpen = false })
+            }, finish: { dotOpen = false }, showAll: {
+                // Every piece of work on the list at once, each as its number: there, a tap on a number answers.
+                if store.dotShowAll() { store.picked = nil; sheet = nil; dotOpen = false }
+            })
         }
         // And every ten seconds while the map is up, in case there is something to send or a try failed.
         // (Nothing is asked of the Hub unless there is a reason: HubRound.due.)
@@ -341,6 +351,14 @@ struct FieldMapScreen: View {
     }
 
     // MARK: - Larvae and pupae marks, and a day's drains on the map (kept out of `body`, which is long enough)
+
+    /// The map does not follow the truck while he is placing something on it (the pin is the middle of the map),
+    /// while a card is open on a thing he tapped, or while the map is showing him what a question is about.
+    /// It follows again by itself when that is over (Field/Follow.swift).
+    private var mapHeld: Bool {
+        placing || flagStep != nil || addStep != nil || sheet != nil || lookAt != nil || overTaps != nil
+            || store.picked != nil || spotOpen != nil || flagOpen != nil || pendingOpen != nil
+    }
 
     /// The swaths on the map: today's. While he is answering, also every spray he can be asked about or can change,
     /// whatever day it is from, so he sees what he is asked about (Field/Day.swift).
@@ -385,9 +403,17 @@ struct FieldMapScreen: View {
     @ViewBuilder private var toolPanel: some View {
         if store.dotLook != nil {
             VStack(alignment: .leading, spacing: 10) {
-                Text(DotWork.mapNote).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                if store.dotLook?.all == true {
+                    Text(DotWork.allNote).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                    Text(store.dotAllCount).font(.system(size: 15)).foregroundColor(FieldLook.quiet).accessibilityIdentifier("dot-all-count")
+                    if !store.dotAllSaid.isEmpty {
+                        Text(store.dotAllSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(DotWork.mapNote).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                }
                 Button(action: { store.dotHideMap(); dotOpen = true }) {
-                    Text(DotWork.backToWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
+                    Text(store.dotLook?.all == true ? DotWork.allBackWords : DotWork.backToWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
                         .frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 .accessibilityIdentifier("dot-map-back")
@@ -579,6 +605,7 @@ struct FieldMapScreen: View {
 
     /// He tapped a letter on the map while "What was it at?" is open: the same as tapping its row.
     private func tapMark(_ letter: String) {
+        if store.dotLook?.all == true { store.dotTap(number: letter); return }       // the map of all a DOT's work: a number
         guard sheet == .at, !store.showUnits, let spray = store.toAnswer.none.first else { return }
         atPut = Answers.ticking(atFor == spray.start ? atPut : [], letter: letter, of: spray)
         atFor = spray.start
@@ -586,6 +613,7 @@ struct FieldMapScreen: View {
 
     /// The letters ticked for the spray on the screen, for the map to ring.
     private var tickedLetters: Set<String> {
+        if store.dotLook?.all == true { return store.dotTickedNumbers }
         guard sheet == .at, let spray = store.toAnswer.none.first, atFor == spray.start else { return [] }
         return Set((spray.near ?? []).filter { atPut.contains($0.id) }.map { $0.letter })
     }

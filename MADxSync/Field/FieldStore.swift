@@ -145,6 +145,8 @@ final class FieldStore: ObservableObject {
     @Published private(set) var dotWaiting = 0
     /// "Show me the map": the piece of DOT work the main map is showing now (nil: none).
     @Published private(set) var dotLook: MapLook?
+    @Published private(set) var dotAllSaid = ""           // on the map of all the work: why a tap changed nothing
+    @Published var dotCameFrom: String?                   // the row he left to look at the map: the list comes back to it
     /// Can he step back a screen?
     @Published private(set) var dotCanBack = false
     /// The sources waiting for the office (Field/AddSource.swift), less his own still on this iPad. nil: not told yet.
@@ -678,7 +680,7 @@ final class FieldStore: ObservableObject {
 
     /// He answered something. `forward`: it finishes the screen he is on (so Back comes back to it as it was).
     func dot(forward: Bool = false, _ change: (inout DotSaid) -> Void) {
-        if forward { dotBefore.append(dotSaid) }
+        if forward { dotBefore.append(dotSaid); dotCameFrom = nil }
         change(&dotSaid)
         keepDot()
         showDot()
@@ -708,10 +710,33 @@ final class FieldStore: ObservableObject {
     /// "Show me the map" for the piece of work on the screen (or the one named). False: there is nothing to show.
     func dotShowMap(work: String = "") -> Bool {
         guard let book = book, let look = try? book.dotLook(dotSaid, work: work) else { return false }
+        dotCameFrom = work.isEmpty ? nil : work          // the list comes back to this row (App 25)
         dotLook = look
         return true
     }
-    func dotHideMap() { dotLook = nil }
+    func dotHideMap() { dotLook = nil; dotAllSaid = "" }
+
+    // "SHOW ALL ON THE MAP" (App 25): every piece of work on the ticked list, each as its number. Here a tap answers.
+    func dotShowAll() -> Bool {
+        guard let book = book, let look = try? book.dotLookAll(dotSaid) else { return false }
+        dotAllSaid = ""
+        dotCameFrom = nil
+        dotLook = look
+        return true
+    }
+    private var dotRows: [DotOneRow] { dotStep?.one.rows ?? [] }
+    /// The numbers ticked as they stand: ringed and filled green on that map.
+    var dotTickedNumbers: Set<String> { dotLook?.all == true ? DotWork.tickedNumbers(dotRows, dotSaid) : [] }
+    var dotAllCount: String { DotWork.allCount(dotTickedNumbers.count, of: dotRows.count) }
+    /// He tapped a number on that map (or two at once: nothing is changed, and he is told why).
+    func dotTap(number: String) {
+        guard dotLook?.all == true else { return }
+        if number == DotWork.allTooClose { dotAllSaid = DotWork.allCloseWords; return }
+        guard let row = DotWork.row(numbered: number, in: dotRows) else { return }
+        dotAllSaid = ""
+        let now = DotWork.ticked(row, dotSaid)
+        dot { $0.ticks[row.id] = !now }
+    }
 
     /// What he has answered so far is kept on this iPad, so closing the app loses nothing.
     private func keepDot() {
@@ -738,6 +763,7 @@ final class FieldStore: ObservableObject {
         dotCanBack = false
         let tally = await sendDotWaiting()
         dotResult = DotWork.result(tally, said: done.said, more: done.more)
+        dotSaved(tally)
         dotOffer = nil
         dotData = nil
         dotOpened = nil
@@ -782,7 +808,17 @@ final class FieldStore: ObservableObject {
         guard stage == .map, dotWaiting > 0 || !dotQueue.load().isEmpty else { return }
         if let tried = dotTried, Date().timeIntervalSince(tried) < 30 { return }
         let tally = await sendDotWaiting()
+        dotSaved(tally)
         if tally.waiting == 0 { await askDot(dot) }
+    }
+
+    /// The Hub took DOT answers: the map is asked for again NOW, so what he treated turns green and its card shows
+    /// the total, without waiting for the next look (as after a truck's answers: roundIfDue). On its own, so the
+    /// save's result is on the screen at once and the map follows it. (And an answer may have used one of his taps.)
+    private func dotSaved(_ tally: DotTally) {
+        guard DotWork.mapAgain(tally) else { return }
+        leftDue = true
+        Task { await refresh() }
     }
 
     /// He tapped Finish on the save's result: the DOT's work is asked for again (there may be more of it).
@@ -790,6 +826,11 @@ final class FieldStore: ObservableObject {
         dotResult = nil
         await askDot(dot)
     }
+
+    // "Fix something" and what his taps answered, read from the review file for what he has said so far.
+    func dotFixes() -> DotFixes? { (try? book?.dotFixes(dotSaid)) ?? nil }
+    func dotTaps() -> [DotTapItem] { (try? book?.dotTaps(dotSaid)) ?? [] }
+    func dotAmount(_ typed: String) -> String { book?.dotAmount(typed) ?? "" }
 
     func dotTickWords(_ ticked: Int, of all: Int) -> String { book?.dotTickWords(ticked, of: all) ?? "" }
 

@@ -381,6 +381,25 @@ final class FieldBook {
         return out
     }
 
+    /// "Fix something": every spot treatment and breadcrumb as it stands, worded by the review file.
+    func dotFixes(_ said: DotSaid) throws -> DotFixes? {
+        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("fixes", [wire], doing: "reading what can be fixed", on: "MADxDot")
+        return text.data(using: .utf8).flatMap { try? JSONDecoder().decode(DotFixes.self, from: $0) }
+    }
+
+    /// What his taps on the map answered, a block for each piece of work.
+    func dotTaps(_ said: DotSaid) throws -> [DotTapItem] {
+        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("taps", [wire], doing: "reading what his taps answered", on: "MADxDot")
+        return text.data(using: .utf8).flatMap { try? JSONDecoder().decode([DotTapItem].self, from: $0) } ?? []
+    }
+
+    /// A typed amount as the review takes it ("1,5" is "1.5"). "" when it is not an amount a DOT could mean.
+    func dotAmount(_ typed: String) -> String {
+        (try? call("amount", [typed], doing: "reading an amount", on: "MADxDot")) ?? ""
+    }
+
     /// He answered a bunch of drains: each drain's answer goes on every press that reached it, as the review keeps it.
     /// Gives the whole of his Yes and No with the bunch's in it. Nothing when that bunch is not being asked.
     func dotBunchKeep(_ said: DotSaid, bunch: String, answers: [String: Bool]) throws -> [String: [String: Bool]]? {
@@ -462,6 +481,25 @@ final class FieldBook {
               let mid = FieldBook.place(top["mid"]) else { return nil }
         let path = ((top["path"] as? [Any]) ?? []).compactMap { FieldBook.place($0) }.map { [$0.latitude, $0.longitude] }
         return MapLook(lat: mid.latitude, lon: mid.longitude, marks: FieldBook.markList((top["marks"] as? [[String: Any]]) ?? []), path: path)
+    }
+
+    /// "Show all on the map": every piece of work on the DOT review's ticked list, each as its number where he
+    /// pressed, its source outlined, and a line between the two. Nothing when there is nothing to show.
+    func dotLookAll(_ said: DotSaid) throws -> MapLook? {
+        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("lookAll", [wire], doing: "placing all the DOT's work on the map", on: "MADxDot")
+        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let mid = FieldBook.place(top["mid"]) else { return nil }
+        var marks: [MapMark] = FieldBook.markList((top["shapes"] as? [[String: Any]]) ?? []).map {
+            MapMark(letter: "", color: $0.color, at: $0.at, outline: $0.outline, closed: $0.closed, pinned: false)
+        }
+        for pin in (top["pins"] as? [[String: Any]]) ?? [] {
+            guard let at = FieldBook.place(pin["at"]), let n = (pin["n"] as? NSNumber)?.intValue, n > 0 else { continue }
+            marks.append(MapMark(letter: String(n), color: DotWork.pinColor, at: at, outline: [], closed: false))
+        }
+        guard marks.contains(where: { $0.pinned }) else { return nil }
+        let ties = ((top["ties"] as? [[Any]]) ?? []).map { $0.compactMap { FieldBook.place($0) }.map { [$0.latitude, $0.longitude] } }.filter { $0.count == 2 }
+        return MapLook(lat: mid.latitude, lon: mid.longitude, marks: marks, path: [], all: true, ties: ties)
     }
 
     // MARK: - Inside

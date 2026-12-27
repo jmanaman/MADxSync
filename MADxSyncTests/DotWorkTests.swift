@@ -361,6 +361,154 @@ final class DotWorkTests: XCTestCase {
                       "what the press was NOT for is a No, as its question said")
     }
 
+    // ---- fix something, add a product, what his taps answered (App 23b) ----
+
+    func testFixSomethingKeepsOnlyWhatHeReallyChanged() throws {
+        let book = try FieldBook()
+        var said = try answered(book)
+        said.fix["pM"] = DotFix(typed: "1.5", unit: "oz"); said.amountsAsked = true; said.amountsDone = true
+        let done = try XCTUnwrap(try XCTUnwrap(try book.dotStep(said)).done)
+        XCTAssertTrue(done.canFix)
+        XCTAssertEqual(done.taps, 0, "no tap answered anything here")
+        XCTAssertEqual(try book.dotTaps(said), [])
+        // The list: every spot treatment and breadcrumb as it stands.
+        var fixes = try XCTUnwrap(try book.dotFixes(said))
+        XCTAssertEqual(fixes.title, "Fix something")
+        XCTAssertEqual(fixes.rows.count, 10)
+        XCTAssertEqual(fixes.methods.map { $0.name }, ["truck", "hand can", "backpack", "granular spreader", "foot", "other"], "the DOT's own methods, as a person reads them")
+        let first = fixes.rows[0]
+        XCTAssertEqual(first.id, "p0")
+        XCTAssertEqual(first.small, "Spot \u{00B7} 2 oz \u{00B7} hand can")
+        XCTAssertEqual([first.amount, first.unit, first.method], ["2", "oz", "hand_can"])
+        XCTAssertEqual(first.left, ["p1"])
+        XCTAssertFalse(first.full)
+        func sentWork(_ id: String) throws -> [String: Any] {
+            let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(try book.dotSends(said))[0].body) as? [String: Any])
+            return try XCTUnwrap((body["work"] as? [[String: Any]])?.first { ($0["id"] as? String) == id })
+        }
+        // "Changed" to exactly what the DOT logged: no fix at all.
+        said.fix["p0"] = DotFix(typed: "2", unit: "oz", mistake: false, product: "", method: "hand_can")
+        XCTAssertEqual(Set(try sentWork("p0").keys), ["id"])
+        // A new amount and a new method: those two, and nothing else.
+        said.fix["p0"] = DotFix(typed: "3", unit: "oz", mistake: false, product: "", method: "backpack")
+        let changed = try sentWork("p0")
+        XCTAssertEqual(Set(changed.keys), ["id", "amount", "unit", "method"])
+        XCTAssertEqual(changed["amount"] as? Double, 3)
+        XCTAssertEqual(changed["method"] as? String, "backpack")
+        fixes = try XCTUnwrap(try book.dotFixes(said))
+        XCTAssertEqual(fixes.rows[0].small, "Spot \u{00B7} 3 oz \u{00B7} backpack")
+        // A product for this one piece of work alone.
+        said.fix["p0"]?.product = "p1"
+        XCTAssertEqual(try sentWork("p0")["product"] as? String, "p1")
+        XCTAssertEqual(try XCTUnwrap(try book.dotFixes(said)).rows[0].left, [], "its own product cannot also be added to it")
+        // Marked a mistake.
+        said.fix["p0"] = DotFix(typed: "", unit: "", mistake: true)
+        XCTAssertEqual(try sentWork("p0")["mistake"] as? Bool, true)
+        XCTAssertTrue(try XCTUnwrap(try book.dotFixes(said)).rows[0].mistake)
+    }
+
+    func testAProductAddedToAPieceOfWork() throws {
+        let book = try FieldBook()
+        var said = try answered(book)
+        said.fix["pM"] = DotFix(typed: "1.5", unit: "oz"); said.amountsAsked = true; said.amountsDone = true
+        // One well formed, one with an amount that is not an amount: only the first is kept.
+        said.added["p0"] = [DotAdded(product: "p1", typed: "4", unit: "oz", method: ""), DotAdded(product: "p1", typed: "x", unit: "oz", method: "")]
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(try book.dotSends(said))[0].body) as? [String: Any])
+        let added = try XCTUnwrap(body["added"] as? [[String: Any]])
+        XCTAssertEqual(added.count, 1)
+        XCTAssertEqual(added[0]["id"] as? String, "p0")
+        XCTAssertEqual(added[0]["product"] as? String, "p1")
+        XCTAssertEqual(added[0]["amount"] as? Double, 4)
+        XCTAssertEqual(added[0]["unit"] as? String, "oz")
+        // It shows on the work, and counts in the day by product.
+        let row = try XCTUnwrap(try XCTUnwrap(try book.dotFixes(said)).rows.first)
+        XCTAssertEqual(row.added, [DotFixAdded(product: "p1", name: "Made-up product", amount: "4 oz")])
+        XCTAssertEqual(row.left, [], "nothing more to add: it has every product")
+        let day = try XCTUnwrap(try XCTUnwrap(try XCTUnwrap(try book.dotStep(said)).done).days.first)
+        XCTAssertTrue(day.products.contains(DotDayProduct(name: "Made-up product", amount: "4 oz")))
+    }
+
+    func testATypedAmountIsReadAsTheReviewReadsIt() throws {
+        let book = try FieldBook()
+        XCTAssertEqual(book.dotAmount("1,5"), "1.5", "a comma for the point is taken")
+        XCTAssertEqual(book.dotAmount(" 0.25 "), "0.25")
+        XCTAssertEqual(book.dotAmount("abc"), "")
+        XCTAssertEqual(book.dotAmount("0"), "", "nothing is not an amount")
+        XCTAssertEqual(book.dotAmount("-2"), "")
+        XCTAssertEqual(book.dotAmount(""), "")
+    }
+
+    // ---- numbers, and "Show all on the map" (App 25) ----
+
+    func testEveryPieceOfWorkKeepsOneNumberThroughTheWholeReview() throws {
+        let book = try FieldBook()
+        var said = try answered(book)
+        said.fix["pM"] = DotFix(typed: "1.5", unit: "oz"); said.amountsAsked = true; said.amountsDone = true
+        let fixes = try XCTUnwrap(try book.dotFixes(said))
+        let numbers = fixes.rows.compactMap { $0.n }
+        XCTAssertEqual(numbers.count, fixes.rows.count, "every one has a number")
+        XCTAssertEqual(Set(numbers).count, numbers.count, "and no two share one")
+        XCTAssertTrue(numbers.allSatisfy { $0 >= 1 })
+        // The same work, the same number, on another screen.
+        let one = try XCTUnwrap(try book.dotStep(said)).one
+        for row in one.rows {
+            let there = fixes.rows.first { $0.id == row.id }
+            if let there = there { XCTAssertEqual(row.n, there.n, "work \(row.id) is one number everywhere") }
+            XCTAssertNotNil(row.n)
+        }
+        XCTAssertEqual(DotWork.numbered(4, "9:00 AM"), "#4 \u{00B7} 9:00 AM")
+        XCTAssertEqual(DotWork.numbered(nil, "9:00 AM"), "9:00 AM")
+        XCTAssertEqual(DotWork.numbered(0, "9:00 AM"), "9:00 AM")
+    }
+
+    func testATapOnTheMapOfAllTheWorkAnswersOneNumberOrNothing() {
+        let spots: [(CGPoint, String)] = [(CGPoint(x: 100, y: 100), "1"), (CGPoint(x: 140, y: 100), "2"), (CGPoint(x: 400, y: 300), "3")]
+        XCTAssertEqual(DotWork.numberTap(at: CGPoint(x: 402, y: 296), spots: spots), .one("3"))
+        XCTAssertEqual(DotWork.numberTap(at: CGPoint(x: 96, y: 100), spots: spots), .one("1"), "on number 1, and 44 points from number 2")
+        XCTAssertEqual(DotWork.numberTap(at: CGPoint(x: 120, y: 100), spots: spots), .tooClose, "between two: a wrong tick is a wrong record, so nothing is changed")
+        XCTAssertEqual(DotWork.numberTap(at: CGPoint(x: 250, y: 250), spots: spots), DotWork.NumberTap.none)
+        XCTAssertEqual(DotWork.numberTap(at: CGPoint(x: 0, y: 0), spots: []), DotWork.NumberTap.none)
+    }
+
+    func testTheNumbersTickedOnThatMapAreTheRowsTicked() {
+        var a = DotOneRow(id: "p0", what: "spot", source: "F0", sourceId: "F0", line: "", note: "", ticked: true); a.n = 1
+        var b = DotOneRow(id: "p9", what: "spot", source: "F9", sourceId: "F9", line: "", note: "", ticked: true); b.n = 2
+        var said = DotSaid()
+        XCTAssertEqual(DotWork.tickedNumbers([a, b], said), ["1", "2"])
+        said.ticks["p9"] = false                    // unticked on the map or in the list: one answer, kept in one place
+        XCTAssertEqual(DotWork.tickedNumbers([a, b], said), ["1"])
+        XCTAssertEqual(DotWork.row(numbered: "2", in: [a, b])?.id, "p9")
+        XCTAssertNil(DotWork.row(numbered: "7", in: [a, b]))
+        XCTAssertNil(DotWork.row(numbered: DotWork.allTooClose, in: [a, b]))
+        XCTAssertEqual(DotWork.allCount(1, of: 2), "1 of 2 ticked")
+    }
+
+    func testAllTheWorkOnTheMapIsEachNumberWhereHePressed() throws {
+        let book = try FieldBook()
+        let said = try answered(book)
+        let rows = try XCTUnwrap(try book.dotStep(said)).one.rows
+        guard let look = try book.dotLookAll(said) else {
+            XCTAssertTrue(rows.isEmpty, "nothing to show only when the list is empty")
+            return
+        }
+        XCTAssertTrue(look.all)
+        let pins = look.marks.filter { $0.pinned }
+        XCTAssertEqual(Set(pins.map { $0.letter }), Set(rows.compactMap { $0.n.map(String.init) }), "one number for each row, and no other")
+        XCTAssertTrue(look.marks.filter { !$0.pinned }.allSatisfy { $0.letter.isEmpty }, "a source there has an outline and no letter")
+        XCTAssertTrue(look.ties.allSatisfy { $0.count == 2 })
+    }
+
+    func testTheMapIsAskedForAgainOnlyWhenTheHubTookSomething() {
+        var tally = DotTally()
+        XCTAssertFalse(DotWork.mapAgain(tally), "nothing went: nothing new to draw")
+        tally.waiting = 4
+        XCTAssertFalse(DotWork.mapAgain(tally), "kept on the iPad with no signal: the Hub has nothing new")
+        tally.tooLate = 2
+        XCTAssertFalse(DotWork.mapAgain(tally))
+        tally.saved = 1
+        XCTAssertTrue(DotWork.mapAgain(tally), "the Hub took one: what he treated turns green now")
+    }
+
     func testHowASaveWentInHisWords() {
         let said = "You said Yes for 6 sources: 6 treated, 0 observed."
         XCTAssertEqual(DotWork.result(DotTally(saved: 10), said: said, more: false), DotResult(words: "Saved.", small: said, good: true, refused: "", more: false))
@@ -438,7 +586,7 @@ final class DotWorkTests: XCTestCase {
         var said = DotSaid()
         said.kind["c1"] = "route"; said.drains["c1"] = true; said.severalAt = 2
         let wire = said.wire
-        XCTAssertEqual(Set(wire.keys), ["product", "kind", "drains", "spotFor", "yes", "at", "bunch", "bunchEach", "fix", "slotsDone", "kindsDone", "oneDone", "severalAt", "amountsAsked", "amountsDone"])
+        XCTAssertEqual(Set(wire.keys), ["product", "kind", "drains", "spotFor", "yes", "at", "bunch", "bunchEach", "fix", "added", "tapYes", "slotsDone", "kindsDone", "oneDone", "severalAt", "amountsAsked", "amountsDone"])
         XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: wire))
         XCTAssertEqual(wire["severalAt"] as? Int, 2)
     }

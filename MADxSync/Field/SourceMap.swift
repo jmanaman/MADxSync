@@ -227,9 +227,10 @@ struct MapMark: Equatable {
     let at: CLLocationCoordinate2D
     let outline: [CLLocationCoordinate2D]
     let closed: Bool
+    var pinned = true               // false: only its outline is drawn (a source on the map of all a DOT's work)
 
     static func == (a: MapMark, b: MapMark) -> Bool {
-        a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
+        a.pinned == b.pinned && a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
     }
 }
 
@@ -247,6 +248,10 @@ struct MapLook: Equatable {
     let lon: Double
     var marks: [MapMark] = []
     var path: [[Double]] = []       // a DOT's breadcrumb: the path he walked, each lat then lon (dark, dashed)
+    // "SHOW ALL ON THE MAP" (App 25): every piece of a DOT's work at once, each as its number. No one spray is in
+    // the middle, a line joins each number to its source, and a tap on a number is an answer (DotWork.numberTap).
+    var all = false
+    var ties: [[[Double]]] = []     // each: from a number to its source, lat then lon
 }
 
 /// A letter standing on the map (or, with no letter, the spray itself).
@@ -376,6 +381,8 @@ struct SourceMap: UIViewRepresentable {
     var draft = AddDraft()          // the source he is building: its corners so far, or its point
     var onSpot: (String) -> Void = { _ in }                        // he tapped one of them
     var onMiddle: (CLLocationCoordinate2D) -> Void = { _ in }      // tells the screen what place is in the middle of the map
+    var held = false                // he is placing or being shown something: the map does not follow the truck meanwhile (Follow.swift)
+    var onFollow: (Bool) -> Void = { _ in }                        // tells the screen whether the map is following the truck
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -389,6 +396,10 @@ struct SourceMap: UIViewRepresentable {
         map.isPitchEnabled = false
         map.isRotateEnabled = false
         map.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:))))
+        // He dragged the map: it stops following the truck. (Beside the map's own drag, never in place of it.)
+        let drag = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.dragged(_:)))
+        drag.delegate = context.coordinator
+        map.addGestureRecognizer(drag)
         context.coordinator.askWhereIAm()
         return map
     }
@@ -436,9 +447,13 @@ struct SourceMap: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
 
         var owner: SourceMap
+        // THE MAP FOLLOWS THE TRUCK (Follow.swift) until he drags it away or it is taken to show him something.
+        private var following = true
+        private var foundMe = false                       // the iPad's place has been known at least once
+        private var putAt: CLLocation?                    // where the map last put him
         var drawn = -1
         var toMe = 0
         var looked: MapLook?
@@ -557,6 +572,8 @@ struct SourceMap: UIViewRepresentable {
             }
 
             // The first time there is something to show: show all of it.
+            // (Not when the map has already gone to him and is following him: he is where he wants to look.)
+            if !everFit, foundMe, following { everFit = true }
             if !everFit {
                 var all = MKMapRect.null
                 for s in shapes { all = all.union(s.box) }
@@ -669,10 +686,18 @@ struct SourceMap: UIViewRepresentable {
                     piece.title = "mark"; piece.subtitle = one.color
                     markOverlays.append(piece)
                 }
+                guard one.pinned else { continue }
                 let pin = MarkPin()
                 pin.coordinate = one.at
                 pin.letter = one.letter; pin.color = one.color
                 markPins.append(pin)
+            }
+            for tie in look.ties {
+                let ends = tie.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
+                guard ends.count == 2 else { continue }
+                let piece = MKPolyline(coordinates: ends, count: 2)
+                piece.title = "mark"; piece.subtitle = DotWork.tieColor
+                markOverlays.append(piece)
             }
             let walked = look.path.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
             if walked.count >= 2 {
@@ -680,9 +705,11 @@ struct SourceMap: UIViewRepresentable {
                 piece.title = "draft"               // (drawn as the source he is building is: dark and dashed)
                 markOverlays.append(piece)
             }
-            let spray = MarkPin()               // (no letter: the spray itself)
-            spray.coordinate = middle
-            markPins.append(spray)
+            if !look.all {
+                let spray = MarkPin()               // (no letter: the spray itself)
+                spray.coordinate = middle
+                markPins.append(spray)
+            }
             map.addOverlays(markOverlays)
             map.addAnnotations(markPins)
             // Everything in the question in view: the spray and every letter, and never closer in than about 100 yards across.
@@ -692,13 +719,16 @@ struct SourceMap: UIViewRepresentable {
             for place in walked { all = all.union(MKMapRect(origin: MKMapPoint(place), size: MKMapSize(width: 0, height: 0))) }
             let grow = max(0, least - all.size.width) / 2, growTall = max(0, least - all.size.height) / 2
             all = all.insetBy(dx: -grow, dy: -growTall)
-            let under = max(0, min(map.bounds.height * 0.6, map.bounds.height - 160))
+            // (Under an answer screen, the lower part of the map is covered. The map of all the work has only a small panel.)
+            let under = look.all ? 200 : max(0, min(map.bounds.height * 0.6, map.bounds.height - 160))
             map.setVisibleMapRect(all, edgePadding: UIEdgeInsets(top: 50, left: 50, bottom: under + 20, right: 50), animated: true)
         }
 
         /// A ticked letter is ringed green, wide; the others white.
+        /// On the map of all a DOT's work a number is green all through when ticked, and grey when not.
         private func dress(_ view: MKAnnotationView, _ pin: MarkPin) {
             let on = ticked.contains(pin.letter)
+            if looked?.all == true { view.backgroundColor = on ? UIColor(red: 0.05, green: 0.6, blue: 0.3, alpha: 1) : HubColor.ui(pin.color) }
             view.layer.borderWidth = on ? 5 : 3
             view.layer.borderColor = (on ? UIColor(red: 0, green: 0.9, blue: 0.5, alpha: 1) : UIColor.white).cgColor
             view.transform = on ? CGAffineTransform(scaleX: 1.25, y: 1.25) : .identity
@@ -839,8 +869,32 @@ struct SourceMap: UIViewRepresentable {
             map.setVisibleMapRect(all, edgePadding: UIEdgeInsets(top: 70, left: 50, bottom: 190, right: 50), animated: true)
         }
 
+        /// The map stops following the truck: he dragged it, or it went to show him something.
+        func away() {
+            guard following else { return }
+            following = false
+            tellFollow()
+        }
+
+        /// The screen is told AFTER the map has finished being brought up to date, never in the middle of it
+        /// (a screen told in the middle does not hear: the button stayed hollow after "back to me", Dec 26 2026).
+        private func tellFollow() {
+            let owner = self.owner, now = following
+            DispatchQueue.main.async { owner.onFollow(now) }
+        }
+
+        @objc func dragged(_ drag: UIPanGestureRecognizer) {
+            if drag.state == .began { away() }
+        }
+
+        func gestureRecognizer(_ one: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        /// "Back to where I am": the map goes to him, and follows him from here.
         func goToMe(on map: MKMapView) {
-            guard let here = map.userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(here) else { return }
+            if !following { following = true; tellFollow() }
+            guard let at = map.userLocation.location, CLLocationCoordinate2DIsValid(at.coordinate) else { return }
+            let here = at.coordinate
+            foundMe = true; putAt = at
             // As close as the Hub's map goes for "back to me".
             let scale = pow(2.0, (picture?.meZoom ?? 16) - 20)
             var width = Double(max(map.bounds.width, 1)) / scale
@@ -860,6 +914,16 @@ struct SourceMap: UIViewRepresentable {
             // (The mark's own recognizer usually takes the tap first. If this one did, the mark is told from here.)
             if let spot = map.hitTest(tap.location(in: map), with: nil) as? SpotView { spot.tapped?(); return }
             // While a spray is asked about, a tap on the map is about that question: a letter, or nothing.
+            if let look = looked, look.all {
+                // The map of all a DOT's work: a tap on ONE number is its answer. On two at once: nothing, and he is told.
+                let pins = look.marks.filter { $0.pinned }
+                switch DotWork.numberTap(at: tap.location(in: map), spots: pins.map { (map.convert($0.at, toPointTo: map), $0.letter) }) {
+                case .none: break
+                case .one(let number): owner.onMark(number)
+                case .tooClose: owner.onMark(DotWork.allTooClose)
+                }
+                return
+            }
             if let look = looked {
                 let point = tap.location(in: map)
                 let spots = look.marks.map { map.convert($0.at, toPointTo: map) }
@@ -1057,6 +1121,14 @@ struct SourceMap: UIViewRepresentable {
             guard let at = userLocation.location else { return }
             let acc = at.horizontalAccuracy
             owner.onHere(TapPlace(lat: at.coordinate.latitude, lon: at.coordinate.longitude, acc: acc >= 0 ? acc : nil))
+            // The map follows the truck: it slides, and never zooms (but to go to him the first time he is found).
+            guard CLLocationCoordinate2DIsValid(at.coordinate) else { return }
+            let feet = putAt.map { at.distance(from: $0) * 3.28084 } ?? 0
+            switch Follow.move(following: following, held: owner.held, found: foundMe, feet: feet) {
+            case .stay: break
+            case .first: goToMe(on: mapView)
+            case .slide: putAt = at; mapView.setCenter(at.coordinate, animated: true)
+            }
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
