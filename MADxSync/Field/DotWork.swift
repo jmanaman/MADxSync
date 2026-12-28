@@ -366,6 +366,53 @@ struct DotDayItem: Decodable, Equatable, Identifiable {
     let ties: [[[Double]]]    // from where he pressed to each source it touched
     let onId: String          // the ONE source it touched ("": it touched none, or several)
     let cands: [DotDayCand]   // the sources he may put it on: the ones it touched, then the ones close by
+    // What the card may change, as it stands now (App 29).
+    let usesProduct: Bool?    // false for an observed press: it has no product, amount or method
+    let product: String?      // the product's id ("": its slot has no name yet)
+    let amount: String?       // "2", or "" when it has none
+    let unit: String?
+    let method: String?
+    let missing: Bool?        // it should have an amount and has none
+    // A breadcrumb (App 29b).
+    let crumb: Bool?
+    let kindNow: String?      // source, route, or "" (not said on the DOT, and not said here yet)
+    let needs: Bool?          // a source whose sources the Hub has not handed over yet: they are fetched
+    let drains: Int?          // storm drains its path passed
+    let drainsSaid: Bool?     // his ONE answer for all of them (nil: not said)
+    // The products he added to it, the ones he may still add, and whether it has as many as it may.
+    let added: [DotFixAdded]?
+    let left: [String]?
+    let full: Bool?
+}
+
+/// Something to pick from on the day page's card: a product, or a slot that has no product yet.
+struct DotDayPick: Decodable, Equatable, Identifiable {
+    let id: String
+    let name: String
+}
+struct DotDaySlot: Decodable, Equatable, Identifiable {
+    let key: String           // 2026-12-26|2
+    let label: String         // Slot 2
+    var id: String { key }
+}
+
+/// WHAT HE CHANGED ON THE DAY PAGE'S CARDS (App 29): by piece of work, and the slots he named.
+struct DayFixes: Equatable {
+    var fix: [String: DotFix] = [:]
+    var slots: [String: String] = [:]          // '<day>|<slot>': product id
+    var kind: [String: String] = [:]           // a breadcrumb: source or route (App 29b)
+    var drains: [String: Bool] = [:]           // a breadcrumb: his one answer for the drains on its path
+    var added: [String: [DotAdded]] = [:]      // the products he added to a piece of work
+    var isEmpty: Bool { fix.isEmpty && slots.isEmpty && kind.isEmpty && drains.isEmpty && added.isEmpty }
+    /// As the bridge takes it.
+    var wire: String {
+        let all: [String: Any] = [
+            "fix": fix.mapValues { ["typed": $0.typed, "unit": $0.unit, "mistake": $0.mistake, "product": $0.product, "method": $0.method] as [String: Any] },
+            "product": slots, "kind": kind, "drains": drains,
+            "added": added.mapValues { $0.map { ["product": $0.product, "typed": $0.typed, "unit": $0.unit, "method": $0.method] } },
+        ]
+        return (try? JSONSerialization.data(withJSONObject: all)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
 }
 
 /// A source a piece of work may be put on.
@@ -380,6 +427,7 @@ struct DotDayCand: Decodable, Equatable {
 /// WHAT HE DID WITH A PIECE OF WORK ON THE DAY PAGE (App 27). Nothing kept for it: as the Hub worked it out.
 struct DayPlaced: Equatable {
     var source = ""           // he put it on this source
+    var more: [String] = []   // ... and on these as well: one piece of work may be on more than one source (App 29b)
     var none = false          // he looked, and it is not on a source
     // (source "" and none false: he took it off its source, and has not said more)
 }
@@ -398,6 +446,7 @@ struct DotDayCounts: Decodable, Equatable {
     let pick: Int
     let none: Int
     let route: Int
+    var mistake: Int? = nil   // marked a mistake: on the page, and left out of the save's counts
 }
 
 struct DotDayPage: Decodable, Equatable {
@@ -407,6 +456,9 @@ struct DotDayPage: Decodable, Equatable {
     let items: [DotDayItem]
     let sources: [DotDaySource]
     let counts: DotDayCounts
+    let products: [DotDayPick]?     // the district's products, for the card
+    let methods: [DotMethod]?       // the DOT's own methods
+    let unnamed: [DotDaySlot]?      // slots used that day that have no product yet
 }
 
 /// "Fix something" (App 23b): every spot treatment and breadcrumb as it stands, and what he may change.
@@ -609,9 +661,10 @@ extension DotWork {
     /// What the Hub could work out for a piece of work, and the one colour that says so on the day page.
     /// (On that page a colour means ONLY this: the district's own colours are dimmed under it.)
     enum DayState: String, CaseIterable {
-        case on, pick, none, route
+        case on, pick, none, route, mistake
         var color: String {
             switch self {
+            case .mistake: return "#3f4656"   // marked a mistake: dark, out of the way
             case .on: return "#16a34a"        // green: on a source
             case .pick: return "#f59e0b"      // amber: his to sort
             case .none: return "#8a93a6"      // grey: not on a source
@@ -624,6 +677,7 @@ extension DotWork {
             case .pick: return "\(n) to sort"
             case .none: return "\(n) not on a source"
             case .route: return n == 1 ? "1 route" : "\(n) routes"
+            case .mistake: return n == 1 ? "1 mistake" : "\(n) mistakes"
             }
         }
     }
@@ -634,22 +688,46 @@ extension DotWork {
     static func dayNow(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> (state: DayState, source: String) {
         let hub = DayState(rawValue: item.state) ?? .none
         if hub == .route { return (.route, "") }
+        if hub == .mistake { return (.mistake, "") }
         guard let did = placed[item.id] else { return (hub, hub == .on ? item.onId : "") }
         if !did.source.isEmpty, item.cands.contains(where: { $0.id == did.source }) { return (.on, did.source) }
         if did.none { return (.none, "") }
         return (item.cands.isEmpty ? .none : .pick, "")       // taken off its source: his to sort again
     }
+    /// EVERY source a piece of work is on, as it stands: the one the Hub worked out, or the ones he put it on.
+    static func daySources(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> [String] {
+        let now = dayNow(item, placed)
+        guard now.state == .on else { return [] }
+        var all = [now.source]
+        for extra in placed[item.id]?.more ?? [] where !all.contains(extra) && item.cands.contains(where: { $0.id == extra }) { all.append(extra) }
+        return all
+    }
+    /// The sources it touched: "All 3 it touched" puts it on each of them.
+    static func dayTouched(_ item: DotDayItem) -> [String] { item.cands.filter { $0.touched == true }.map { $0.id } }
+    static func dayAllWords(_ n: Int) -> String { "All \(n) it touched" }
+    static let dayAnotherWords = "Add another source"
+    static let dayAnotherHint = "Tap the other source on the map."
+    static let daySourceWords = "It is a source"
+    static let dayRouteWords = "It is a route"
+    static func dayDrainWords(_ n: Int) -> String { n == 1 ? "It passed 1 storm drain." : "It passed \(n) storm drains." }
+    static let dayDrainsYes = "Treated them"
+    static let dayDrainsNo = "Did not"
+    static let dayAddProductWords = "Add a product"
+
     /// The counts as they stand.
     static func dayCounts(_ page: DotDayPage, _ placed: [String: DayPlaced]) -> DotDayCounts {
         var n: [DayState: Int] = [:]
         for item in page.items { n[dayNow(item, placed).state, default: 0] += 1 }
-        return DotDayCounts(on: n[.on] ?? 0, pick: n[.pick] ?? 0, none: n[.none] ?? 0, route: n[.route] ?? 0)
+        return DotDayCounts(on: n[.on] ?? 0, pick: n[.pick] ?? 0, none: n[.none] ?? 0, route: n[.route] ?? 0, mistake: n[.mistake])
     }
     /// What the card says of it, as it stands.
     static func daySays(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> String {
-        guard let did = placed[item.id], (DayState(rawValue: item.state) ?? .none) != .route else { return item.says }
+        let hub = DayState(rawValue: item.state) ?? .none
+        guard let did = placed[item.id], hub != .route, hub != .mistake else { return item.says }
         let now = dayNow(item, placed)
         if now.state == .on {
+            let all = daySources(item, placed)
+            if all.count > 1 { return "On \(all.count) sources. You put it there." }
             let name = item.cands.first { $0.id == now.source }?.name ?? ""
             return "On " + (name.isEmpty ? "a source" : name) + ". You put it there."
         }
@@ -660,6 +738,11 @@ extension DotWork {
     /// with none picked, all of them at full strength.
     static func dayPinStrength(picked: Bool, anyPicked: Bool) -> CGFloat { picked || !anyPicked ? 1 : 0.3 }
     static let dayTapSourceWords = "Tap one of the lit sources on the map."
+    /// A breadcrumb the DOT was not told the kind of: nothing is worked out for it until he says (no guessing).
+    static func dayUnsaid(_ item: DotDayItem) -> Bool { item.crumb == true && (item.kindNow ?? "").isEmpty }
+    static let dayWhichWords = "Tap which it was:"
+    /// Is there a source on the map he can tap for it, as it stands?
+    static func dayCanPlace(_ item: DotDayItem) -> Bool { !dayUnsaid(item) && item.needs != true && !item.cands.isEmpty }
     static let dayNotOnWords = "Not on a source"
     static let dayTakeOffWords = "Take it off this source"
     static let dayUndoWords = "Undo"
@@ -673,7 +756,7 @@ extension DotWork {
     }
     /// The counts under the map, the ones that are not nothing.
     static func dayCounts(_ c: DotDayCounts) -> [DayCount] {
-        [(DayState.on, c.on), (.pick, c.pick), (.none, c.none), (.route, c.route)].filter { $0.1 > 0 }.map { DayCount(state: $0.0, words: $0.0.words($0.1)) }
+        [(DayState.on, c.on), (.pick, c.pick), (.none, c.none), (.route, c.route), (.mistake, c.mistake ?? 0)].filter { $0.1 > 0 }.map { DayCount(state: $0.0, words: $0.0.words($0.1)) }
     }
     static func dayTitle(_ page: DotDayPage) -> String {
         page.label + " \u{00B7} " + (page.items.count == 1 ? "1 piece of work" : "\(page.items.count) pieces of work")
@@ -694,6 +777,15 @@ extension DotWork {
     static func daySaidWords(_ c: DotDayCounts) -> String {
         let off = c.pick + c.none
         return [c.on > 0 ? "\(c.on) on a source." : "", off > 0 ? "\(off) not on a source." : ""].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+    // ---- the card's changes (App 29) ----
+    static let dayChangeWords = "Change"
+    static let dayNotMistakeWords = "Not a mistake"
+    static func daySlotWords(_ slot: DotDaySlot) -> String { slot.label + " has no product. Tap to pick it." }
+    /// The numbers that should have an amount and have none: "No amount on #8, #12." ("" none).
+    static func dayMissing(_ page: DotDayPage) -> String {
+        let all = page.items.filter { $0.missing == true }.map { "#\($0.n)" }
+        return all.isEmpty ? "" : "No amount on " + all.joined(separator: ", ") + ". Tap it, then Change."
     }
     static let dayQuestionsWords = "Answer the questions instead"
     static let dayDoneWords = "Done"

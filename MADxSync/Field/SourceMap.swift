@@ -454,6 +454,7 @@ struct SourceMap: UIViewRepresentable {
             c.ticked = ticked
             c.showTicks(on: map)
         }
+        c.raiseDay(on: map)             // (the day page's pieces stay over anything just drawn)
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
@@ -688,10 +689,11 @@ struct SourceMap: UIViewRepresentable {
             guard CLLocationCoordinate2DIsValid(middle) else { return }
             if look.day {
                 // A dark sheet over the ground and the district's colours, under everything of the day's.
-                var corners = [CLLocationCoordinate2D(latitude: middle.latitude - 1, longitude: middle.longitude - 1),
-                               CLLocationCoordinate2D(latitude: middle.latitude - 1, longitude: middle.longitude + 1),
-                               CLLocationCoordinate2D(latitude: middle.latitude + 1, longitude: middle.longitude + 1),
-                               CLLocationCoordinate2D(latitude: middle.latitude + 1, longitude: middle.longitude - 1)]
+                // Sized to the day's own work and a little over a mile round it. (A sheet a hundred miles wide was not
+                // drawn at all once he had zoomed close in, Dec 27 2026: the ground came back at full strength.)
+                let box = Coordinator.veil(round: look.marks.filter { $0.pinned }.map { $0.at }, or: middle)
+                var corners = [CLLocationCoordinate2D(latitude: box.south, longitude: box.west), CLLocationCoordinate2D(latitude: box.south, longitude: box.east),
+                               CLLocationCoordinate2D(latitude: box.north, longitude: box.east), CLLocationCoordinate2D(latitude: box.north, longitude: box.west)]
                 let veil = MKPolygon(coordinates: &corners, count: corners.count)
                 veil.title = "veil"
                 markOverlays.append(veil)
@@ -804,6 +806,14 @@ struct SourceMap: UIViewRepresentable {
                 if far <= reach, best == nil || far < (best?.1 ?? 0) { best = (mark.letter, far) }
             }
             return best?.0
+        }
+
+        /// The day page's dark sheet: the box round all the day's work, and `margin` degrees more on every side.
+        nonisolated static func veil(round places: [CLLocationCoordinate2D], or middle: CLLocationCoordinate2D, margin: Double = 0.02)
+            -> (south: Double, west: Double, north: Double, east: Double) {
+            let all = places.isEmpty ? [middle] : places
+            let lats = all.map { $0.latitude }, lons = all.map { $0.longitude }
+            return ((lats.min() ?? 0) - margin, (lons.min() ?? 0) - margin, (lats.max() ?? 0) + margin, (lons.max() ?? 0) + margin)
         }
 
         /// The two colours a choice on the day page carries, "inside|edge" (one colour: both).
@@ -1002,6 +1012,24 @@ struct SourceMap: UIViewRepresentable {
             let scale = Double(map.bounds.width) / map.visibleMapRect.size.width
             let found = MapShape.hit(at, in: shapes, reach: 22.0 / scale, zoom: zoom, showFrom: picture?.showFrom ?? [:])
             owner.picked = found
+        }
+
+        // THE DAY PAGE STAYS ON TOP (App 29c, Dec 27 2026). The map draws the district's sources again by itself
+        // (new data from the Hub, a zoom that shows or hides small ones), and what is added last is drawn on top:
+        // the sources came back over the day page's dark sheet at full strength, seconds after it opened. So each
+        // time anything is added to the map while the day page is up, the page's own pieces are put back on top.
+        func mapView(_ mapView: MKMapView, didAdd renderers: [MKOverlayRenderer]) { raiseDay(on: mapView) }
+
+        func raiseDay(on map: MKMapView) {
+            guard looked?.day == true, !markOverlays.isEmpty else { return }
+            guard !Coordinator.onTop(markOverlays.map { ObjectIdentifier($0 as AnyObject) }, of: map.overlays.map { ObjectIdentifier($0 as AnyObject) }) else { return }
+            map.removeOverlays(markOverlays)
+            map.addOverlays(markOverlays)
+        }
+
+        /// Are these the last pieces of all, in this order? (Then they are drawn over everything else.)
+        nonisolated static func onTop(_ mine: [ObjectIdentifier], of all: [ObjectIdentifier]) -> Bool {
+            mine.count <= all.count && Array(all.suffix(mine.count)) == mine
         }
 
         // ---- the map asks how to draw each piece ----

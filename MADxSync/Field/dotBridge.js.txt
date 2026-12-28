@@ -115,6 +115,17 @@ var MADxDot = (function () {
     }
     var numbersKept = null;
 
+    // The day page's "choices": the names the DOT's slots already have (last time's), the slots he named on the page,
+    // and what he changed on a card, each taken as the review takes it (choicesOf).
+    function dayChoices(fixText) {
+        var said = (fixText ? JSON.parse(fixText) : null) || {};
+        var product = DotReview.filledIn(planOf(blank()), held.slot_names, held.products || []);
+        Object.keys(said.product || {}).forEach(function (k) { if (said.product[k]) product[k] = String(said.product[k]); });
+        // (App 29b) and: a breadcrumb he said is a source or a route, his one answer for the drains on its path, and the
+        // products he added to a piece of work.
+        return choicesOf({ fix: said.fix || {}, product: product, kind: said.kind || {}, drains: said.drains || {}, added: said.added || {} });
+    }
+
     // EVERY PIECE OF WORK HAS A NUMBER (App 25, Dec 26 2026): 1, 2, 3 in the order he did them, through the whole
     // of the DOT's log. The same number on every screen and on the map, so he can look away and find his place again.
     // A number is the work's; the letters (A, B, C) are the sources'.
@@ -455,9 +466,13 @@ var MADxDot = (function () {
         //   'route'  a breadcrumb he said was a fog / WALS route: it turns no source green
         // THIS BUILD ONLY SHOWS. Nothing here is an answer, nothing is saved, and the review's questions are untouched.
         // key: the day to show ("" the newest). Gives { days: [{ key, label, count }], key, label, items, sources, counts }.
-        day: function (key) {
+        // (App 29) fixText: what he changed on the page's card, { fix: { work id: { typed, unit, product, method, mistake } },
+        // product: { '<day>|<slot>': product id } }: a slot he named there. Taken as the review takes a fix (choicesOf):
+        // only what he really changed is one. A piece of work he marked a mistake is 'mistake': on the page, and left out.
+        day: function (key, fixText) {
             if (!held) return 'null';
             var map = held.sources || {}, pick = DotReview.pickFeet(held), num = numbers(), products = held.products || [];
+            var choices = dayChoices(fixText);
             var good = function (p) { return Array.isArray(p) && p.length >= 2 && isFinite(Number(p[0])) && isFinite(Number(p[1])); };
             var work = [];
             (held.presses || []).forEach(function (p) {
@@ -501,6 +516,7 @@ var MADxDot = (function () {
             };
             var items = byDay[chosen].map(function (w) {
                 var mid = w.points[Math.floor(w.points.length / 2)], crumb = w.what === 'breadcrumb';
+                var eff = DotReview.effective(w.rec, choices), slotN = Number(w.rec.slot) >= 1 && Number(w.rec.slot) <= 8 ? Number(w.rec.slot) : 0;
                 var out = { id: w.id, n: num[w.id] || 0, what: w.what, at: mid, path: crumb ? w.points : [], state: 'none', on: '', onId: '', near: [], ties: [], drains: 0, cands: [], hits: [], crumb: crumb, kindSaid: '' };
                 // (App 27) THE SOURCES HE MAY PUT IT ON: the ones it touched, then the ones close by, nearest first.
                 // Each with the corner of it nearest to where he was, for the line from the number to it.
@@ -511,13 +527,39 @@ var MADxDot = (function () {
                 };
                 var slot = crumb || w.what === 'spot' ? w.rec.slot : null;
                 out.line = [w.what === 'breadcrumb' ? 'Breadcrumb' : w.what === 'observed' ? 'Observed' : 'Spot treatment', DotReview.timeText(w.time, false),
-                            w.what === 'observed' ? '' : DotReview.productName(w.day, slot, { product: DotReview.filledIn(planOf(blank()), held.slot_names, products) }, products, w.id),
-                            DotReview.amountText(w.rec), DotReview.methodText(w.rec.method)].filter(Boolean).join(' \u00b7 ');
-                var kind = crumb ? (w.rec.kind === 'source' || w.rec.kind === 'route' ? w.rec.kind : null) : 'source';
+                            w.what === 'observed' ? '' : DotReview.productName(w.day, slot, choices, products, w.id),
+                            DotReview.amountText(eff), DotReview.methodText(eff.method)].filter(Boolean).join(' \u00b7 ');
+                // What the card may change, as it stands now.
+                out.usesProduct = w.what !== 'observed';
+                out.slot = slotN;
+                // (App 29b) the products he added to it, and the ones he may still add.
+                var mine = out.usesProduct ? DotReview.addedTo({ id: w.id, day: w.day, slot: slotN }, choices) : [];
+                var own = (choices.fix[w.id] || {}).product || choices.product[w.day + '|' + slotN] || '';
+                out.added = mine.map(function (a) { var p = products.filter(function (x) { return x.id === a.product; })[0]; return { product: a.product, name: p ? String(p.name) : 'A product', amount: DotReview.splitText(a.amount, a.unit, 1) }; });
+                out.left = products.filter(function (p) { return p.id !== own && !mine.some(function (a) { return a.product === p.id; }); }).map(function (p) { return String(p.id); });
+                out.full = mine.length >= DotReview.ADD_MOST;
+                out.product = String(((choices.fix[w.id] || {}).product) || choices.product[w.day + '|' + slotN] || '');
+                out.amount = eff.amount_said === true && isFinite(Number(eff.amount)) ? String(Number(Number(eff.amount).toFixed(2))) : '';
+                out.unit = String(eff.unit || ''); out.method = String(eff.method || '');
+                out.missing = out.usesProduct && DotReview.amountText(eff) === 'amount not said';
+                if (eff.mistake === true) { out.state = 'mistake'; out.says = 'Marked a mistake. It will not be counted.'; out.missing = false; counts.mistake = (counts.mistake || 0) + 1; return out; }
+                // A breadcrumb is a source or a route: what he said on the page, else what he said on the DOT, else NOT SAID.
+                var told = choices.kind[w.id] === 'source' || choices.kind[w.id] === 'route' ? choices.kind[w.id] : null;
+                var kind = crumb ? (told || (w.rec.kind === 'source' || w.rec.kind === 'route' ? w.rec.kind : null)) : 'source';
+                out.kindNow = crumb ? (kind || '') : '';
+                // Not said: his to say, on its card. Nothing is worked out for it until he does (no guessing).
+                if (crumb && kind === null) { out.state = 'pick'; out.says = 'The DOT was not told if this was a source or a route.'; counts.pick++; return out; }
+                // A source whose sources the Hub has not handed over yet (it was a route, or not said): they are fetched.
+                if (crumb && kind === 'source' && w.rec.sources_looked_up !== true) { out.needs = true; out.state = 'pick'; out.says = 'Getting its sources\u2026'; counts.pick++; return out; }
                 if (kind === 'route') { out.state = 'route'; out.says = 'A fog / WALS route. It turns no source green.'; counts.route++; return out; }
                 var hit = DotReach.touched({ points: w.points, reachFeet: w.rec.reach_ft }, map);
                 // A breadcrumb can pass dozens of drains: they are counted here, never each joined to it.
-                if (crumb) { out.drains = hit.filter(function (h) { return h.type === 'sd'; }).length; hit = hit.filter(function (h) { return h.type !== 'sd'; }); }
+                if (crumb) {
+                    out.drainIds = hit.filter(function (h) { return h.type === 'sd'; }).map(function (h) { return String(h.id); });
+                    out.drains = out.drainIds.length; hit = hit.filter(function (h) { return h.type !== 'sd'; });
+                    var ds = choices.drains[w.id];
+                    if (ds === true || ds === false) out.drainsSaid = ds;
+                }
                 var tie = function (s) { var shape = keep(s, hit.length === 1 ? 'on' : 'pick'); if (shape) out.ties.push([mid, nearest(mid, shape.points)]); };
                 var close = pick > 0 ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 6) : [];
                 hit.forEach(offer); close.forEach(offer);
@@ -545,7 +587,12 @@ var MADxDot = (function () {
                 if (out.drains > 0) out.says += ' It passed ' + out.drains + (out.drains === 1 ? ' storm drain.' : ' storm drains.');
                 return out;
             });
+            // The slots used that day that have no product yet: he names them on the page.
+            var unnamed = [];
+            planOf(blank()).days.forEach(function (d) { if (d.key === chosen) d.slots.forEach(function (s) { if (s.slot >= 1 && !choices.product[s.key]) unnamed.push({ key: s.key, label: 'Slot ' + s.slot }); }); });
             return JSON.stringify({
+                products: products.map(function (p) { return { id: String(p.id), name: String(p.name) }; }),
+                methods: DotReview.METHODS.map(function (m) { return { id: m, name: DotReview.methodText(m) }; }), unnamed: unnamed,
                 days: keys.map(function (k) { return { key: k, label: DotReview.dayLabel(k), count: byDay[k].length }; }),
                 key: chosen, label: DotReview.dayLabel(chosen), items: items,
                 sources: Object.keys(sources).map(function (id) { return sources[id]; }), counts: counts
@@ -559,29 +606,44 @@ var MADxDot = (function () {
         //            No for every other source it touched. Work left "to sort" is on no source: No to what it touched.
         //   slots:   the products the DOT's slots already have names for (last time's): none is asked for here.
         // Gives { sends: [...], on, off }: on / off are the counts the Save button showed him.
-        daySends: function (key, placedText) {
+        //   (App 29) what he changed on the card goes with it, as the review sends a fix: product, amount, method, a mistake.
+        daySends: function (key, placedText, fixText) {
             if (!held) return 'null';
-            var page = JSON.parse(this.day(key));
+            var page = JSON.parse(this.day(key, fixText)), choices = dayChoices(fixText);
             if (!page) return 'null';
-            var placed = JSON.parse(placedText) || {}, work = [], sources = [], on = 0, off = 0;
+            var placed = JSON.parse(placedText) || {}, work = [], sources = [], added = [], on = 0, off = 0;
             page.items.forEach(function (item) {
-                var line = { id: item.id }, did = placed[item.id], chosen = '';
+                var line = { id: item.id }, did = placed[item.id], chosen = [], f = choices.fix[item.id] || {};
+                var can = function (id) { return item.cands.some(function (c) { return c.id === id; }); };
+                if (f.product) line.product = f.product;
+                if (f.amount !== undefined && f.amount !== null) { line.amount = f.amount; line.unit = f.unit; }
+                if (f.method) line.method = f.method;
+                if (f.mistake === true) { line.mistake = true; work.push(line); return; }      // a mistake: on no source, and not counted
+                if (item.crumb && item.kindNow) line.kind = item.kindNow;          // as the review sends it: what he said, else the DOT's
                 if (item.state !== 'route') {
-                    if (did) { if (did.source && item.cands.some(function (c) { return c.id === did.source; })) chosen = did.source; }
-                    else if (item.state === 'on') chosen = item.onId;
+                    // (App 29b) ONE PIECE OF WORK MAY BE ON MORE THAN ONE SOURCE: the first he put it on, and any more.
+                    if (did) { if (did.source && can(did.source)) { chosen = [did.source]; (did.more || []).forEach(function (m) { if (can(m) && chosen.indexOf(m) < 0) chosen.push(m); }); } }
+                    else if (item.state === 'on') chosen = [item.onId];
                 }
-                if (chosen) {
-                    var to = item.cands.filter(function (c) { return c.id === chosen; })[0];
-                    sources.push({ id: item.id, source_id: chosen, source_type: to.type, treated: true });
-                    if (item.crumb && item.kindSaid !== 'source') line.kind = 'source';
-                    on++;
-                } else if (item.state !== 'route') off++;
-                item.hits.forEach(function (h) { if (h.id !== chosen) sources.push({ id: item.id, source_id: h.id, source_type: h.type, treated: false }); });
+                chosen.forEach(function (id) {
+                    var to = item.cands.filter(function (c) { return c.id === id; })[0];
+                    sources.push({ id: item.id, source_id: id, source_type: to.type, treated: true });
+                });
+                if (chosen.length) on++; else if (item.state !== 'route') off++;
+                (item.hits || []).forEach(function (h) { if (chosen.indexOf(h.id) < 0) sources.push({ id: item.id, source_id: h.id, source_type: h.type, treated: false }); });
+                // A breadcrumb's storm drains: his ONE answer for all of them. Yes: each drain it passed is a Yes.
+                if (item.crumb && item.kindNow === 'source' && (item.drainsSaid === true || item.drainsSaid === false)) {
+                    line.drains = item.drainsSaid;
+                    if (item.drainsSaid) (item.drainIds || []).forEach(function (id) { sources.push({ id: item.id, source_id: id, source_type: 'sd', treated: true }); });
+                }
+                if (item.usesProduct) DotReview.addedTo({ id: item.id, day: page.key, slot: item.slot }, choices).forEach(function (a) {
+                    added.push(Object.assign({ id: item.id, product: a.product, amount: a.amount, unit: a.unit }, a.method ? { method: a.method } : {}));
+                });
                 work.push(line);
             });
-            var plan = planOf(blank()), named = DotReview.filledIn(plan, held.slot_names, held.products || []), slots = [];
+            var plan = planOf(blank()), named = choices.product, slots = [];
             plan.days.forEach(function (d) { if (d.key === page.key) d.slots.forEach(function (s) { if (named[s.key]) slots.push({ day: d.key, slot: s.slot, product: named[s.key] }); }); });
-            return JSON.stringify({ sends: DotReview.sends({ slots: slots, work: work, sources: sources, added: [] }), on: on, off: off });
+            return JSON.stringify({ sends: DotReview.sends({ slots: slots, work: work, sources: sources, added: added }), on: on, off: off });
         },
         // The sources for breadcrumbs he changed from route to source, added to the work held here. gotText: the Hub's
         // answer to dot_review_data asked with also_source (as it came). (The review's own fetchSourcesFor.)

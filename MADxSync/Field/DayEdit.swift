@@ -1,0 +1,189 @@
+//
+//  DayEdit.swift
+//  MADxSync
+//
+//  THE DAY PAGE'S CARD, OPENED TO CHANGE A PIECE OF WORK (App 29, Dec 27 2026).
+//
+//  One piece of work: its product, how much, the unit and the method, or "This was a
+//  mistake". The same things the review's "Fix something" changes, with the same rules
+//  (the bridge takes them as the review takes a fix: only what he really changed is one,
+//  and the DOT's own row is never written over).
+//
+//  A sheet, so the keyboard never covers what he is typing. It keeps nothing: Done hands
+//  what he set back to the page.
+//
+
+import SwiftUI
+
+struct DayEditSheet: View {
+    let item: DotDayItem
+    let products: [DotDayPick]
+    let methods: [DotMethod]
+    let amount: (String) -> String            // a typed amount as the review takes it ("": not an amount)
+    let done: (DotFix) -> Void
+    let mistake: () -> Void
+    let cancel: () -> Void
+
+    @State var fix: DotFix
+    @State private var bad = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(DotWork.numbered(item.n, item.line)).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                if !products.isEmpty {
+                    chooser(DotWork.productHint, shown: products.first { $0.id == fix.product }?.name ?? DotWork.pickProductWords,
+                            options: products.map { DotChoice(id: $0.id, name: $0.name) }, id: "day-e-product") { fix.product = $0 }
+                }
+                HStack(spacing: 10) {
+                    TextField(DotWork.amountHint, text: $fix.typed)
+                        .keyboardType(.decimalPad).font(.system(size: 18, weight: .semibold)).foregroundColor(FieldLook.text)
+                        .padding(.horizontal, 12).frame(minHeight: 50)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+                        .accessibilityIdentifier("day-e-amount")
+                    chooser(DotWork.unitHint, shown: fix.unit.isEmpty ? DotWork.unitHint : fix.unit, options: units, id: "day-e-unit") { fix.unit = $0 }
+                }
+                chooser(DotWork.methodHint, shown: methods.first { $0.id == fix.method }?.name ?? fix.method.replacingOccurrences(of: "_", with: " "),
+                        options: methods.map { DotChoice(id: $0.id, name: $0.name) }, id: "day-e-method") { fix.method = $0 }
+                if !bad.isEmpty { Text(bad).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad) }
+                Button(action: save) {
+                    Text("Done").font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
+                        .frame(maxWidth: .infinity, minHeight: 54).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .accessibilityIdentifier("day-e-done")
+                HStack {
+                    Button(action: mistake) {
+                        Text(DotWork.mistakeWords).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.bad).frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("day-e-mistake")
+                    Spacer()
+                    Button(action: cancel) {
+                        Text("Cancel").font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.go).frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("day-e-cancel")
+                }
+            }
+            .padding(20).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .background(FieldLook.back.ignoresSafeArea())
+    }
+
+    /// Done: an amount that is an amount, with its unit (or none of either: it had none and he gave none).
+    private func save() {
+        let typed = fix.typed.trimmingCharacters(in: .whitespaces)
+        switch DayEdit.check(typed: typed, unit: fix.unit, amount: amount) {
+        case .badAmount: bad = DotWork.badAmountWords
+        case .noUnit: bad = DotWork.pickUnitWords
+        case .good: done(fix)
+        case .noProduct: break          // (never from check: a product is not required to change an amount)
+        }
+    }
+
+    /// The Hub's one list of units, and the work's own if it is not on it.
+    private var units: [DotChoice] {
+        (Finish.units.contains(fix.unit) || fix.unit.isEmpty ? Finish.units : Finish.units + [fix.unit]).map { DotChoice(id: $0, name: $0) }
+    }
+
+    private func chooser(_ label: String, shown: String, options: [DotChoice], id: String, pick: @escaping (String) -> Void) -> some View {
+        Menu {
+            ForEach(options) { option in Button(option.name) { pick(option.id) } }
+        } label: {
+            HStack {
+                Text(shown).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.down").font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.quiet)
+            }
+            .padding(.horizontal, 12).frame(minHeight: 50)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+        }
+        .accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+}
+
+/// ADD A PRODUCT to one piece of work, beside its own (App 29b): an oil with a larvicide. The amount is what he used
+/// IN ALL. As the review's "Add a product": up to DotWork.addMost of them, never the work's own product twice.
+struct DayAddSheet: View {
+    let item: DotDayItem
+    let products: [DotDayPick]                // the ones he may still add
+    let amount: (String) -> String
+    let done: (DotAdded) -> Void
+    let cancel: () -> Void
+
+    @State var add: DotAdded
+    @State private var bad = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(DotWork.addTitle).font(.system(size: 21, weight: .bold)).foregroundColor(FieldLook.text)
+                Text(DotWork.numbered(item.n, item.line)).font(.system(size: 15)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
+                Menu {
+                    ForEach(products) { p in Button(p.name) { add.product = p.id } }
+                } label: { box(products.first { $0.id == add.product }?.name ?? DotWork.pickProductWords) }
+                .accessibilityIdentifier("day-a-product")
+                HStack(spacing: 10) {
+                    TextField(DotWork.totalHint, text: $add.typed)
+                        .keyboardType(.decimalPad).font(.system(size: 18, weight: .semibold)).foregroundColor(FieldLook.text)
+                        .padding(.horizontal, 12).frame(minHeight: 50)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+                        .accessibilityIdentifier("day-a-amount")
+                    Menu {
+                        ForEach(Finish.units, id: \.self) { u in Button(u) { add.unit = u } }
+                    } label: { box(add.unit.isEmpty ? DotWork.unitHint : add.unit) }
+                    .accessibilityIdentifier("day-a-unit")
+                }
+                if !bad.isEmpty { Text(bad).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad) }
+                Button(action: save) {
+                    Text(DotWork.addItWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
+                        .frame(maxWidth: .infinity, minHeight: 54).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .accessibilityIdentifier("day-a-done")
+                Button(action: cancel) {
+                    Text("Cancel").font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.go).frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("day-a-cancel")
+            }
+            .padding(20).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .background(FieldLook.back.ignoresSafeArea())
+    }
+
+    private func save() {
+        switch DayEdit.checkAdd(add, amount: amount) {
+        case .noProduct: bad = DotWork.pickProductWords
+        case .badAmount: bad = DotWork.badAmountWords
+        case .noUnit: bad = DotWork.pickUnitWords
+        case .good: done(add)
+        }
+    }
+
+    private func box(_ words: String) -> some View {
+        HStack {
+            Text(words).font(.system(size: 17, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1)
+            Spacer()
+            Image(systemName: "chevron.down").font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.quiet)
+        }
+        .padding(.horizontal, 12).frame(minHeight: 50)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+    }
+}
+
+/// What Done may take, as plain code a test can read.
+enum DayEdit {
+    enum Check: Equatable { case good, badAmount, noUnit, noProduct }
+
+    /// An added product needs all three: which product, how much in all, and the unit.
+    static func checkAdd(_ add: DotAdded, amount: (String) -> String) -> Check {
+        if add.product.isEmpty { return .noProduct }
+        if amount(add.typed.trimmingCharacters(in: .whitespaces)).isEmpty { return .badAmount }
+        return add.unit.isEmpty ? .noUnit : .good
+    }
+
+    /// Nothing typed: good (he changed something else, and the amount is left as it was).
+    /// Something typed: it must be an amount the review takes, and it must have a unit.
+    static func check(typed: String, unit: String, amount: (String) -> String) -> Check {
+        if typed.isEmpty { return .good }
+        if amount(typed).isEmpty { return .badAmount }
+        return unit.isEmpty ? .noUnit : .good
+    }
+}

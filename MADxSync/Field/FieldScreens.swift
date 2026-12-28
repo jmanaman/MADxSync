@@ -154,6 +154,8 @@ struct FieldMapScreen: View {
     @ObservedObject var store: FieldStore
     @ObservedObject var units: UnitStore
     @State private var toMe = 0
+    @State private var dayAddFor: DotDayItem?        // ... and the one he is adding a product to (App 29b)
+    @State private var dayEdit: DotDayItem?          // the day page: the piece of work whose card is open to change (App 29)
     @State private var following = true              // the map is following the truck (Field/Follow.swift)
     @State private var zoom = 0.0
     @State private var signOutArmed = false
@@ -334,6 +336,23 @@ struct FieldMapScreen: View {
         .task { await store.askDot(units.lastDot) }
         // (He swiped the review away with a save's result still on it: the same as Finish.)
         .onChange(of: dotOpen) { _, open in if !open && store.dotResult != nil { Task { await store.dotFinish(units.lastDot) } } }
+        .sheet(item: $dayAddFor) { item in
+            DayAddSheet(item: item, products: (store.dotDay?.products ?? []).filter { (item.left ?? []).contains($0.id) },
+                        amount: { store.dotAmount($0) },
+                        done: { added in store.dayAdd(item.id, added); dayAddFor = nil },
+                        cancel: { dayAddFor = nil },
+                        add: DotAdded(product: "", typed: "", unit: item.unit ?? "", method: ""))
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $dayEdit) { item in
+            DayEditSheet(item: item, products: store.dotDay?.products ?? [], methods: store.dotDay?.methods ?? [],
+                         amount: { store.dotAmount($0) },
+                         done: { fix in store.dayChange(item.id, to: fix); dayEdit = nil },
+                         mistake: { store.dayMistake(item.id, true); dayEdit = nil },
+                         cancel: { dayEdit = nil },
+                         fix: store.dayFix(item))
+                .presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $dotOpen) {
             DotSheet(store: store, close: { dotOpen = false }, showMap: { work in
                 // The question steps aside and the map shows that piece of work; one button brings the question back.
@@ -434,6 +453,21 @@ struct FieldMapScreen: View {
                 }
             }
             .accessibilityIdentifier("day-counts")
+            // A slot the DOT used that day with no product yet: he names it here, once, for all the work in it.
+            ForEach(page.unnamed ?? []) { slot in
+                Menu {
+                    ForEach(page.products ?? []) { product in Button(product.name) { store.dayName(slot: slot.key, product: product.id) } }
+                } label: {
+                    Text(DotWork.daySlotWords(slot)).font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.bad)
+                        .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.bad, lineWidth: 1.5))
+                }
+                .accessibilityIdentifier("day-slot-" + slot.key)
+            }
+            if !DotWork.dayMissing(page).isEmpty {
+                Text(DotWork.dayMissing(page)).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("day-missing")
+            }
             if !store.dotAllSaid.isEmpty {
                 Text(store.dotAllSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
             } else if let item = store.dayItem {
@@ -475,25 +509,86 @@ struct FieldMapScreen: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(DotWork.numbered(item.n, item.line)).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
             Text(DotWork.daySays(item, store.dayPlaced)).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-            if now.state == .pick {
+            // (Only when there IS a source to tap. A breadcrumb the DOT was not told the kind of has none yet:
+            //  its card asks which it was, and nothing else, until he says.)
+            if now.state == .pick && DotWork.dayCanPlace(item) {
                 Text(DotWork.dayTapSourceWords).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
             }
-            HStack(spacing: 8) {
-                if now.state == .pick { dayButton(DotWork.dayNotOnWords, id: "day-not-on") { store.dayNotOnSource() } }
-                if now.state == .on { dayButton(DotWork.dayTakeOffWords, id: "day-take-off") { store.dayTakeOff() } }
-                if did != nil { dayButton(DotWork.dayUndoWords, id: "day-undo") { store.dayUndo() } }
+            if DotWork.dayUnsaid(item) {
+                Text(DotWork.dayWhichWords).font(.system(size: 16, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
+                HStack(spacing: 8) {
+                    dayButton(DotWork.daySourceWords, id: "day-kind-source", on: true) { store.dayKind(item.id, "source") }
+                    dayButton(DotWork.dayRouteWords, id: "day-kind-route", on: true) { store.dayKind(item.id, "route") }
+                }
             }
+            HStack(spacing: 8) {
+                if now.state == .pick && !DotWork.dayUnsaid(item) { dayButton(DotWork.dayNotOnWords, id: "day-not-on") { store.dayNotOnSource() } }
+                if now.state == .on { dayButton(DotWork.dayTakeOffWords, id: "day-take-off") { store.dayTakeOff() } }
+                if did != nil && now.state != .mistake { dayButton(DotWork.dayUndoWords, id: "day-undo") { store.dayUndo() } }
+                // Its product, amount and method, or a mistake (App 29). An observed press has none of the three.
+                if now.state == .mistake {
+                    dayButton(DotWork.dayNotMistakeWords, id: "day-not-mistake") { store.dayMistake(item.id, false) }
+                } else if item.usesProduct == true {
+                    dayButton(DotWork.dayChangeWords, id: "day-change") { dayEdit = item }
+                } else {
+                    dayButton(DotWork.mistakeWords, id: "day-mistake") { store.dayMistake(item.id, true) }
+                }
+            }
+            if now.state != .mistake { dayMore(item, now.state) }
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(uiColor: HubColor.ui(now.state.color)), lineWidth: 2))
         .accessibilityIdentifier("day-picked")
     }
-    private func dayButton(_ words: String, id: String, _ tap: @escaping () -> Void) -> some View {
+    private func dayButton(_ words: String, id: String, on: Bool = false, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) {
-            Text(words).font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.text)
-                .padding(.horizontal, 12).frame(minHeight: 44).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+            Text(words).font(.system(size: 15, weight: .bold)).foregroundColor(on ? FieldLook.onGo : FieldLook.text).lineLimit(1).minimumScaleFactor(0.75)
+                .padding(.horizontal, 12).frame(minHeight: 44).background(on ? FieldLook.go : Color.clear).clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: on ? 0 : 1))
         }
         .accessibilityIdentifier(id)
+    }
+
+    /// The rest of the card (App 29b): more than one source, a breadcrumb's kind and its storm drains, added products.
+    @ViewBuilder private func dayMore(_ item: DotDayItem, _ state: DotWork.DayState) -> some View {
+        let touched = DotWork.dayTouched(item)
+        let onNow = DotWork.daySources(item, store.dayPlaced)
+        // ONE PIECE OF WORK MAY BE ON MORE THAN ONE SOURCE: a path walked along three, and all three treated.
+        if state == .pick && touched.count > 1 {
+            dayButton(DotWork.dayAllWords(touched.count), id: "day-all") { store.dayAllTouched() }
+        }
+        if state == .on && item.cands.contains(where: { !onNow.contains($0.id) }) {
+            if store.dayAdding {
+                Text(DotWork.dayAnotherHint).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
+            } else {
+                dayButton(DotWork.dayAnotherWords, id: "day-another") { store.dayAddAnother() }
+            }
+        }
+        // A breadcrumb: a source or a route, and his one answer for the storm drains on its path.
+        if item.crumb == true && !DotWork.dayUnsaid(item) {       // (not said yet: the card's top asks, with both buttons bright)
+            HStack(spacing: 8) {
+                dayButton(DotWork.daySourceWords, id: "day-kind-source", on: item.kindNow == "source") { store.dayKind(item.id, "source") }
+                dayButton(DotWork.dayRouteWords, id: "day-kind-route", on: item.kindNow == "route") { store.dayKind(item.id, "route") }
+            }
+            if item.kindNow == "source", let drains = item.drains, drains > 0 {
+                HStack(spacing: 8) {
+                    Text(DotWork.dayDrainWords(drains)).font(.system(size: 15)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
+                    dayButton(DotWork.dayDrainsYes, id: "day-drains-yes", on: item.drainsSaid == true) { store.dayDrains(item.id, item.drainsSaid == true ? nil : true) }
+                    dayButton(DotWork.dayDrainsNo, id: "day-drains-no", on: item.drainsSaid == false) { store.dayDrains(item.id, item.drainsSaid == false ? nil : false) }
+                }
+            }
+        }
+        // The products he added to it, beside its own.
+        ForEach(item.added ?? [], id: \.product) { one in
+            HStack(spacing: 8) {
+                Text("+ " + one.name + " " + one.amount).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1)
+                Spacer(minLength: 0)
+                dayButton(DotWork.takeOffWords, id: "day-product-off-" + one.product) { store.dayTakeOffProduct(item.id, one.product) }
+            }
+        }
+        if item.usesProduct == true && item.full != true && !(item.left ?? []).isEmpty {
+            dayButton("+ " + DotWork.dayAddProductWords, id: "day-add-product") { dayAddFor = item }
+        }
     }
 
     /// How saving a day went, until he taps Done.

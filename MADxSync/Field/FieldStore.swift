@@ -148,6 +148,7 @@ final class FieldStore: ObservableObject {
     @Published private(set) var dotDay: DotDayPage?        // the day page that is open
     @Published private(set) var dotDayPicked = ""         // the number he tapped on it
     @Published private(set) var dayPlaced: [String: DayPlaced] = [:]   // what he did on the day page, by piece of work
+    @Published private(set) var dayFixes = DayFixes()     // what he changed on its cards (App 29)
     private var dayFor: Data?                             // the work those are for
     @Published private(set) var dayResult: DotResult?     // how saving a day went, until he taps Done
     @Published private(set) var dotAllSaid = ""           // on the map of all the work: why a tap changed nothing
@@ -724,9 +725,10 @@ final class FieldStore: ObservableObject {
     // THE DAY PAGE (App 26): one day of the DOT's work on one map. This build only shows; the questions still answer.
     /// Opens the day page ("" the newest day). False when there is no work to lay out: the questions open instead.
     func openDay(_ key: String = "") -> Bool {
-        guard openDot(), let book = book, let page = try? book.dotDay(key) else { return false }
+        guard openDot(), let book = book else { return false }
         // What he did on the page is for the work the Hub handed over: other work, a clean page.
-        if dayFor != dotData { dayPlaced = [:]; dayFor = dotData }
+        if dayFor != dotData { dayPlaced = [:]; dayFixes = DayFixes(); dayFor = dotData }
+        guard let page = try? book.dotDay(key, fixes: dayFixes) else { return false }
         guard let look = FieldBook.dayLook(page, placed: dayPlaced) else { return false }
         dotAllSaid = ""; dotDayPicked = ""; dotCameFrom = nil
         dotDay = page
@@ -747,10 +749,22 @@ final class FieldStore: ObservableObject {
         if what.hasPrefix(DotWork.daySourcePrefix) {
             let source = String(what.dropFirst(DotWork.daySourcePrefix.count))
             guard let item = dayItem, item.cands.contains(where: { $0.id == source }) else { return }
-            dayPlaced[item.id] = DayPlaced(source: source)
+            if dayAdding {
+                // "Add another source": it stays on what it is on, and is on this one as well.
+                var did = dayPlaced[item.id] ?? DayPlaced(source: DotWork.dayNow(item, dayPlaced).source)
+                if did.source.isEmpty { did.source = source } else if did.source != source && !did.more.contains(source) { did.more.append(source) }
+                did.none = false
+                dayPlaced[item.id] = did
+            } else {
+                dayPlaced[item.id] = DayPlaced(source: source)
+            }
+            dayAdding = false
             dotDayPicked = ""           // it is placed: every number is bright again, asking for the next tap (App 27b)
         } else {
+            dayAdding = false
             dotDayPicked = what
+            // A breadcrumb that is a source, whose sources the Hub has not handed over: they are fetched now.
+            if let item = dayItem, item.needs == true { Task { await dayFetch(item.id) } }
         }
         dayDraw()
     }
@@ -761,11 +775,81 @@ final class FieldStore: ObservableObject {
     /// The counts as they stand.
     var dayCounts: DotDayCounts? { dotDay.map { DotWork.dayCounts($0, dayPlaced) } }
 
+    // THE CARD'S CHANGES (App 29): a product, an amount, a method, a mistake, and a slot with no product yet. The page
+    // is laid out again with them (a line reads as it stands now), and the map is drawn again without moving.
+    private func dayAgain() {
+        guard let book = book, let page = dotDay, let now = try? book.dotDay(page.key, fixes: dayFixes) else { return }
+        dotDay = now
+        dayDraw()
+    }
+    func dayChange(_ work: String, to fix: DotFix) { dayFixes.fix[work] = fix; dayAgain() }
+    func dayMistake(_ work: String, _ wrong: Bool) {
+        var fix = dayFixes.fix[work] ?? DotFix()
+        fix.mistake = wrong
+        dayFixes.fix[work] = fix
+        if wrong { dotDayPicked = "" }
+        dayAgain()
+    }
+    func dayName(slot key: String, product: String) { dayFixes.slots[key] = product; dayAgain() }
+
+    // MORE THAN ONE SOURCE, A BREADCRUMB'S KIND AND DRAINS, AND AN ADDED PRODUCT (App 29b).
+    @Published private(set) var dayAdding = false         // "Add another source": the next source he taps is added, not swapped
+    /// "All 3 it touched": the piece of work he is on goes on every source it touched.
+    func dayAllTouched() {
+        guard let item = dayItem else { return }
+        let all = DotWork.dayTouched(item)
+        guard let first = all.first else { return }
+        dayPlaced[item.id] = DayPlaced(source: first, more: Array(all.dropFirst()))
+        dayAdding = false
+        dotDayPicked = ""
+        dayDraw()
+    }
+    func dayAddAnother() { guard dayItem != nil else { return }; dayAdding = true }
+    /// A breadcrumb is a source or a route. A source the Hub has not handed the sources of: they are fetched.
+    func dayKind(_ work: String, _ kind: String) {
+        dayFixes.kind[work] = kind
+        dayPlaced[work] = nil
+        dayAgain()
+        if dotDay?.items.first(where: { $0.id == work })?.needs == true { Task { await dayFetch(work) } }
+    }
+    private var dayGetting: Set<String> = []
+    private func dayFetch(_ work: String) async {
+        guard !dayGetting.contains(work), let book = book, let with = dotPass else { return }
+        dayGetting.insert(work)
+        defer { dayGetting.remove(work) }
+        switch await review.ask("dot_review_data", with.pass, ["also_source": [work]]) {
+        case .yes(let data, _):
+            guard (try? book.dotAddSources(data, asked: [work], last: true)) == true else { dotAllSaid = DotWork.noSignalWords; return }
+            dayAgain()
+        case .tooMany: dotAllSaid = DotWork.busyWords
+        case .closed, .noSignal: dotAllSaid = DotWork.noSignalWords
+        }
+    }
+    /// His one answer for all the storm drains on a breadcrumb's path (nil: not said, after all).
+    func dayDrains(_ work: String, _ treated: Bool?) { dayFixes.drains[work] = treated; dayAgain() }
+    /// A product added to a piece of work, beside its own (the same product again: its amount is the new one).
+    func dayAdd(_ work: String, _ product: DotAdded) {
+        var list = (dayFixes.added[work] ?? []).filter { $0.product != product.product }
+        guard list.count < DotWork.addMost else { return }
+        list.append(product)
+        dayFixes.added[work] = list
+        dayAgain()
+    }
+    func dayTakeOffProduct(_ work: String, _ product: String) {
+        let list = (dayFixes.added[work] ?? []).filter { $0.product != product }
+        dayFixes.added[work] = list.isEmpty ? nil : list
+        dayAgain()
+    }
+    /// What he has typed for a piece of work so far, to open its card with.
+    func dayFix(_ item: DotDayItem) -> DotFix {
+        DotFix(typed: item.amount ?? "", unit: item.unit ?? "", mistake: false, product: item.product ?? "", method: item.method ?? "")
+    }
+
     /// SAVE THE DAY (App 28). His tap on the button, which says what he is signing, is his word for the whole day.
     /// Kept on this iPad first and sent after, as every DOT answer is: no signal loses nothing, and never asks again.
     func saveDay() async {
         guard !dotSaving, let book = book, let with = dotPass, let page = dotDay,
-              let made = try? book.dotDaySends(page.key, placed: dayPlaced), !made.sends.isEmpty else { return }
+              let made = try? book.dotDaySends(page.key, placed: dayPlaced, fixes: dayFixes), !made.sends.isEmpty else { return }
         dotSaving = true
         defer { dotSaving = false }
         let counts = DotWork.dayCounts(page, dayPlaced)
@@ -782,7 +866,7 @@ final class FieldStore: ObservableObject {
         dayResult = DotWork.result(tally, said: DotWork.daySaidWords(counts), more: page.days.count > 1)
         dotSaved(tally)
         dotHideMap()
-        dayPlaced = [:]; dayFor = nil
+        dayPlaced = [:]; dayFixes = DayFixes(); dayFor = nil
         dotOffer = nil
         dotData = nil
         dotOpened = nil

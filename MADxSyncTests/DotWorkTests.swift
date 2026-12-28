@@ -11,6 +11,7 @@
 //
 
 import XCTest
+import CoreLocation
 import Foundation
 @testable import MADxSync
 
@@ -551,7 +552,7 @@ final class DotWorkTests: XCTestCase {
         // The counts, in words: only the ones that are not nothing.
         XCTAssertEqual(DotWork.dayCounts(page.counts).map { $0.words }, ["3 on a source", "5 to sort", "1 not on a source", "1 route"])
         XCTAssertEqual(DotWork.dayCounts(DotDayCounts(on: 2, pick: 0, none: 0, route: 3)).map { $0.words }, ["2 on a source", "3 routes"])
-        XCTAssertEqual(Set(DotWork.DayState.allCases.map { $0.color }).count, 4, "four states, four colours")
+        XCTAssertEqual(Set(DotWork.DayState.allCases.map { $0.color }).count, DotWork.DayState.allCases.count, "every state has a colour of its own")
     }
 
     // ---- the day page: tap a number, tap a source (App 27) ----
@@ -673,6 +674,162 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(l9.edge, DotWork.DayState.pick.color)
         XCTAssertEqual(SourceMap.Coordinator.two("#f59e0b|#16a34a").edge, "#16a34a")
         XCTAssertEqual(SourceMap.Coordinator.two("#f59e0b").edge, "#f59e0b")
+    }
+
+    // ---- the card's changes (App 29) ----
+
+    func testTheCardChangesAProductAnAmountAMethodAndMarksAMistake() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let plain = try XCTUnwrap(try book.dotDay())
+        // As the DOT logged it: number 1 is 2 oz by hand can, number 8 has no amount, and both slots have no product.
+        let one = try XCTUnwrap(plain.items.first { $0.id == "p0" })
+        XCTAssertEqual([one.amount, one.unit, one.method], ["2", "oz", "hand_can"])
+        XCTAssertEqual(one.usesProduct, true)
+        XCTAssertEqual(plain.items.first { $0.id == "pM" }?.missing, true)
+        XCTAssertEqual(DotWork.dayMissing(plain), "No amount on #8. Tap it, then Change.")
+        XCTAssertEqual(plain.unnamed?.map { $0.label }, ["Slot 1", "Slot 2"])
+        XCTAssertEqual(plain.methods?.map { $0.name }, ["truck", "hand can", "backpack", "granular spreader", "foot", "other"])
+        XCTAssertEqual(plain.products?.count, 1)
+        let day = plain.key
+        // He names slot 2, changes number 1 to 3 oz by backpack, gives number 8 its amount, and marks number 2 a mistake.
+        var fixes = DayFixes()
+        fixes.slots[day + "|2"] = "p1"
+        fixes.fix["p0"] = DotFix(typed: "3", unit: "oz", mistake: false, product: "", method: "backpack")
+        fixes.fix["pM"] = DotFix(typed: "1.5", unit: "oz")
+        fixes.fix["p1"] = DotFix(typed: "", unit: "", mistake: true)
+        let page = try XCTUnwrap(try book.dotDay("", fixes: fixes))
+        XCTAssertEqual(page.items.first { $0.id == "p0" }?.line, "Spot treatment \u{00B7} 9:00 AM \u{00B7} Made-up product \u{00B7} 3 oz \u{00B7} backpack")
+        XCTAssertEqual(page.items.first { $0.id == "pM" }?.missing, false)
+        XCTAssertEqual(DotWork.dayMissing(page), "")
+        XCTAssertEqual(page.unnamed?.map { $0.label }, ["Slot 1"], "slot 2 has its product now")
+        XCTAssertEqual(page.items.first { $0.id == "p1" }?.state, "mistake")
+        XCTAssertEqual(page.counts, DotDayCounts(on: 3, pick: 4, none: 1, route: 1, mistake: 1))
+        XCTAssertEqual(DotWork.dayCounts(page, [:]), page.counts, "the app counts a mistake as the bridge does")
+        XCTAssertEqual(DotWork.daySaveWords(page.counts), "Save: 3 on a source, 5 not on a source", "a mistake is neither")
+        // What is saved: only what he really changed, as the review sends a fix.
+        let made = try XCTUnwrap(try book.dotDaySends(day, placed: [:], fixes: fixes))
+        XCTAssertEqual(made.on, 3)
+        XCTAssertEqual(made.off, 5)
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: made.sends[0].body) as? [String: Any])
+        let work = try XCTUnwrap(body["work"] as? [[String: Any]])
+        func line(_ id: String) throws -> [String: Any] { try XCTUnwrap(work.first { ($0["id"] as? String) == id }) }
+        XCTAssertEqual(Set(try line("p0").keys), ["id", "amount", "unit", "method"])
+        XCTAssertEqual(try line("p0")["amount"] as? Double, 3)
+        XCTAssertEqual(try line("pM")["amount"] as? Double, 1.5)
+        XCTAssertEqual(try line("p1")["mistake"] as? Bool, true)
+        XCTAssertEqual(Set(try line("p4").keys), ["id"], "not touched: nothing but that it was gone through")
+        XCTAssertTrue((body["sources"] as? [[String: Any]] ?? []).allSatisfy { ($0["id"] as? String) != "p1" }, "a mistake is on no source, and says nothing of any")
+        let slots = try XCTUnwrap(body["slots"] as? [[String: Any]])
+        XCTAssertEqual(slots.count, 1)
+        XCTAssertEqual(slots[0]["product"] as? String, "p1")
+        XCTAssertEqual((slots[0]["slot"] as? NSNumber)?.intValue, 2)
+        // Put back to exactly what the DOT logged: no fix at all.
+        fixes.fix["p0"] = DotFix(typed: "2", unit: "oz", mistake: false, product: "", method: "hand_can")
+        let back = try XCTUnwrap(try book.dotDaySends(day, placed: [:], fixes: fixes))
+        let again = try XCTUnwrap((try JSONSerialization.jsonObject(with: back.sends[0].body) as? [String: Any])?["work"] as? [[String: Any]])
+        XCTAssertEqual(Set(try XCTUnwrap(again.first { ($0["id"] as? String) == "p0" }).keys), ["id"])
+    }
+
+    // ---- more than one source, a breadcrumb's kind and drains, an added product (App 29b) ----
+
+    func testOnePieceOfWorkOnMoreThanOneSourceAndTheRestOfTheCard() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let plain = try XCTUnwrap(try book.dotDay())
+        let day = plain.key
+        // As the DOT logged it: c6 is a source that passed 2 storm drains, c8 is a route.
+        let c6 = try XCTUnwrap(plain.items.first { $0.id == "c6" })
+        XCTAssertEqual(c6.crumb, true)
+        XCTAssertEqual(c6.kindNow, "source")
+        XCTAssertEqual(c6.drains, 2)
+        XCTAssertNil(c6.drainsSaid)
+        XCTAssertEqual(plain.items.first { $0.id == "c8" }?.kindNow, "route")
+        // Number 2 (p1) touched F1 and L1: "All 2 it touched". A source it could never be on is dropped.
+        let p1 = try XCTUnwrap(plain.items.first { $0.id == "p1" })
+        XCTAssertEqual(DotWork.dayTouched(p1), ["F1", "L1"])
+        XCTAssertEqual(DotWork.dayAllWords(2), "All 2 it touched")
+        let placed = ["p1": DayPlaced(source: "F1", more: ["L1", "ZZ"])]
+        XCTAssertEqual(DotWork.daySources(p1, placed), ["F1", "L1"])
+        XCTAssertEqual(DotWork.daySays(p1, placed), "On 2 sources. You put it there.")
+        XCTAssertEqual(DotWork.daySources(p1, [:]), [], "his to sort: on none yet")
+        XCTAssertEqual(try XCTUnwrap(FieldBook.dayLook(plain, placed: placed)).ties.count, 5, "a line to each source it is on")
+        // He says c8 is a source after all, that he treated c6's drains, and adds a product to number 1.
+        var fixes = DayFixes()
+        fixes.kind["c8"] = "source"
+        fixes.drains["c6"] = true
+        fixes.added["p0"] = [DotAdded(product: "p1", typed: "4", unit: "oz", method: "")]
+        let page = try XCTUnwrap(try book.dotDay("", fixes: fixes))
+        let c8 = try XCTUnwrap(page.items.first { $0.id == "c8" })
+        XCTAssertEqual(c8.kindNow, "source")
+        XCTAssertEqual(c8.needs, true, "the Hub never handed over a route's sources: they are fetched")
+        XCTAssertEqual(c8.state, "pick")
+        XCTAssertEqual(page.items.first { $0.id == "c6" }?.drainsSaid, true)
+        XCTAssertEqual(page.items.first { $0.id == "p0" }?.added, [DotFixAdded(product: "p1", name: "Made-up product", amount: "4 oz")])
+        XCTAssertEqual(page.counts, DotDayCounts(on: 3, pick: 6, none: 1, route: 0))
+        // Saved: Yes for each source it is on, each drain a Yes, the kind he said, and the added product.
+        let made = try XCTUnwrap(try book.dotDaySends(day, placed: placed, fixes: fixes))
+        XCTAssertEqual(made.on, 4)
+        XCTAssertEqual(made.off, 6)
+        let counts = DotWork.dayCounts(page, placed)
+        XCTAssertEqual([counts.on, counts.pick + counts.none], [made.on, made.off], "what is sent is what the button said")
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: made.sends[0].body) as? [String: Any])
+        let sources = try XCTUnwrap(body["sources"] as? [[String: Any]])
+        func yes(_ work: String) -> [String] { sources.filter { ($0["id"] as? String) == work && ($0["treated"] as? Bool) == true }.compactMap { $0["source_id"] as? String } }
+        XCTAssertEqual(yes("p1"), ["F1", "L1"])
+        XCTAssertEqual(yes("c6"), ["D6", "D7"])
+        let work = try XCTUnwrap(body["work"] as? [[String: Any]])
+        XCTAssertEqual(work.first { ($0["id"] as? String) == "c6" }?["drains"] as? Bool, true)
+        XCTAssertEqual(work.first { ($0["id"] as? String) == "c8" }?["kind"] as? String, "source")
+        let added = try XCTUnwrap(body["added"] as? [[String: Any]])
+        XCTAssertEqual(added.count, 1)
+        XCTAssertEqual(added[0]["id"] as? String, "p0")
+        XCTAssertEqual(added[0]["amount"] as? Double, 4)
+    }
+
+    func testABreadcrumbTheDotWasNotToldTheKindOfAsksOnlyWhichItWas() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        let said = try XCTUnwrap(page.items.first { $0.id == "c6" })        // the DOT called it a source
+        XCTAssertFalse(DotWork.dayUnsaid(said))
+        let spot = try XCTUnwrap(page.items.first { $0.id == "p9" })        // a spot treatment with sources close by
+        XCTAssertFalse(DotWork.dayUnsaid(spot))
+        XCTAssertTrue(DotWork.dayCanPlace(spot))
+        XCTAssertFalse(DotWork.dayCanPlace(said), "it touched no source and none is close by: nothing to tap")
+        // The dark sheet is sized to the day's work, not to the county.
+        let box = SourceMap.Coordinator.veil(round: [CLLocationCoordinate2D(latitude: 36.00, longitude: -119.50), CLLocationCoordinate2D(latitude: 36.01, longitude: -119.47)],
+                                             or: CLLocationCoordinate2D(latitude: 0, longitude: 0))
+        XCTAssertEqual(box.south, 35.98, accuracy: 0.0001)
+        XCTAssertEqual(box.north, 36.03, accuracy: 0.0001)
+        XCTAssertEqual(box.west, -119.52, accuracy: 0.0001)
+        XCTAssertEqual(box.east, -119.45, accuracy: 0.0001)
+        // The day page's pieces are on top only when they are the LAST pieces on the map, in their own order.
+        final class Piece {}
+        let a = Piece(), b = Piece(), c = Piece(), d = Piece()
+        let id = { (p: Piece) in ObjectIdentifier(p) }
+        XCTAssertTrue(SourceMap.Coordinator.onTop([id(c), id(d)], of: [id(a), id(b), id(c), id(d)]))
+        XCTAssertFalse(SourceMap.Coordinator.onTop([id(c), id(d)], of: [id(c), id(d), id(a), id(b)]), "the district's sources were drawn again, over them")
+        XCTAssertFalse(SourceMap.Coordinator.onTop([id(c), id(d)], of: [id(a), id(d), id(c)]))
+        XCTAssertFalse(SourceMap.Coordinator.onTop([id(c), id(d)], of: [id(d)]))
+        let lone = SourceMap.Coordinator.veil(round: [], or: CLLocationCoordinate2D(latitude: 36, longitude: -119))
+        XCTAssertEqual(lone.north - lone.south, 0.04, accuracy: 0.0001, "no work placed: round the middle")
+    }
+
+    func testWhatAddingAProductTakes() {
+        let amount: (String) -> String = { Double($0) == nil ? "" : $0 }
+        XCTAssertEqual(DayEdit.checkAdd(DotAdded(product: "", typed: "4", unit: "oz", method: ""), amount: amount), .noProduct)
+        XCTAssertEqual(DayEdit.checkAdd(DotAdded(product: "p1", typed: "x", unit: "oz", method: ""), amount: amount), .badAmount)
+        XCTAssertEqual(DayEdit.checkAdd(DotAdded(product: "p1", typed: "4", unit: "", method: ""), amount: amount), .noUnit)
+        XCTAssertEqual(DayEdit.checkAdd(DotAdded(product: "p1", typed: "4", unit: "oz", method: ""), amount: amount), .good)
+    }
+
+    func testWhatTheCardsDoneTakes() {
+        let amount: (String) -> String = { Double($0) == nil ? "" : $0 }
+        XCTAssertEqual(DayEdit.check(typed: "", unit: "", amount: amount), .good, "nothing typed: the amount is left as it was")
+        XCTAssertEqual(DayEdit.check(typed: "abc", unit: "oz", amount: amount), .badAmount)
+        XCTAssertEqual(DayEdit.check(typed: "1.5", unit: "", amount: amount), .noUnit)
+        XCTAssertEqual(DayEdit.check(typed: "1.5", unit: "oz", amount: amount), .good)
     }
 
     func testOnlyTheNumberHePickedIsBrightAndAllAreWhenNoneIs() {

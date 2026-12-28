@@ -503,17 +503,17 @@ final class FieldBook {
     }
 
     /// THE DAY PAGE: one day of the DOT's work, and what the Hub could work out for each piece ("" the newest day).
-    func dotDay(_ key: String = "") throws -> DotDayPage? {
-        let text = try call("day", [key], doing: "laying out the day's work", on: "MADxDot")
+    func dotDay(_ key: String = "", fixes: DayFixes = DayFixes()) throws -> DotDayPage? {
+        let text = try call("day", [key, fixes.wire], doing: "laying out the day's work", on: "MADxDot")
         return text.data(using: .utf8).flatMap { try? JSONDecoder().decode(DotDayPage.self, from: $0) }
     }
 
     /// SAVE THE DAY: the day page's answers as the upload function takes them, cut into sends, and the counts the
     /// Save button showed him (on a source, not on a source).
-    func dotDaySends(_ key: String, placed: [String: DayPlaced]) throws -> (sends: [(body: Data, work: Int)], on: Int, off: Int)? {
-        let wire = placed.mapValues { ["source": $0.source, "none": $0.none] as [String: Any] }
+    func dotDaySends(_ key: String, placed: [String: DayPlaced], fixes: DayFixes = DayFixes()) throws -> (sends: [(body: Data, work: Int)], on: Int, off: Int)? {
+        let wire = placed.mapValues { ["source": $0.source, "none": $0.none, "more": $0.more] as [String: Any] }
         let json = (try? JSONSerialization.data(withJSONObject: wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("daySends", [key, json], doing: "putting the day's answers together", on: "MADxDot")
+        let text = try call("daySends", [key, json, fixes.wire], doing: "putting the day's answers together", on: "MADxDot")
         guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let all = top["sends"] as? [[String: Any]] else { return nil }
         var out: [(body: Data, work: Int)] = []
@@ -539,7 +539,7 @@ final class FieldBook {
         var on = Set<String>(), could = Set<String>()
         for item in page.items {
             let now = DotWork.dayNow(item, placed)
-            if now.state == .on { on.insert(now.source) }
+            DotWork.daySources(item, placed).forEach { on.insert($0) }
             if now.state == .pick { item.cands.forEach { could.insert($0.id) } }
         }
         let chosen = page.items.first { String($0.n) == picked && !picked.isEmpty }
@@ -572,7 +572,9 @@ final class FieldBook {
             marks.append(MapMark(letter: String(item.n), color: now.state.color, at: at, outline: [], closed: false))
             lat += at.latitude; lon += at.longitude; pins += 1
             // A line from the number to the source it is on.
-            if now.state == .on, let to = item.cands.first(where: { $0.id == now.source }), to.at.count >= 2 { ties.append([item.at, to.at]) }
+            for source in DotWork.daySources(item, placed) {
+                if let to = item.cands.first(where: { $0.id == source }), to.at.count >= 2 { ties.append([item.at, to.at]) }
+            }
         }
         guard pins > 0 else { return nil }
         return MapLook(lat: lat / pins, lon: lon / pins, marks: marks, path: [], all: false, ties: ties,
