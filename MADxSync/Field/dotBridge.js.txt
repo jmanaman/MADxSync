@@ -561,12 +561,43 @@ var MADxDot = (function () {
                     if (ds === true || ds === false) out.drainsSaid = ds;
                 }
                 var tie = function (s) { var shape = keep(s, hit.length === 1 ? 'on' : 'pick'); if (shape) out.ties.push([mid, nearest(mid, shape.points)]); };
-                var close = pick > 0 ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 6) : [];
+                // (App 29e) AN OBSERVED PRESS IS FOR LOOKING STRAIGHT AT A SOURCE (the review's own rule, Nov 30 2026): it
+                // counts for a source only when its own small reach touches it. One that touched nothing is a pin on the
+                // map and nothing more: no source close by is offered for it, and it is not his to sort.
+                var seen = w.what === 'observed';
+                var close = pick > 0 && !seen ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 6) : [];
+                // (App 29e) THE STORM DRAINS A LITTLE PAST ITS REACH (the review's "What was it at?", DotReview.closeBy): a
+                // drain's pin can sit well away from the real thing, so a press on the real one touches nothing. For a
+                // SPOT TREATMENT only, by the district's own distance (0: switched off), nearest first: he may put it on one.
+                var nearDrains = w.what === 'spot' ? DotReview.closeBy({ points: w.points }, map, DotReview.nearFeet(held), DotReach, new Set(hit.map(function (h) { return h.id; }))) : [];
+                close = close.concat(nearDrains);
                 hit.forEach(offer); close.forEach(offer);
                 // (App 28) what it TOUCHED, of what he may put it on: those are lit bright and filled, the rest outlined;
                 // and at Save each one of them he did not put it on is a No, as the review's questions would have said.
                 out.hits = hit.map(function (h) { return { id: String(h.id), type: h.type }; });
                 out.cands.forEach(function (c) { c.touched = hit.some(function (h) { return String(h.id) === c.id; }); });
+                // (App 29d) HIS TAPS ON THE MAP THAT DAY. He tapped Treated (or Observed) on a source this piece of work
+                // may be put on, within the hours the Hub pairs a tap with work (SprayReview.TAP_HOURS): the page opens
+                // with it ON that source (out.tapped, in the order of cands). The phone says WHICH source; the DOT still
+                // says what and how much. As the review's own rule (DotReview.tapped), with one thing more: when the
+                // work touched NO source, a tap on a source CLOSE BY counts (he stood at the bank; his tap is his word).
+                // When it touched any source, only a tap on a source it touched counts: a tap pairs with work for
+                // hours either side, so a tap on the ditch next door must never pull this work off the field it is on.
+                //   * the same word only: Treated for a spot treatment or a breadcrumb, Observed for an observed press.
+                //     A tap that does not agree places NOTHING for this piece of work, and its card says so.
+                //   * never a storm drain: drains are not answered by a tap.
+                out.tapped = [];
+                if (Array.isArray(held.taps) && held.taps.length) {
+                    var want = DotReview.tapWord({ what: w.what }), from = Date.parse(w.time), against = false;
+                    var to = crumb && isFinite(Date.parse(w.rec.ended_at)) ? Date.parse(w.rec.ended_at) : from;
+                    out.cands.forEach(function (c) {
+                        if (c.type === 'sd' || (hit.length > 0 && !c.touched)) return;
+                        var t = SprayReview.tapOn(held, c.type, c.id, from, to);
+                        if (!t) return;
+                        if (t.tap === want) out.tapped.push(c.id); else against = true;
+                    });
+                    if (against) { out.tapped = []; out.tapNote = DotReview.TAP_NOTES[w.what === 'observed' ? 'treated' : 'observed'] + ' Your tap was not used.'; }
+                }
                 out.kindSaid = kind || '';
                 // (a source only close by is on the page too, so it can be lit when he taps this piece of work)
                 close.forEach(function (s) { if (!sources[s.id]) keep(s, 'near'); });
@@ -577,14 +608,15 @@ var MADxDot = (function () {
                     out.state = 'pick'; out.near = hit.map(function (h) { return String(h.name || ''); }); hit.forEach(tie); counts.pick++;
                     out.says = 'It touched ' + hit.length + ' sources.';
                 } else {
-                    var around = pick > 0 ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 4) : [];
+                    var around = (pick > 0 && !seen ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 4) : []).concat(nearDrains);
                     if (around.length) {
                         out.state = 'pick'; out.near = around.map(function (h) { return String(h.name || ''); }); counts.pick++;
                         around.forEach(function (s) { keep(s, 'pick'); });
                         out.says = 'It touched no source. ' + around.length + (around.length === 1 ? ' is close by.' : ' are close by.');
-                    } else { counts.none++; out.says = 'Not on a source.'; }
+                    } else { counts.none++; out.says = seen ? 'It touched no source. It stays a pin on the map.' : 'Not on a source.'; }
                 }
                 if (out.drains > 0) out.says += ' It passed ' + out.drains + (out.drains === 1 ? ' storm drain.' : ' storm drains.');
+                if (out.tapNote) out.says += ' ' + out.tapNote;
                 return out;
             });
             // The slots used that day that have no product yet: he names them on the page.

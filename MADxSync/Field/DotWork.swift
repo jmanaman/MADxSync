@@ -366,6 +366,7 @@ struct DotDayItem: Decodable, Equatable, Identifiable {
     let ties: [[[Double]]]    // from where he pressed to each source it touched
     let onId: String          // the ONE source it touched ("": it touched none, or several)
     let cands: [DotDayCand]   // the sources he may put it on: the ones it touched, then the ones close by
+    let tapped: [String]?     // (App 29d) of those, the ones he TAPPED on the map that day with this work's word: the page opens with it on them
     // What the card may change, as it stands now (App 29).
     let usesProduct: Bool?    // false for an observed press: it has no product, amount or method
     let product: String?      // the product's id ("": its slot has no name yet)
@@ -397,7 +398,7 @@ struct DotDaySlot: Decodable, Equatable, Identifiable {
 }
 
 /// WHAT HE CHANGED ON THE DAY PAGE'S CARDS (App 29): by piece of work, and the slots he named.
-struct DayFixes: Equatable {
+struct DayFixes: Codable, Equatable {
     var fix: [String: DotFix] = [:]
     var slots: [String: String] = [:]          // '<day>|<slot>': product id
     var kind: [String: String] = [:]           // a breadcrumb: source or route (App 29b)
@@ -425,11 +426,20 @@ struct DotDayCand: Decodable, Equatable {
 }
 
 /// WHAT HE DID WITH A PIECE OF WORK ON THE DAY PAGE (App 27). Nothing kept for it: as the Hub worked it out.
-struct DayPlaced: Equatable {
+struct DayPlaced: Codable, Equatable {
     var source = ""           // he put it on this source
     var more: [String] = []   // ... and on these as well: one piece of work may be on more than one source (App 29b)
     var none = false          // he looked, and it is not on a source
     // (source "" and none false: he took it off its source, and has not said more)
+}
+
+/// THE DAY PAGE AS HE LEFT IT (App 29d), kept so that closing the app before Save loses nothing.
+struct DayKept: Codable, Equatable {
+    let upload: String                 // the upload whose work this is: never carried to another
+    var placed: [String: DayPlaced]
+    var fixes: DayFixes
+    var tapsUsed: [String]             // the pieces of work his taps have already been used for (sorted)
+    var isEmpty: Bool { placed.isEmpty && fixes.isEmpty && tapsUsed.isEmpty }
 }
 
 struct DotDaySource: Decodable, Equatable {
@@ -702,6 +712,41 @@ extension DotWork {
         for extra in placed[item.id]?.more ?? [] where !all.contains(extra) && item.cands.contains(where: { $0.id == extra }) { all.append(extra) }
         return all
     }
+    /// HIS TAPS ON THE MAP THAT DAY PUT THE WORK ON ITS SOURCE (App 29d). The bridge says which sources he tapped for
+    /// each piece of work (item.tapped). Each piece of work is offered its taps ONCE (used): after that what the page
+    /// holds for it is his, so a number he took off, moved or undid is never put back by the same tap.
+    /// A piece of work he has already placed, or one that cannot be placed yet, is left as it is.
+    static func dayTapPlaces(_ page: DotDayPage, placed: [String: DayPlaced], used: Set<String>) -> (placed: [String: DayPlaced], used: Set<String>) {
+        var placed = placed, used = used
+        for item in page.items {
+            let taps = (item.tapped ?? []).filter { id in item.cands.contains { $0.id == id } }
+            guard let first = taps.first, !used.contains(item.id), dayCanPlace(item) else { continue }
+            used.insert(item.id)
+            if placed[item.id] == nil { placed[item.id] = DayPlaced(source: first, more: Array(taps.dropFirst())) }
+        }
+        return (placed, used)
+    }
+    /// He saved one day. What he had done on the OTHER days' pages stays kept: this day's work, and the slots he
+    /// named for it, are finished with.
+    static func dayLeft(_ kept: DayKept, without page: DotDayPage) -> DayKept {
+        let gone = Set(page.items.map(\.id))
+        var left = kept
+        left.placed = kept.placed.filter { !gone.contains($0.key) }
+        left.fixes.fix = kept.fixes.fix.filter { !gone.contains($0.key) }
+        left.fixes.kind = kept.fixes.kind.filter { !gone.contains($0.key) }
+        left.fixes.drains = kept.fixes.drains.filter { !gone.contains($0.key) }
+        left.fixes.added = kept.fixes.added.filter { !gone.contains($0.key) }
+        left.fixes.slots = kept.fixes.slots.filter { !$0.key.hasPrefix(page.key + "|") }
+        left.tapsUsed = kept.tapsUsed.filter { !gone.contains($0) }
+        return left
+    }
+    /// Is it where his tap put it (and nowhere else)? Then its card says so.
+    static func dayByTap(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> Bool {
+        guard let taps = item.tapped, let first = taps.first, let did = placed[item.id] else { return false }
+        return !did.none && did.source == first && did.more == Array(taps.dropFirst())
+    }
+    static let dayTapWords = "Your tap put it there."
+    static let dayYouWords = "You put it there."
     /// The sources it touched: "All 3 it touched" puts it on each of them.
     static func dayTouched(_ item: DotDayItem) -> [String] { item.cands.filter { $0.touched == true }.map { $0.id } }
     static func dayAllWords(_ n: Int) -> String { "All \(n) it touched" }
@@ -727,9 +772,10 @@ extension DotWork {
         let now = dayNow(item, placed)
         if now.state == .on {
             let all = daySources(item, placed)
-            if all.count > 1 { return "On \(all.count) sources. You put it there." }
+            let who = dayByTap(item, placed) ? dayTapWords : dayYouWords
+            if all.count > 1 { return "On \(all.count) sources. " + who }
             let name = item.cands.first { $0.id == now.source }?.name ?? ""
-            return "On " + (name.isEmpty ? "a source" : name) + ". You put it there."
+            return "On " + (name.isEmpty ? "a source" : name) + ". " + who
         }
         if did.none { return "Not on a source. You said so." }
         return "Taken off its source."

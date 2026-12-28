@@ -816,6 +816,165 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(lone.north - lone.south, 0.04, accuracy: 0.0001, "no work placed: round the middle")
     }
 
+    // HIS TAPS ON THE MAP THAT DAY PUT THE WORK ON ITS SOURCE (App 29d).
+    func testHisTapsOnTheMapPutTheWorkOnItsSource() throws {
+        let book = try FieldBook()
+        // That day he tapped Treated on L9 and on F1, and Observed on F0 (where his DOT recorded treatments).
+        let taps = #"{"ok":true,"taps":[{"kind":"polyline","id":"L9","tap":"treated","at":"2026-11-08T17:30:00Z"},{"kind":"polygon","id":"F0","tap":"observed","at":"2026-11-08T17:01:00Z"},{"kind":"polygon","id":"F1","tap":"treated","at":"2026-11-08T17:05:00Z"}],"#
+        let tapped = work5.replacingOccurrences(of: #"{"ok":true,"#, with: taps)
+        XCTAssertNotEqual(tapped, work5)
+        _ = try XCTUnwrap(try book.dotOpen(Data(tapped.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        func of(_ id: String) throws -> DotDayItem { try XCTUnwrap(page.items.first { $0.id == id }) }
+        XCTAssertEqual(try of("p1").tapped, ["F1"], "it touched F1 and L1, and he tapped F1")
+        XCTAssertEqual(try of("p9").tapped, ["L9"], "it touched NO source: his tap on one close by counts")
+        XCTAssertEqual(try of("pC").tapped, [], "it touched F9: his tap on L9 next door must not pull it off F9")
+        XCTAssertEqual(try of("pC").state, "on")
+        XCTAssertEqual(try of("p0").tapped, [], "he tapped Observed, the DOT recorded a treatment: nothing is placed by that tap")
+        XCTAssertEqual(try of("p0").says, "On F0. You tapped Observed here, and your DOT recorded a treatment. Your tap was not used.")
+        XCTAssertEqual(try of("p4").tapped, [], "no tap on anything it touched")
+
+        // The page opens with those two already on their sources.
+        let got = DotWork.dayTapPlaces(page, placed: [:], used: [])
+        XCTAssertEqual(got.placed, ["p1": DayPlaced(source: "F1"), "p9": DayPlaced(source: "L9")])
+        XCTAssertEqual(got.used, ["p1", "p9"])
+        XCTAssertEqual(DotWork.dayCounts(page, got.placed), DotDayCounts(on: 5, pick: 3, none: 1, route: 1))
+        XCTAssertEqual(DotWork.daySays(try of("p9"), got.placed), "On L9. Your tap put it there.")
+        XCTAssertTrue(DotWork.dayByTap(try of("p1"), got.placed))
+
+        // A tap is used ONCE. He takes number 4 off: the same tap does not put it back. Nor after Undo.
+        var placed = got.placed
+        placed["p9"] = DayPlaced()
+        XCTAssertEqual(DotWork.dayTapPlaces(page, placed: placed, used: got.used).placed, placed)
+        placed["p9"] = nil
+        XCTAssertNil(DotWork.dayTapPlaces(page, placed: placed, used: got.used).placed["p9"])
+        // What he had already done with a piece of work stands: his tap does not move it. And its card says HE put it there.
+        let own = DotWork.dayTapPlaces(page, placed: ["p1": DayPlaced(source: "L1")], used: [])
+        XCTAssertEqual(own.placed["p1"], DayPlaced(source: "L1"))
+        XCTAssertTrue(own.used.contains("p1"))
+        XCTAssertEqual(DotWork.daySays(try of("p1"), own.placed), "On L1. You put it there.")
+        XCTAssertFalse(DotWork.dayByTap(try of("p1"), own.placed))
+
+        // Saved, his taps are answers like any other: Yes where they put it, No for what else it touched.
+        let made = try XCTUnwrap(try book.dotDaySends(page.key, placed: got.placed))
+        XCTAssertEqual(made.on, 5)
+        XCTAssertEqual(made.off, 4)
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: made.sends[0].body) as? [String: Any])
+        let sources = try XCTUnwrap(body["sources"] as? [[String: Any]])
+        func said(_ work: String, _ source: String) -> Bool? {
+            sources.first { ($0["id"] as? String) == work && ($0["source_id"] as? String) == source }?["treated"] as? Bool
+        }
+        XCTAssertEqual(said("p1", "F1"), true)
+        XCTAssertEqual(said("p1", "L1"), false)
+        XCTAssertEqual(said("p9", "L9"), true)
+        XCTAssertEqual(said("pC", "F9"), true)
+        XCTAssertNil(said("pC", "L9"))
+
+        // With no taps, nothing is placed for him.
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let plain = try XCTUnwrap(try book.dotDay())
+        let none = DotWork.dayTapPlaces(plain, placed: [:], used: [])
+        XCTAssertTrue(none.placed.isEmpty)
+        XCTAssertTrue(none.used.isEmpty)
+    }
+
+    // TWO OF THE REVIEW'S OWN RULES, ON THE DAY PAGE (App 29e): an observed press that touched nothing is a pin and
+    // nothing more; and a spot treatment may be put on a storm drain a little past its reach.
+    func testAnObservedPressThatTouchedNothingIsAPinAndADrainPastItsReachIsOffered() throws {
+        let book = try FieldBook()
+        var data = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(work5.utf8)) as? [String: Any])
+        var presses = try XCTUnwrap(data["presses"] as? [[String: Any]])
+        // Numbers 4 and 7 (p9: touched nothing, two sources close by. pC: touched F9) were OBSERVED presses.
+        for i in presses.indices where ["p9", "pC"].contains(presses[i]["id"] as? String ?? "") { presses[i]["kind"] = "OBSERVED" }
+        // One more spot treatment, pD, about 44 feet from a storm drain's pin (DN) and about 300 from another (DF).
+        var extra = presses[0]
+        extra["id"] = "pD"; extra["row_no"] = 99; extra["time"] = "2026-11-08T19:00:00Z"; extra["lat"] = 36.0005; extra["lon"] = -119.48
+        presses.append(extra)
+        data["presses"] = presses
+        var sources = try XCTUnwrap(data["sources"] as? [String: Any])
+        var drains = try XCTUnwrap(sources["drains"] as? [[String: Any]])
+        drains.append(["id": "DN", "name": "DN", "lat": 36.0005, "lon": -119.47985])
+        drains.append(["id": "DF", "name": "DF", "lat": 36.0005, "lon": -119.479])
+        sources["drains"] = drains
+        data["sources"] = sources
+        data["drain_near_feet"] = 100                      // the district's own "a little past his reach"
+        _ = try XCTUnwrap(try book.dotOpen(try JSONSerialization.data(withJSONObject: data)))
+        let page = try XCTUnwrap(try book.dotDay())
+        func of(_ id: String) throws -> DotDayItem { try XCTUnwrap(page.items.first { $0.id == id }) }
+
+        // The observed press that touched nothing: grey, nothing offered, nothing to sort.
+        XCTAssertEqual(try of("p9").state, "none")
+        XCTAssertTrue(try of("p9").cands.isEmpty, "no source close by is offered for an observed press")
+        XCTAssertEqual(try of("p9").says, "It touched no source. It stays a pin on the map.")
+        XCTAssertFalse(DotWork.dayCanPlace(try of("p9")))
+        // The observed press that touched a source counts for it, and is offered nothing else.
+        XCTAssertEqual(try of("pC").state, "on")
+        XCTAssertEqual(try of("pC").onId, "F9")
+        XCTAssertEqual(try of("pC").cands.map(\.id), ["F9"])
+        // The spot treatment by the drain: the drain a little past its reach is his to pick. The far one is not.
+        XCTAssertEqual(try of("pD").state, "pick")
+        XCTAssertEqual(try of("pD").cands.map(\.id), ["DN"])
+        XCTAssertEqual(try of("pD").cands.first?.type, "sd")
+        XCTAssertNotEqual(try of("pD").cands.first?.touched, true)
+        XCTAssertEqual(try of("pD").says, "It touched no source. 1 is close by.")
+        XCTAssertTrue(page.sources.contains { $0.id == "DN" })
+        XCTAssertFalse(page.sources.contains { $0.id == "DF" })
+        XCTAssertEqual(page.counts, DotDayCounts(on: 3, pick: 5, none: 2, route: 1))
+
+        // He puts it on that drain: saved as a Yes for the drain.
+        let made = try XCTUnwrap(try book.dotDaySends(page.key, placed: ["pD": DayPlaced(source: "DN")]))
+        XCTAssertEqual(made.on, 4)
+        XCTAssertEqual(made.off, 6)
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: made.sends[0].body) as? [String: Any])
+        let sent = try XCTUnwrap(body["sources"] as? [[String: Any]])
+        let drain = try XCTUnwrap(sent.first { ($0["id"] as? String) == "pD" })
+        XCTAssertEqual(drain["source_id"] as? String, "DN")
+        XCTAssertEqual(drain["source_type"] as? String, "sd")
+        XCTAssertEqual(drain["treated"] as? Bool, true)
+        XCTAssertNil(sent.first { ($0["id"] as? String) == "p9" }, "the pin is on no source: nothing is said of any source for it")
+
+        // The district has that distance switched off (0): no drain is offered past its reach.
+        data["drain_near_feet"] = 0
+        _ = try XCTUnwrap(try book.dotOpen(try JSONSerialization.data(withJSONObject: data)))
+        let off = try XCTUnwrap(try XCTUnwrap(try book.dotDay()).items.first { $0.id == "pD" })
+        XCTAssertEqual(off.state, "none")
+        XCTAssertTrue(off.cands.isEmpty)
+    }
+
+    // THE DAY PAGE IS KEPT AS HE LEFT IT, AND ONLY THE DAY HE SAVED IS FINISHED WITH (App 29d).
+    func testTheDayPageIsKeptAndOnlyTheSavedDayIsDropped() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())                           // 2026-11-08: p0 ... c8
+        var fixes = DayFixes()
+        fixes.fix = ["p0": DotFix(typed: "3", unit: "oz", mistake: false, product: "p1", method: "backpack"), "other": DotFix(typed: "", unit: "", mistake: true)]
+        fixes.kind = ["c8": "source", "other2": "route"]
+        fixes.drains = ["c6": true, "other2": false]
+        fixes.added = ["p0": [DotAdded(product: "p1", typed: "4", unit: "oz", method: "")], "other": [DotAdded(product: "p1", typed: "1", unit: "oz", method: "")]]
+        fixes.slots = [page.key + "|2": "p1", "2026-11-09|2": "p1"]
+        let kept = DayKept(upload: "u1", placed: ["p9": DayPlaced(source: "L9", more: ["F9"]), "p1": DayPlaced(none: true), "other": DayPlaced(source: "X")],
+                           fixes: fixes, tapsUsed: ["other", "p9"])
+        XCTAssertFalse(kept.isEmpty)
+        // It goes to the iPad and comes back the same.
+        let back = try JSONDecoder().decode(DayKept.self, from: try JSONEncoder().encode(kept))
+        XCTAssertEqual(back, kept)
+        // He saves that day: its work is finished with, another day's is still kept.
+        let left = DotWork.dayLeft(kept, without: page)
+        XCTAssertEqual(left.upload, "u1")
+        XCTAssertEqual(left.placed, ["other": DayPlaced(source: "X")])
+        XCTAssertEqual(left.fixes.fix, ["other": DotFix(typed: "", unit: "", mistake: true)])
+        XCTAssertEqual(left.fixes.kind, ["other2": "route"])
+        XCTAssertEqual(left.fixes.drains, ["other2": false])
+        XCTAssertEqual(left.fixes.added.keys.sorted(), ["other"])
+        XCTAssertEqual(left.fixes.slots, ["2026-11-09|2": "p1"])
+        XCTAssertEqual(left.tapsUsed, ["other"])
+        XCTAssertFalse(left.isEmpty)
+        // With only that day's work on the page, nothing is left to keep.
+        let only = DayKept(upload: "u1", placed: ["p9": DayPlaced(source: "L9")], fixes: DayFixes(), tapsUsed: ["p9"])
+        XCTAssertTrue(DotWork.dayLeft(only, without: page).isEmpty)
+        XCTAssertTrue(DayKept(upload: "u1", placed: [:], fixes: DayFixes(), tapsUsed: []).isEmpty)
+    }
+
     func testWhatAddingAProductTakes() {
         let amount: (String) -> String = { Double($0) == nil ? "" : $0 }
         XCTAssertEqual(DayEdit.checkAdd(DotAdded(product: "", typed: "4", unit: "oz", method: ""), amount: amount), .noProduct)

@@ -147,8 +147,8 @@ final class FieldStore: ObservableObject {
     @Published private(set) var dotLook: MapLook?
     @Published private(set) var dotDay: DotDayPage?        // the day page that is open
     @Published private(set) var dotDayPicked = ""         // the number he tapped on it
-    @Published private(set) var dayPlaced: [String: DayPlaced] = [:]   // what he did on the day page, by piece of work
-    @Published private(set) var dayFixes = DayFixes()     // what he changed on its cards (App 29)
+    @Published private(set) var dayPlaced: [String: DayPlaced] = [:] { didSet { dayKeep() } }   // what he did on the day page, by piece of work
+    @Published private(set) var dayFixes = DayFixes() { didSet { dayKeep() } }     // what he changed on its cards (App 29)
     private var dayFor: Data?                             // the work those are for
     @Published private(set) var dayResult: DotResult?     // how saving a day went, until he taps Done
     @Published private(set) var dotAllSaid = ""           // on the map of all the work: why a tap changed nothing
@@ -206,6 +206,8 @@ final class FieldStore: ObservableObject {
     private var dotBefore: [DotSaid] = []        // what he had answered at each screen before this one: Back
     private let dotQueue = DotQueue(shelf: HubChoice.shelf)
     private let dotKept = HubShelves.dotSaid(HubChoice.shelf)
+    private let dayShelf = HubShelves.daySaid(HubChoice.shelf)     // the day page as he left it (App 29d)
+    private var dayTapsUsed: Set<String> = []                      // the pieces of work his taps have been used for
     private var dotSending = false
     private var dotTried: Date?
     private var rounding = false
@@ -726,14 +728,40 @@ final class FieldStore: ObservableObject {
     /// Opens the day page ("" the newest day). False when there is no work to lay out: the questions open instead.
     func openDay(_ key: String = "") -> Bool {
         guard openDot(), let book = book else { return false }
-        // What he did on the page is for the work the Hub handed over: other work, a clean page.
-        if dayFor != dotData { dayPlaced = [:]; dayFixes = DayFixes(); dayFor = dotData }
+        // What he did on the page is for the work the Hub handed over: other work, a clean page...
+        if dayFor != dotData {
+            dayFor = nil                                   // (nothing is written to the iPad while the page is being set up)
+            dayPlaced = [:]; dayFixes = DayFixes(); dayTapsUsed = []
+            // ... unless he left this same upload's page before Save (the app was closed, the iPad died): then it is
+            // as he left it (App 29d). Kept for each DOT and each sign-in, and never carried to another upload.
+            if let with = dotPass, let kept = dayShelf.load(with.serial), kept.upload == with.pass.upload {
+                dayPlaced = kept.placed; dayFixes = kept.fixes; dayTapsUsed = Set(kept.tapsUsed)
+            }
+            dayFor = dotData
+        }
         guard let page = try? book.dotDay(key, fixes: dayFixes) else { return false }
+        dayTakeTaps(page)
         guard let look = FieldBook.dayLook(page, placed: dayPlaced) else { return false }
         dotAllSaid = ""; dotDayPicked = ""; dotCameFrom = nil
         dotDay = page
         dotLook = look
+        // A breadcrumb he had called a source before the app closed: its sources are asked for again.
+        for item in page.items where item.needs == true { Task { await dayFetch(item.id) } }
         return true
+    }
+    /// His taps on the map that day put work on its source, once for each piece of work (DotWork.dayTapPlaces).
+    private func dayTakeTaps(_ page: DotDayPage) {
+        let now = DotWork.dayTapPlaces(page, placed: dayPlaced, used: dayTapsUsed)
+        guard now.used != dayTapsUsed else { return }
+        dayTapsUsed = now.used
+        dayPlaced = now.placed                              // (kept on the iPad by its own didSet, with the taps used)
+    }
+    /// The page as it stands is kept on this iPad (or, with nothing on it, its file is taken away). Not while the
+    /// page is being set up or cleared (dayFor is nil then).
+    private func dayKeep() {
+        guard dayFor != nil, let with = dotPass else { return }
+        let kept = DayKept(upload: with.pass.upload, placed: dayPlaced, fixes: dayFixes, tapsUsed: dayTapsUsed.sorted())
+        if kept.isEmpty { dayShelf.remove(with.serial) } else { _ = dayShelf.save(with.serial, kept) }
     }
     /// The page is drawn again as it stands (the map does not move: MapLook.fitKey).
     private func dayDraw() {
@@ -779,6 +807,7 @@ final class FieldStore: ObservableObject {
     // is laid out again with them (a line reads as it stands now), and the map is drawn again without moving.
     private func dayAgain() {
         guard let book = book, let page = dotDay, let now = try? book.dotDay(page.key, fixes: dayFixes) else { return }
+        dayTakeTaps(now)                                    // (a breadcrumb just called a source, its sources just arrived: his taps on them)
         dotDay = now
         dayDraw()
     }
@@ -866,7 +895,12 @@ final class FieldStore: ObservableObject {
         dayResult = DotWork.result(tally, said: DotWork.daySaidWords(counts), more: page.days.count > 1)
         dotSaved(tally)
         dotHideMap()
-        dayPlaced = [:]; dayFixes = DayFixes(); dayFor = nil
+        // Saved: this day's page is finished with. What he had done on another day's page stays kept on the iPad,
+        // and is there again when that day is opened (DotWork.dayLeft).
+        let left = DotWork.dayLeft(DayKept(upload: with.pass.upload, placed: dayPlaced, fixes: dayFixes, tapsUsed: dayTapsUsed.sorted()), without: page)
+        dayFor = nil
+        if left.isEmpty { dayShelf.remove(with.serial) } else { _ = dayShelf.save(with.serial, left) }
+        dayPlaced = [:]; dayFixes = DayFixes(); dayTapsUsed = []
         dotOffer = nil
         dotData = nil
         dotOpened = nil
