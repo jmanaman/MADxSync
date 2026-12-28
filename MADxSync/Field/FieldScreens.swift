@@ -284,11 +284,8 @@ struct FieldMapScreen: View {
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
             UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: store.dotWaiting > 0 ? DotWork.waitingLine(store.dotWaiting, name: store.dotName) : DotWork.line(DotWork.line(store.dotOffer, name: store.dotName), unsaved: store.dayUnsaved),
                       dotCheck: store.dotWaiting > 0 ? "" : DotWork.checkWords(store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName),
-                      // The day page first: his day on one map. (No work it can lay out: the questions, as before.)
-                      checkDot: {
-                          if store.openDay() { store.picked = nil; sheet = nil }
-                          else if store.openDot() { dotOpen = true }
-                      },
+                      // The day page: his day on one map. (App 30a: it is the only way to check a DOT's work now.)
+                      checkDot: { if store.openDay() { store.picked = nil; sheet = nil } },
                       answer: { store.picked = nil; sheet = (sheet == nil || sheet == .answered) ? nextQuestion : nil },
                       change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
                       openPage: { units.pageOpen = true })
@@ -521,11 +518,6 @@ struct FieldMapScreen: View {
                         Button(DotWork.dayOverNo, role: .cancel) { }
                     } message: { Text(DotWork.dayOverText) }
                 }
-                // (The questions are the old way to the same save. They stay until the day page does all they do.)
-                Button(action: { store.dotHideMap(); dotOpen = true }) {
-                    Text(DotWork.dayQuestionsWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.quiet).underline().frame(minHeight: 32)
-                }
-                .accessibilityIdentifier("day-answer")
             }
         }
         .padding(12).frame(maxWidth: 860, alignment: .leading)

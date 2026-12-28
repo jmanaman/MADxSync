@@ -473,7 +473,9 @@ var MADxDot = (function () {
             if (!held) return 'null';
             var map = held.sources || {}, pick = DotReview.pickFeet(held), num = numbers(), products = held.products || [];
             var choices = dayChoices(fixText);
-            var good = function (p) { return Array.isArray(p) && p.length >= 2 && isFinite(Number(p[0])) && isFinite(Number(p[1])); };
+            // (A position that is not there is NOT a position: empty must never be read as 0, which is a place in the sea.)
+            var there = function (v) { return v !== null && v !== undefined && v !== '' && isFinite(Number(v)); };
+            var good = function (p) { return Array.isArray(p) && p.length >= 2 && there(p[0]) && there(p[1]); };
             var work = [];
             (held.presses || []).forEach(function (p) {
                 if ((p.kind !== 'SPOT' && p.kind !== 'OBSERVED') || p.mistake === true) return;
@@ -483,6 +485,10 @@ var MADxDot = (function () {
                 if (c.mistake === true) return;
                 work.push({ id: c.id, what: 'breadcrumb', rec: c, time: c.started_at, points: (Array.isArray(c.points) ? c.points : []).filter(good) });
             });
+            // (App 30a) WORK WITH NO POSITION cannot be drawn, so it is not on the page. A DOT refuses a press with no fix,
+            // so there should be none: this is a safety net for a log that has one anyway. It is saved with the first day
+            // he saves, as not on a source (daySends), so it can never be left waiting with no way to finish it.
+            var noPlace = work.filter(function (w) { return w.points.length === 0; }).map(function (w) { return String(w.id); });
             work = work.filter(function (w) { return w.points.length > 0; });
             work.sort(function (a, b) { return (num[a.id] || 0) - (num[b.id] || 0); });
             var byDay = {};
@@ -626,7 +632,7 @@ var MADxDot = (function () {
                 products: products.map(function (p) { return { id: String(p.id), name: String(p.name) }; }),
                 methods: DotReview.METHODS.map(function (m) { return { id: m, name: DotReview.methodText(m) }; }), unnamed: unnamed,
                 days: keys.map(function (k) { return { key: k, label: DotReview.dayLabel(k), count: byDay[k].length }; }),
-                key: chosen, label: DotReview.dayLabel(chosen), items: items,
+                key: chosen, label: DotReview.dayLabel(chosen), items: items, noPlace: noPlace,
                 sources: Object.keys(sources).map(function (id) { return sources[id]; }), counts: counts
             });
         },
@@ -673,6 +679,7 @@ var MADxDot = (function () {
                 });
                 work.push(line);
             });
+            (page.noPlace || []).forEach(function (id) { work.push({ id: id }); });       // no position: gone through, on no source
             var plan = planOf(blank()), named = choices.product, slots = [];
             plan.days.forEach(function (d) { if (d.key === page.key) d.slots.forEach(function (s) { if (named[s.key]) slots.push({ day: d.key, slot: s.slot, product: named[s.key] }); }); });
             return JSON.stringify({ sends: DotReview.sends({ slots: slots, work: work, sources: sources, added: added }), on: on, off: off });
@@ -706,6 +713,7 @@ var MADxDot = (function () {
             if (held.new_sources) also.push(count(held.new_sources, 'new source', 'new sources') + ' sent to the office.');
             if (page.counts.route) also.push(count(page.counts.route, 'fog/WALS route', 'fog/WALS routes') + '. A route turns no source green.');
             if (page.counts.mistake) also.push(count(page.counts.mistake, 'mistake', 'mistakes') + ' left out.');
+            if ((page.noPlace || []).length) also.push(count(page.noPlace.length, 'piece of work', 'pieces of work') + ' had no position. Saved as not on a source.');
             return JSON.stringify({
                 key: page.key, label: page.label, work: page.items.length, on: made.on, off: made.off,
                 products: (mine ? mine.products : []).map(function (p) { return { name: String(p.name), amount: String(p.amount) + (p.unit ? ' ' + p.unit : '') }; }),

@@ -995,6 +995,25 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(DotWork.dayWarnTitle(fixed), "Slot 1 has no product")
         XCTAssertEqual(DotWork.dayFixWords(fixed), "Go back", "only a slot to name: the big button goes back to the page's red bar")
 
+        // A SAFETY NET (App 30a): a press with no position cannot be drawn, so it is not on the page. (A DOT refuses a
+        // press with no fix, so there should be none.) It is still saved with the day, on no source, and the save screen says so.
+        var data = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(work5.utf8)) as? [String: Any])
+        var presses = try XCTUnwrap(data["presses"] as? [[String: Any]])
+        var lost = presses[0]
+        lost["id"] = "pX"; lost["row_no"] = 98; lost["lat"] = NSNull(); lost["lon"] = NSNull()
+        presses.append(lost)
+        data["presses"] = presses
+        _ = try XCTUnwrap(try book.dotOpen(try JSONSerialization.data(withJSONObject: data)))
+        let with = try XCTUnwrap(try book.dotDay())
+        XCTAssertEqual(with.items.count, 10, "it is not on the page")
+        XCTAssertFalse(with.items.contains { $0.id == "pX" })
+        let sent = try XCTUnwrap(try book.dotDaySends(with.key, placed: [:]))
+        XCTAssertEqual(sent.sends[0].work, 11, "but it is gone through with the day")
+        let sentBody = try XCTUnwrap(try JSONSerialization.jsonObject(with: sent.sends[0].body) as? [String: Any])
+        XCTAssertTrue((sentBody["work"] as? [[String: Any]] ?? []).contains { ($0["id"] as? String) == "pX" })
+        XCTAssertFalse((sentBody["sources"] as? [[String: Any]] ?? []).contains { ($0["id"] as? String) == "pX" }, "and is on no source")
+        XCTAssertTrue(try XCTUnwrap(try book.dotDaySave(with.key, placed: [:])).also.contains("1 piece of work had no position. Saved as not on a source."))
+
         // The words, by themselves.
         let clean = DaySave(key: "k", label: "Saturday Dec 26", work: 1, on: 1, off: 0, products: [], also: [], missing: [], unnamed: [])
         XCTAssertFalse(clean.warns)
