@@ -8,10 +8,10 @@
 //  two steps, in order, and the bright button is always the next thing to do:
 //
 //      1   [ Answer 3 sprays ]            one button, every kind of question in turn
-//      2   [ Send to the Hub ]            dim until he has answered; bright after
+//      2   [ Pull your work ]            dim until he has answered; bright after
 //
 //  and ONE line above them that says where things stand, in his words:
-//  "Sending to the Hub…", "All done. Everything is at the Hub.", "Saved on this
+//  "Pulling your work…", "All done. Everything is at the Hub.", "Saved on this
 //  iPad. It sends by itself when there is signal."
 //
 //  WHAT IT NEVER SHOWS: logs, rows, receipts, "sent" badges, how many of anything
@@ -274,7 +274,7 @@ struct UnitStrip: View {
     static let dotPageWords = "Open the DOT's page"
     /// Under a DOT's name: "DOT · battery 82%".
     static func dotDetail(battery: Int?) -> String { battery.map { "DOT \u{00B7} battery \($0)%" } ?? "DOT" }
-    static let sendingWords = "Sending to the Hub\u{2026}"
+    static let sendingWords = "Pulling your work\u{2026}"
     static let savedWords = "Saved on this iPad. It sends by itself when there is signal."
     static let doneWords = "All done. Everything is at the Hub."
 
@@ -292,11 +292,11 @@ struct UnitStrip: View {
         if f.dot {
             // A DOT in reach: he joined its Wi-Fi to send its log, so that is the thing to do. The app counts
             // nothing of a DOT, so it cannot say whether there is anything new: the button is simply there.
-            plan.send = f.valveOpen ? dotBusyWords : "Send to the Hub"
+            plan.send = f.valveOpen ? dotBusyWords : "Pull your work"
             plan.sendWorks = !f.valveOpen && !f.taking
             plan.sendBright = plan.sendWorks
         } else if f.inReach {
-            plan.send = f.valveOpen ? "Close the valve first" : "Send to the Hub"
+            plan.send = f.valveOpen ? "Close the valve first" : "Pull your work"
             plan.sendWorks = !f.valveOpen && !f.taking
             plan.sendBright = plan.sendWorks && worth && f.toAnswer == 0
         }
@@ -316,7 +316,7 @@ struct UnitStrip: View {
         } else if !f.hubSaid.isEmpty {
             plan.status = f.hubSaid; plan.kind = .good
         } else if f.needLog > 0 && !f.inReach {
-            plan.status = "Saved on this iPad. Go near " + (f.unitName.isEmpty ? "your unit" : f.unitName) + " and tap Send to the Hub."; plan.kind = .warn
+            plan.status = "Saved on this iPad. Go near " + (f.unitName.isEmpty ? "your unit" : f.unitName) + " and tap Pull your work."; plan.kind = .warn
         } else if f.anySprays && f.toAnswer == 0 && f.answered == 0 && !worth {
             plan.status = doneWords; plan.kind = .good
         }

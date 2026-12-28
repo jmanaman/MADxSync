@@ -842,6 +842,11 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(DotWork.daySays(try of("p9"), got.placed), "On L9. Your tap put it there.")
         XCTAssertTrue(DotWork.dayByTap(try of("p1"), got.placed))
 
+        // A number his tap put there, untouched, is how the day came in: there is nothing to start over. Moved, there is.
+        XCTAssertFalse(DotWork.dayHasMine(page, placed: got.placed, fixes: DayFixes()))
+        XCTAssertTrue(DotWork.dayHasMine(page, placed: ["p1": DayPlaced(source: "L1")], fixes: DayFixes()))
+        // Start over: the taps are offered again (they are no longer "used"), and put their work back.
+        XCTAssertEqual(DotWork.dayTapPlaces(page, placed: [:], used: []).placed, got.placed)
         // A tap is used ONCE. He takes number 4 off: the same tap does not put it back. Nor after Undo.
         var placed = got.placed
         placed["p9"] = DayPlaced()
@@ -878,9 +883,9 @@ final class DotWorkTests: XCTestCase {
         XCTAssertTrue(none.used.isEmpty)
     }
 
-    // TWO OF THE REVIEW'S OWN RULES, ON THE DAY PAGE (App 29e): an observed press that touched nothing is a pin and
-    // nothing more; and a spot treatment may be put on a storm drain a little past its reach.
-    func testAnObservedPressThatTouchedNothingIsAPinAndADrainPastItsReachIsOffered() throws {
+    // AN OBSERVED PRESS IS LAID OUT LIKE A TREATMENT (App 29f: "observed should be treated just like treatments"), and
+    // a press may be put on a storm drain a little past its reach (App 29e).
+    func testAnObservedPressIsLaidOutLikeATreatmentAndADrainPastItsReachIsOffered() throws {
         let book = try FieldBook()
         var data = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(work5.utf8)) as? [String: Any])
         var presses = try XCTUnwrap(data["presses"] as? [[String: Any]])
@@ -902,15 +907,16 @@ final class DotWorkTests: XCTestCase {
         let page = try XCTUnwrap(try book.dotDay())
         func of(_ id: String) throws -> DotDayItem { try XCTUnwrap(page.items.first { $0.id == id }) }
 
-        // The observed press that touched nothing: grey, nothing offered, nothing to sort.
-        XCTAssertEqual(try of("p9").state, "none")
-        XCTAssertTrue(try of("p9").cands.isEmpty, "no source close by is offered for an observed press")
-        XCTAssertEqual(try of("p9").says, "It touched no source. It stays a pin on the map.")
-        XCTAssertFalse(DotWork.dayCanPlace(try of("p9")))
-        // The observed press that touched a source counts for it, and is offered nothing else.
+        // The observed press that touched nothing: the sources close by are his to pick, as for a spot treatment.
+        XCTAssertEqual(try of("p9").what, "observed")
+        XCTAssertEqual(try of("p9").state, "pick")
+        XCTAssertEqual(try of("p9").cands.map(\.id), ["F9", "L9"])
+        XCTAssertEqual(try of("p9").says, "It touched no source. 2 are close by.")
+        XCTAssertTrue(DotWork.dayCanPlace(try of("p9")))
+        // The observed press that touched a source is on it, and the one next door is still offered.
         XCTAssertEqual(try of("pC").state, "on")
         XCTAssertEqual(try of("pC").onId, "F9")
-        XCTAssertEqual(try of("pC").cands.map(\.id), ["F9"])
+        XCTAssertEqual(try of("pC").cands.map(\.id), ["F9", "L9"])
         // The spot treatment by the drain: the drain a little past its reach is his to pick. The far one is not.
         XCTAssertEqual(try of("pD").state, "pick")
         XCTAssertEqual(try of("pD").cands.map(\.id), ["DN"])
@@ -919,7 +925,7 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(try of("pD").says, "It touched no source. 1 is close by.")
         XCTAssertTrue(page.sources.contains { $0.id == "DN" })
         XCTAssertFalse(page.sources.contains { $0.id == "DF" })
-        XCTAssertEqual(page.counts, DotDayCounts(on: 3, pick: 5, none: 2, route: 1))
+        XCTAssertEqual(page.counts, DotDayCounts(on: 3, pick: 6, none: 1, route: 1))
 
         // He puts it on that drain: saved as a Yes for the drain.
         let made = try XCTUnwrap(try book.dotDaySends(page.key, placed: ["pD": DayPlaced(source: "DN")]))
@@ -931,7 +937,13 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(drain["source_id"] as? String, "DN")
         XCTAssertEqual(drain["source_type"] as? String, "sd")
         XCTAssertEqual(drain["treated"] as? Bool, true)
-        XCTAssertNil(sent.first { ($0["id"] as? String) == "p9" }, "the pin is on no source: nothing is said of any source for it")
+        XCTAssertNil(sent.first { ($0["id"] as? String) == "p9" }, "left to sort, it is on no source: nothing is said of any source for it")
+
+        // An OBSERVED press by that drain is offered it too.
+        for i in presses.indices where (presses[i]["id"] as? String) == "pD" { presses[i]["kind"] = "OBSERVED" }
+        data["presses"] = presses
+        _ = try XCTUnwrap(try book.dotOpen(try JSONSerialization.data(withJSONObject: data)))
+        XCTAssertEqual(try XCTUnwrap(try XCTUnwrap(try book.dotDay()).items.first { $0.id == "pD" }).cands.map(\.id), ["DN"])
 
         // The district has that distance switched off (0): no drain is offered past its reach.
         data["drain_near_feet"] = 0
@@ -939,6 +951,65 @@ final class DotWorkTests: XCTestCase {
         let off = try XCTUnwrap(try XCTUnwrap(try book.dotDay()).items.first { $0.id == "pD" })
         XCTAssertEqual(off.state, "none")
         XCTAssertTrue(off.cands.isEmpty)
+    }
+
+    // THE SAVE SCREEN (App 29f): the day's totals, and a loud warning that never blocks.
+    func testTheSaveScreenSaysWhatTheDayAddsUpToAndWarnsWithoutBlocking() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        // As the DOT sent it: number 8 (pM) has no amount, and slots 1 and 2 have no product yet.
+        let raw = try XCTUnwrap(try book.dotDaySave(page.key, placed: [:]))
+        XCTAssertEqual(raw.key, page.key)
+        XCTAssertEqual(raw.work, 10)
+        XCTAssertEqual(raw.on, 3)
+        XCTAssertEqual(raw.off, 6)
+        XCTAssertEqual(raw.products, [DaySaveLine(name: "P2", amount: "14 oz"), DaySaveLine(name: "P1", amount: "2 gal")])
+        XCTAssertEqual(raw.also, ["1 fog/WALS route. A route turns no source green."])
+        XCTAssertEqual(raw.missing.map(\.id), ["pM"])
+        XCTAssertEqual(raw.missing.first?.n, 8)
+        XCTAssertTrue(try XCTUnwrap(raw.missing.first).words.hasPrefix("Spot treatment "))
+        XCTAssertEqual(raw.unnamed, ["Slot 1", "Slot 2"])
+        XCTAssertTrue(raw.warns)
+        XCTAssertEqual(DotWork.daySheetTitle(raw), "Save " + page.label)
+        XCTAssertEqual(DotWork.daySheetSmall(raw, name: "DOT-E4F5"), "DOT-E4F5 \u{00B7} 10 pieces of work")
+        XCTAssertEqual(DotWork.dayWarnTitle(raw), "1 treatment has no amount. Slot 1, Slot 2 have no product")
+        XCTAssertEqual(DotWork.dayFixWords(raw), "Fix 1 amount", "the big button goes to the fix")
+        XCTAssertTrue(DotWork.dayGapWords(try XCTUnwrap(raw.missing.first)).hasPrefix("8 \u{00B7} Spot treatment "))
+        // SAVING IS NEVER BLOCKED: with the amount still missing the day's answers are made all the same.
+        XCTAssertFalse(try XCTUnwrap(try book.dotDaySends(page.key, placed: [:])).sends.isEmpty)
+
+        // He types the amount, names slot 2, marks number 2 a mistake, adds a product to number 1 and puts number 4 on L9.
+        var fixes = DayFixes()
+        fixes.fix = ["pM": DotFix(typed: "1.5", unit: "oz", mistake: false, product: "", method: ""), "p1": DotFix(typed: "", unit: "", mistake: true, product: "", method: "")]
+        fixes.slots = [page.key + "|2": "p1"]
+        fixes.added = ["p0": [DotAdded(product: "p1", typed: "4", unit: "oz", method: "")]]
+        let fixed = try XCTUnwrap(try book.dotDaySave(page.key, placed: ["p9": DayPlaced(source: "L9")], fixes: fixes))
+        XCTAssertEqual(fixed.on, 4)
+        XCTAssertEqual(fixed.off, 4)
+        XCTAssertEqual(fixed.products, [DaySaveLine(name: "Made-up product", amount: "13.5 oz"), DaySaveLine(name: "P1", amount: "2 gal")],
+                       "the amount he typed and the product he added are in the day's total; the mistake is not")
+        XCTAssertEqual(fixed.also, ["1 fog/WALS route. A route turns no source green.", "1 mistake left out."])
+        XCTAssertTrue(fixed.missing.isEmpty)
+        XCTAssertEqual(fixed.unnamed, ["Slot 1"])
+        XCTAssertEqual(DotWork.dayWarnTitle(fixed), "Slot 1 has no product")
+        XCTAssertEqual(DotWork.dayFixWords(fixed), "Go back", "only a slot to name: the big button goes back to the page's red bar")
+
+        // The words, by themselves.
+        let clean = DaySave(key: "k", label: "Saturday Dec 26", work: 1, on: 1, off: 0, products: [], also: [], missing: [], unnamed: [])
+        XCTAssertFalse(clean.warns)
+        XCTAssertEqual(DotWork.daySheetSmall(clean, name: ""), "1 piece of work")
+        XCTAssertEqual(DotWork.dayWarnTitle(clean), "")
+        let two = DaySave(key: "k", label: "d", work: 3, on: 1, off: 2, products: [], also: [],
+                          missing: [DaySaveGap(id: "a", n: 7, words: "Spot treatment 2:14 PM"), DaySaveGap(id: "b", n: 15, words: "Breadcrumb 3:40 PM")], unnamed: [])
+        XCTAssertEqual(DotWork.dayWarnTitle(two), "2 treatments have no amount")
+        XCTAssertEqual(DotWork.dayFixWords(two), "Fix 2 amounts")
+        XCTAssertEqual(DotWork.dayGapWords(two.missing[1]), "15 \u{00B7} Breadcrumb 3:40 PM")
+        XCTAssertTrue(DotWork.dayWarnHint(two).contains("amount not said"))
+        // The strip says so while a day page he worked on is not saved.
+        XCTAssertEqual(DotWork.line("DOT-E4F5 work to check: 3 spot treatments.", unsaved: true), "DOT-E4F5 work to check: 3 spot treatments. Your day page is not saved yet.")
+        XCTAssertEqual(DotWork.line("", unsaved: true), "Your day page is not saved yet.")
+        XCTAssertEqual(DotWork.line("x", unsaved: false), "x")
     }
 
     // THE DAY PAGE IS KEPT AS HE LEFT IT, AND ONLY THE DAY HE SAVED IS FINISHED WITH (App 29d).
@@ -951,8 +1022,8 @@ final class DotWorkTests: XCTestCase {
         fixes.kind = ["c8": "source", "other2": "route"]
         fixes.drains = ["c6": true, "other2": false]
         fixes.added = ["p0": [DotAdded(product: "p1", typed: "4", unit: "oz", method: "")], "other": [DotAdded(product: "p1", typed: "1", unit: "oz", method: "")]]
-        fixes.slots = [page.key + "|2": "p1", "2026-11-09|2": "p1"]
-        let kept = DayKept(upload: "u1", placed: ["p9": DayPlaced(source: "L9", more: ["F9"]), "p1": DayPlaced(none: true), "other": DayPlaced(source: "X")],
+        fixes.slots = [page.key + "|2": "p1", "1999-01-01|2": "p1"]
+        let kept = DayKept(placed: ["p9": DayPlaced(source: "L9", more: ["F9"]), "p1": DayPlaced(none: true), "other": DayPlaced(source: "X")],
                            fixes: fixes, tapsUsed: ["other", "p9"])
         XCTAssertFalse(kept.isEmpty)
         // It goes to the iPad and comes back the same.
@@ -960,19 +1031,44 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(back, kept)
         // He saves that day: its work is finished with, another day's is still kept.
         let left = DotWork.dayLeft(kept, without: page)
-        XCTAssertEqual(left.upload, "u1")
         XCTAssertEqual(left.placed, ["other": DayPlaced(source: "X")])
         XCTAssertEqual(left.fixes.fix, ["other": DotFix(typed: "", unit: "", mistake: true)])
         XCTAssertEqual(left.fixes.kind, ["other2": "route"])
         XCTAssertEqual(left.fixes.drains, ["other2": false])
         XCTAssertEqual(left.fixes.added.keys.sorted(), ["other"])
-        XCTAssertEqual(left.fixes.slots, ["2026-11-09|2": "p1"])
+        XCTAssertEqual(left.fixes.slots, ["1999-01-01|2": "p1"])
         XCTAssertEqual(left.tapsUsed, ["other"])
         XCTAssertFalse(left.isEmpty)
+        // HE SENDS THE DOT'S LOG AGAIN, with more work in it (App 29g): what he had done is kept BY PIECE OF WORK, so it
+        // is all still there. Only work the Hub no longer hands over, and a slot of a day that is gone, are dropped.
+        let ids = try book.dotWorkIds()
+        XCTAssertEqual(ids, ["p0", "p1", "p4", "p9", "pA", "pB", "pC", "pM", "c6", "c8"])
+        let still = DotWork.dayStill(kept, work: ids, days: [page.key])
+        XCTAssertEqual(still.placed, ["p9": DayPlaced(source: "L9", more: ["F9"]), "p1": DayPlaced(none: true)])
+        XCTAssertEqual(still.fixes.fix.keys.sorted(), ["p0"])
+        XCTAssertEqual(still.fixes.kind, ["c8": "source"])
+        XCTAssertEqual(still.fixes.drains, ["c6": true])
+        XCTAssertEqual(still.fixes.added.keys.sorted(), ["p0"])
+        XCTAssertEqual(still.fixes.slots, [page.key + "|2": "p1"])
+        XCTAssertEqual(still.tapsUsed, ["p9"])
+        // "START THIS DAY OVER": there is something of his on this day while he has placed or changed anything on it...
+        XCTAssertTrue(DotWork.dayHasMine(page, placed: kept.placed, fixes: DayFixes()))
+        XCTAssertTrue(DotWork.dayHasMine(page, placed: [:], fixes: kept.fixes))
+        var slotOnly = DayFixes(); slotOnly.slots = [page.key + "|2": "p1"]
+        XCTAssertTrue(DotWork.dayHasMine(page, placed: [:], fixes: slotOnly))
+        // ... and nothing when the page is as it came in, or when what he did was all on another day.
+        XCTAssertFalse(DotWork.dayHasMine(page, placed: [:], fixes: DayFixes()))
+        var elsewhere = DayFixes(); elsewhere.slots = ["1999-01-01|2": "p1"]; elsewhere.kind = ["other2": "route"]
+        XCTAssertFalse(DotWork.dayHasMine(page, placed: ["other": DayPlaced(source: "X")], fixes: elsewhere))
+        // Starting over drops this day's work and keeps the rest: what is left is what dayLeft says (as after a save).
+        XCTAssertFalse(DotWork.dayHasMine(page, placed: left.placed, fixes: left.fixes))
+        XCTAssertEqual(DotWork.dayOverTitle(page), "Start " + page.label + " over?")
+        // With one day there is nothing to say of other days; with two, the page says so.
+        XCTAssertEqual(DotWork.dayManyWords(page), "")
         // With only that day's work on the page, nothing is left to keep.
-        let only = DayKept(upload: "u1", placed: ["p9": DayPlaced(source: "L9")], fixes: DayFixes(), tapsUsed: ["p9"])
+        let only = DayKept(placed: ["p9": DayPlaced(source: "L9")], fixes: DayFixes(), tapsUsed: ["p9"])
         XCTAssertTrue(DotWork.dayLeft(only, without: page).isEmpty)
-        XCTAssertTrue(DayKept(upload: "u1", placed: [:], fixes: DayFixes(), tapsUsed: []).isEmpty)
+        XCTAssertTrue(DayKept(placed: [:], fixes: DayFixes(), tapsUsed: []).isEmpty)
     }
 
     func testWhatAddingAProductTakes() {

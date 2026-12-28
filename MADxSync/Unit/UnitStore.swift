@@ -7,7 +7,7 @@
 //  What a tech does by hand today (join the unit's Wi-Fi, Download logs in
 //  Safari, open the upload page, pick the file), done by the app:
 //     - it notices a MADx unit on the Wi-Fi this iPad is joined to
-//     - "Send to the Hub" copies the unit's whole log onto this iPad, checks it
+//     - "Pull your work" copies the unit's whole log onto this iPad, checks it
 //       arrived whole, and keeps it (Outbox.swift)
 //     - whenever there is signal, the logs waiting are handed to the Hub's
 //       upload door, oldest first
@@ -213,17 +213,17 @@ final class UnitStore: ObservableObject {
         taking = false
         switch got {
         case .valveOpen:
-            say(from.dot ? UnitStore.dotBusyWords : "Close the valve first. Then tap Send to the Hub.", "red")
+            say(from.dot ? UnitStore.dotBusyWords : "Close the valve first. Then tap Pull your work.", "red")
         case .noAnswer:
-            say((from.dot ? "The DOT" : "The unit") + " stopped answering. Nothing was sent. Stay near it and tap Send to the Hub again.", "red")
+            say((from.dot ? "The DOT" : "The unit") + " stopped answering. Nothing was pulled. Stay near it and tap Pull your work again.", "red")
         case .file(let file):
             let verdict = LogFile.check(file)
             guard verdict.whole, let head = verdict.head else {
-                say("That did not come across whole. Nothing was sent. Tap Send to the Hub again.", "red")
+                say("That did not come across whole. Nothing was pulled. Tap Pull your work again.", "red")
                 return
             }
             guard outbox.add(file: file, head: head, rows: verdict.rows, now: Date()) != nil else {
-                say("This iPad is out of room. Free some space and tap Send to the Hub again.", "red")
+                say("This iPad is out of room. Free some space and tap Pull your work again.", "red")
                 return
             }
             waiting = outbox.list()
@@ -261,7 +261,7 @@ final class UnitStore: ObservableObject {
             case .refused(let words):
                 outbox.remove(log.id)
                 waiting = outbox.list()
-                say((words.isEmpty ? "The Hub would not take that." : words) + " Go near " + log.name + " and tap Send to the Hub again.", "red")
+                say((words.isEmpty ? "The Hub would not take that." : words) + " Go near " + log.name + " and tap Pull your work again.", "red")
             case .later(let words):
                 log.tries += 1; log.said = words
                 _ = outbox.save(log)
@@ -273,7 +273,7 @@ final class UnitStore: ObservableObject {
 
     // MARK: - Words
 
-    static let dotBusyWords = "Stop the breadcrumb on the DOT first. Then tap Send to the Hub."
+    static let dotBusyWords = "Stop the breadcrumb on the DOT first. Then tap Pull your work."
     static func dotDoneWords(_ name: String) -> String { name + " is at the Hub." }
 
     private func say(_ words: String, _ color: String) {

@@ -465,7 +465,7 @@ var MADxDot = (function () {
         //   'none'   nothing in reach and nothing close by: "not on a source" (grey). That is a true answer.
         //   'route'  a breadcrumb he said was a fog / WALS route: it turns no source green
         // THIS BUILD ONLY SHOWS. Nothing here is an answer, nothing is saved, and the review's questions are untouched.
-        // key: the day to show ("" the newest). Gives { days: [{ key, label, count }], key, label, items, sources, counts }.
+        // key: the day to show ("": the oldest day still to check, so that older work is never left behind unseen). Gives { days: [{ key, label, count }], key, label, items, sources, counts }.
         // (App 29) fixText: what he changed on the page's card, { fix: { work id: { typed, unit, product, method, mistake } },
         // product: { '<day>|<slot>': product id } }: a slot he named there. Taken as the review takes a fix (choicesOf):
         // only what he really changed is one. A piece of work he marked a mistake is 'mistake': on the page, and left out.
@@ -489,7 +489,7 @@ var MADxDot = (function () {
             work.forEach(function (w) { w.day = DotReview.dayKey(w.time); (byDay[w.day] = byDay[w.day] || []).push(w); });
             var keys = Object.keys(byDay).sort();
             if (!keys.length) return 'null';
-            var chosen = byDay[key] ? key : keys[keys.length - 1];
+            var chosen = byDay[key] ? key : keys[0];          // (App 29g) no day asked for, or one that is gone: the OLDEST day still to check
             // A source's shape, from the work the Hub handed over (so the page needs nothing else): its outline, and
             // the corner of it nearest to where he was.
             var shapeOf = function (s) {
@@ -561,15 +561,15 @@ var MADxDot = (function () {
                     if (ds === true || ds === false) out.drainsSaid = ds;
                 }
                 var tie = function (s) { var shape = keep(s, hit.length === 1 ? 'on' : 'pick'); if (shape) out.ties.push([mid, nearest(mid, shape.points)]); };
-                // (App 29e) AN OBSERVED PRESS IS FOR LOOKING STRAIGHT AT A SOURCE (the review's own rule, Nov 30 2026): it
-                // counts for a source only when its own small reach touches it. One that touched nothing is a pin on the
-                // map and nothing more: no source close by is offered for it, and it is not his to sort.
-                var seen = w.what === 'observed';
-                var close = pick > 0 && !seen ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 6) : [];
+                // (App 29f, Dec 27 2026) AN OBSERVED PRESS IS LAID OUT LIKE A TREATMENT. Justin: "observed should be treated
+                // just like treatments, because in fact they are treatments... If the observed was legitimately not on a
+                // source it's easily selectable to be not on a source." So one that touched nothing is offered the sources
+                // close by, as a spot treatment is. (The Hub's own review does not ask about those yet: BUILD_RULES, the Hub list.)
+                var close = pick > 0 ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 6) : [];
                 // (App 29e) THE STORM DRAINS A LITTLE PAST ITS REACH (the review's "What was it at?", DotReview.closeBy): a
                 // drain's pin can sit well away from the real thing, so a press on the real one touches nothing. For a
-                // SPOT TREATMENT only, by the district's own distance (0: switched off), nearest first: he may put it on one.
-                var nearDrains = w.what === 'spot' ? DotReview.closeBy({ points: w.points }, map, DotReview.nearFeet(held), DotReach, new Set(hit.map(function (h) { return h.id; }))) : [];
+                // PRESS, never a breadcrumb, by the district's own distance (0: switched off), nearest first.
+                var nearDrains = !crumb ? DotReview.closeBy({ points: w.points }, map, DotReview.nearFeet(held), DotReach, new Set(hit.map(function (h) { return h.id; }))) : [];
                 close = close.concat(nearDrains);
                 hit.forEach(offer); close.forEach(offer);
                 // (App 28) what it TOUCHED, of what he may put it on: those are lit bright and filled, the rest outlined;
@@ -608,12 +608,12 @@ var MADxDot = (function () {
                     out.state = 'pick'; out.near = hit.map(function (h) { return String(h.name || ''); }); hit.forEach(tie); counts.pick++;
                     out.says = 'It touched ' + hit.length + ' sources.';
                 } else {
-                    var around = (pick > 0 && !seen ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 4) : []).concat(nearDrains);
+                    var around = (pick > 0 ? DotReach.around({ points: w.points }, { fields: map.fields, polylines: map.polylines, pointSites: map.pointSites }, pick).slice(0, 4) : []).concat(nearDrains);
                     if (around.length) {
                         out.state = 'pick'; out.near = around.map(function (h) { return String(h.name || ''); }); counts.pick++;
                         around.forEach(function (s) { keep(s, 'pick'); });
                         out.says = 'It touched no source. ' + around.length + (around.length === 1 ? ' is close by.' : ' are close by.');
-                    } else { counts.none++; out.says = seen ? 'It touched no source. It stays a pin on the map.' : 'Not on a source.'; }
+                    } else { counts.none++; out.says = 'Not on a source.'; }
                 }
                 if (out.drains > 0) out.says += ' It passed ' + out.drains + (out.drains === 1 ? ' storm drain.' : ' storm drains.');
                 if (out.tapNote) out.says += ' ' + out.tapNote;
@@ -676,6 +676,43 @@ var MADxDot = (function () {
             var plan = planOf(blank()), named = choices.product, slots = [];
             plan.days.forEach(function (d) { if (d.key === page.key) d.slots.forEach(function (s) { if (named[s.key]) slots.push({ day: d.key, slot: s.slot, product: named[s.key] }); }); });
             return JSON.stringify({ sends: DotReview.sends({ slots: slots, work: work, sources: sources, added: added }), on: on, off: off });
+        },
+        // Every piece of work the page can show, of every day (App 29g): what he did on the page is kept by these, so
+        // work the Hub no longer hands over (saved, removed) is dropped from what is kept.
+        workIds: function () {
+            if (!held) return '[]';
+            var ids = [];
+            (held.presses || []).forEach(function (p) { if (p.kind === 'SPOT' || p.kind === 'OBSERVED') ids.push(String(p.id)); });
+            (held.breadcrumbs || []).forEach(function (c) { ids.push(String(c.id)); });
+            return JSON.stringify(ids);
+        },
+        // THE SAVE SCREEN (App 29f): what he is about to sign for that day, said BEFORE it is saved. Nothing here blocks
+        // a save: a tech who is stopped closes the app and the map stays empty. It says, and he chooses.
+        //   on, off:  the counts the Save button shows (daySends' own)
+        //   products: that day's work by product, as the review's last screen adds it up (DotReview.totals): amounts he
+        //             typed and products he added are in it, a mistake is not, and work with no amount adds nothing
+        //   also:     what else was in the DOT's file, in the review's own words (dips, new sources, routes, mistakes)
+        //   missing:  the treatments with NO AMOUNT, each with its number: he may tap one to fix it, or save anyway.
+        //             Saved as it is, its source still turns green and its record says "amount not said".
+        //   unnamed:  the slots used that day that have no product yet
+        daySave: function (key, placedText, fixText) {
+            if (!held) return 'null';
+            var page = JSON.parse(this.day(key, fixText)), made = JSON.parse(this.daySends(key, placedText, fixText));
+            if (!page || !made) return 'null';
+            var choices = dayChoices(fixText), t = DotReview.totals(held, planOf(blank()), choices, {}, {});
+            var mine = t.days.filter(function (d) { return d.key === page.key; })[0], also = [];
+            var dips = held.dips || {}, nDips = (dips.larvae || 0) + (dips.pupae || 0);
+            if (nDips) also.push(count(nDips, 'dip', 'dips') + ' counted: ' + (dips.larvae || 0) + ' larvae, ' + (dips.pupae || 0) + ' pupae.');
+            if (held.new_sources) also.push(count(held.new_sources, 'new source', 'new sources') + ' sent to the office.');
+            if (page.counts.route) also.push(count(page.counts.route, 'fog/WALS route', 'fog/WALS routes') + '. A route turns no source green.');
+            if (page.counts.mistake) also.push(count(page.counts.mistake, 'mistake', 'mistakes') + ' left out.');
+            return JSON.stringify({
+                key: page.key, label: page.label, work: page.items.length, on: made.on, off: made.off,
+                products: (mine ? mine.products : []).map(function (p) { return { name: String(p.name), amount: String(p.amount) + (p.unit ? ' ' + p.unit : '') }; }),
+                also: also,
+                missing: page.items.filter(function (i) { return i.missing === true; }).map(function (i) { return { id: i.id, n: i.n, words: i.line.split(' \u00b7 ').slice(0, 2).join(' ') }; }),
+                unnamed: page.unnamed.map(function (u) { return u.label; })
+            });
         },
         // The sources for breadcrumbs he changed from route to source, added to the work held here. gotText: the Hub's
         // answer to dot_review_data asked with also_source (as it came). (The review's own fetchSourcesFor.)

@@ -156,6 +156,8 @@ struct FieldMapScreen: View {
     @State private var toMe = 0
     @State private var dayAddFor: DotDayItem?        // ... and the one he is adding a product to (App 29b)
     @State private var dayEdit: DotDayItem?          // the day page: the piece of work whose card is open to change (App 29)
+    @State private var dayOverAsk = false            // "Start this day over?" is being asked (App 29g)
+    @State private var dayFixNext: DaySaveGap?       // ... and the one with no amount he tapped on the save screen: its card opens next (App 29f)
     @State private var following = true              // the map is following the truck (Field/Follow.swift)
     @State private var zoom = 0.0
     @State private var signOutArmed = false
@@ -280,7 +282,7 @@ struct FieldMapScreen: View {
                 .padding(.bottom, 10)
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
-            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: store.dotWaiting > 0 ? DotWork.waitingLine(store.dotWaiting, name: store.dotName) : DotWork.line(store.dotOffer, name: store.dotName),
+            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: store.dotWaiting > 0 ? DotWork.waitingLine(store.dotWaiting, name: store.dotName) : DotWork.line(DotWork.line(store.dotOffer, name: store.dotName), unsaved: store.dayUnsaved),
                       dotCheck: store.dotWaiting > 0 ? "" : DotWork.checkWords(store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName),
                       // The day page first: his day on one map. (No work it can lay out: the questions, as before.)
                       checkDot: {
@@ -343,6 +345,18 @@ struct FieldMapScreen: View {
                         cancel: { dayAddFor = nil },
                         add: DotAdded(product: "", typed: "", unit: item.unit ?? "", method: ""))
                 .presentationDetents([.medium, .large])
+        }
+        // THE SAVE SCREEN (App 29f). A treatment with no amount he taps there: this screen closes, and then that piece
+        // of work's card opens to type it (one sheet at a time: the second is opened when the first has gone).
+        .sheet(isPresented: Binding(get: { store.daySave != nil }, set: { if !$0 { store.daySaveClose() } }),
+               onDismiss: { if let next = dayFixNext { dayFixNext = nil; store.dayTap(String(next.n)); dayEdit = store.dotDay?.items.first { $0.id == next.id } } }) {
+            if let day = store.daySave {
+                DaySaveSheet(day: day, name: store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName, saving: store.dotSaving,
+                             save: { Task { await store.saveDay() } },
+                             fix: { gap in dayFixNext = gap; store.daySaveClose() },
+                             back: { store.daySaveClose() })
+                    .presentationDetents([.large])
+            }
         }
         .sheet(item: $dayEdit) { item in
             DayEditSheet(item: item, products: store.dotDay?.products ?? [], methods: store.dotDay?.methods ?? [],
@@ -427,24 +441,12 @@ struct FieldMapScreen: View {
     /// he tapped: what it was, where it stands, and what he can do with it. Kept short: the map is the page.
     @ViewBuilder private func dayPanel(_ page: DotDayPage) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(DotWork.dayTitle(page)).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
-            if page.days.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(page.days) { day in
-                            Button(action: { _ = store.openDay(day.key) }) {
-                                Text(day.label + " \u{00B7} \(day.count)").font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(day.key == page.key ? FieldLook.onGo : FieldLook.text)
-                                    .padding(.horizontal, 12).frame(minHeight: 40)
-                                    .background(day.key == page.key ? FieldLook.go : Color.clear).clipShape(Capsule())
-                                    .overlay(Capsule().stroke(FieldLook.line, lineWidth: day.key == page.key ? 0 : 1))
-                            }
-                            .accessibilityIdentifier("day-tab-" + day.key)
-                        }
-                    }
-                }
-            }
-            HStack(spacing: 14) {
+            // (App 29h) THE PANEL IS WIDE AND LOW, so the map keeps its room: the title and the counts share a row, the days
+            // share a row, and a card's buttons sit side by side.
+            // (App 29i) Every row here WRAPS (FlowRow): side by side on an iPad, and on a phone what does not fit goes
+            // to the next line at its full size.
+            FlowRow(spacing: 14, lineSpacing: 4) {
+                Text(DotWork.dayTitle(page)).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
                 ForEach(DotWork.dayCounts(store.dayCounts ?? page.counts)) { count in
                     HStack(spacing: 6) {
                         Circle().fill(Color(uiColor: HubColor.ui(count.state.color))).frame(width: 14, height: 14)
@@ -453,6 +455,22 @@ struct FieldMapScreen: View {
                 }
             }
             .accessibilityIdentifier("day-counts")
+            if page.days.count > 1 {
+                FlowRow(spacing: 8, lineSpacing: 6) {
+                    Text(DotWork.dayManyWords(page)).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(2).minimumScaleFactor(0.8)
+                        .frame(minHeight: 40).accessibilityIdentifier("day-many")
+                    ForEach(page.days) { day in
+                        Button(action: { _ = store.openDay(day.key) }) {
+                            Text(day.label + " \u{00B7} \(day.count)").font(.system(size: 15, weight: .bold))
+                                .foregroundColor(day.key == page.key ? FieldLook.onGo : FieldLook.text).lineLimit(1)
+                                .padding(.horizontal, 12).frame(minHeight: 40)
+                                .background(day.key == page.key ? FieldLook.go : Color.clear).clipShape(Capsule())
+                                .overlay(Capsule().stroke(FieldLook.line, lineWidth: day.key == page.key ? 0 : 1))
+                        }
+                        .accessibilityIdentifier("day-tab-" + day.key)
+                    }
+                }
+            }
             // A slot the DOT used that day with no product yet: he names it here, once, for all the work in it.
             ForEach(page.unnamed ?? []) { slot in
                 Menu {
@@ -477,7 +495,8 @@ struct FieldMapScreen: View {
             }
             HStack(spacing: 10) {
                 // THE SAVE BUTTON SAYS WHAT HE IS SIGNING: "Save: 20 on a source, 9 not on a source".
-                Button(action: { Task { await store.saveDay() } }) {
+                // (App 29f) It opens the save screen: the day's totals, and a loud warning for a treatment with no amount.
+                Button(action: { store.daySaveOpen() }) {
                     Text(store.dotSaving ? DotWork.savingWords : DotWork.daySaveWords(store.dayCounts ?? page.counts))
                         .font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo).lineLimit(2).minimumScaleFactor(0.75).multilineTextAlignment(.center)
                         .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
@@ -490,13 +509,26 @@ struct FieldMapScreen: View {
                 }
                 .accessibilityIdentifier("day-close")
             }
-            // (The questions are the old way to the same save. They stay until the day page does all they do.)
-            Button(action: { store.dotHideMap(); dotOpen = true }) {
-                Text(DotWork.dayQuestionsWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.quiet).underline().frame(minHeight: 32)
+            FlowRow(spacing: 24, lineSpacing: 0) {
+                // "START THIS DAY OVER" (App 29g): only when something of his is on this day. It asks first.
+                if store.dayHasMine {
+                    Button(action: { dayOverAsk = true }) {
+                        Text(DotWork.dayOverWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.bad).underline().frame(minHeight: 32)
+                    }
+                    .accessibilityIdentifier("day-over")
+                    .alert(DotWork.dayOverTitle(page), isPresented: $dayOverAsk) {
+                        Button(DotWork.dayOverYes, role: .destructive) { store.dayStartOver() }
+                        Button(DotWork.dayOverNo, role: .cancel) { }
+                    } message: { Text(DotWork.dayOverText) }
+                }
+                // (The questions are the old way to the same save. They stay until the day page does all they do.)
+                Button(action: { store.dotHideMap(); dotOpen = true }) {
+                    Text(DotWork.dayQuestionsWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.quiet).underline().frame(minHeight: 32)
+                }
+                .accessibilityIdentifier("day-answer")
             }
-            .accessibilityIdentifier("day-answer")
         }
-        .padding(12).frame(maxWidth: 520, alignment: .leading)
+        .padding(12).frame(maxWidth: 860, alignment: .leading)
         .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
         .padding(.horizontal, 12)
@@ -508,20 +540,19 @@ struct FieldMapScreen: View {
         let did = store.dayPlaced[item.id]
         VStack(alignment: .leading, spacing: 6) {
             Text(DotWork.numbered(item.n, item.line)).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-            Text(DotWork.daySays(item, store.dayPlaced)).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-            // (Only when there IS a source to tap. A breadcrumb the DOT was not told the kind of has none yet:
-            //  its card asks which it was, and nothing else, until he says.)
-            if now.state == .pick && DotWork.dayCanPlace(item) {
-                Text(DotWork.dayTapSourceWords).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
-            }
+            // What it says, and on the same line what to do next. (The hint only when there IS a source to tap. A breadcrumb
+            //  the DOT was not told the kind of has none yet: its card asks which it was, and nothing else, until he says.)
+            (Text(DotWork.daySays(item, store.dayPlaced)).font(.system(size: 15)).foregroundColor(FieldLook.text)
+             + Text(now.state == .pick && DotWork.dayCanPlace(item) ? "  " + DotWork.dayTapSourceWords : "").font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))))
+                .fixedSize(horizontal: false, vertical: true)
             if DotWork.dayUnsaid(item) {
                 Text(DotWork.dayWhichWords).font(.system(size: 16, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
-                HStack(spacing: 8) {
+                FlowRow {
                     dayButton(DotWork.daySourceWords, id: "day-kind-source", on: true) { store.dayKind(item.id, "source") }
                     dayButton(DotWork.dayRouteWords, id: "day-kind-route", on: true) { store.dayKind(item.id, "route") }
                 }
             }
-            HStack(spacing: 8) {
+            FlowRow {
                 if now.state == .pick && !DotWork.dayUnsaid(item) { dayButton(DotWork.dayNotOnWords, id: "day-not-on") { store.dayNotOnSource() } }
                 if now.state == .on { dayButton(DotWork.dayTakeOffWords, id: "day-take-off") { store.dayTakeOff() } }
                 if did != nil && now.state != .mistake { dayButton(DotWork.dayUndoWords, id: "day-undo") { store.dayUndo() } }
@@ -533,6 +564,7 @@ struct FieldMapScreen: View {
                 } else {
                     dayButton(DotWork.mistakeWords, id: "day-mistake") { store.dayMistake(item.id, true) }
                 }
+                if now.state != .mistake { dayMoreButtons(item, now.state) }
             }
             if now.state != .mistake { dayMore(item, now.state) }
         }
@@ -549,8 +581,8 @@ struct FieldMapScreen: View {
         .accessibilityIdentifier(id)
     }
 
-    /// The rest of the card (App 29b): more than one source, a breadcrumb's kind and its storm drains, added products.
-    @ViewBuilder private func dayMore(_ item: DotDayItem, _ state: DotWork.DayState) -> some View {
+    /// More of the card's buttons, on the same row as the first ones (App 29b, 29h): more than one source, and a product to add.
+    @ViewBuilder private func dayMoreButtons(_ item: DotDayItem, _ state: DotWork.DayState) -> some View {
         let touched = DotWork.dayTouched(item)
         let onNow = DotWork.daySources(item, store.dayPlaced)
         // ONE PIECE OF WORK MAY BE ON MORE THAN ONE SOURCE: a path walked along three, and all three treated.
@@ -559,20 +591,25 @@ struct FieldMapScreen: View {
         }
         if state == .on && item.cands.contains(where: { !onNow.contains($0.id) }) {
             if store.dayAdding {
-                Text(DotWork.dayAnotherHint).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
+                Text(DotWork.dayAnotherHint).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(1).frame(minHeight: 44)
             } else {
                 dayButton(DotWork.dayAnotherWords, id: "day-another") { store.dayAddAnother() }
             }
         }
-        // A breadcrumb: a source or a route, and his one answer for the storm drains on its path.
+        if item.usesProduct == true && item.full != true && !(item.left ?? []).isEmpty {
+            dayButton("+ " + DotWork.dayAddProductWords, id: "day-add-product") { dayAddFor = item }
+        }
+    }
+
+    /// The rest of the card, on rows of its own (App 29b): a breadcrumb's kind and its storm drains, and the products he added.
+    @ViewBuilder private func dayMore(_ item: DotDayItem, _ state: DotWork.DayState) -> some View {
+        // A breadcrumb: a source or a route, and his one answer for the storm drains on its path, on one row.
         if item.crumb == true && !DotWork.dayUnsaid(item) {       // (not said yet: the card's top asks, with both buttons bright)
-            HStack(spacing: 8) {
+            FlowRow {
                 dayButton(DotWork.daySourceWords, id: "day-kind-source", on: item.kindNow == "source") { store.dayKind(item.id, "source") }
                 dayButton(DotWork.dayRouteWords, id: "day-kind-route", on: item.kindNow == "route") { store.dayKind(item.id, "route") }
-            }
-            if item.kindNow == "source", let drains = item.drains, drains > 0 {
-                HStack(spacing: 8) {
-                    Text(DotWork.dayDrainWords(drains)).font(.system(size: 15)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
+                if item.kindNow == "source", let drains = item.drains, drains > 0 {
+                    Text(DotWork.dayDrainWords(drains)).font(.system(size: 15)).foregroundColor(FieldLook.text).lineLimit(1).frame(minHeight: 44).padding(.leading, 8)
                     dayButton(DotWork.dayDrainsYes, id: "day-drains-yes", on: item.drainsSaid == true) { store.dayDrains(item.id, item.drainsSaid == true ? nil : true) }
                     dayButton(DotWork.dayDrainsNo, id: "day-drains-no", on: item.drainsSaid == false) { store.dayDrains(item.id, item.drainsSaid == false ? nil : false) }
                 }
@@ -580,14 +617,10 @@ struct FieldMapScreen: View {
         }
         // The products he added to it, beside its own.
         ForEach(item.added ?? [], id: \.product) { one in
-            HStack(spacing: 8) {
-                Text("+ " + one.name + " " + one.amount).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1)
-                Spacer(minLength: 0)
+            FlowRow {
+                Text("+ " + one.name + " " + one.amount).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1).frame(minHeight: 44)
                 dayButton(DotWork.takeOffWords, id: "day-product-off-" + one.product) { store.dayTakeOffProduct(item.id, one.product) }
             }
-        }
-        if item.usesProduct == true && item.full != true && !(item.left ?? []).isEmpty {
-            dayButton("+ " + DotWork.dayAddProductWords, id: "day-add-product") { dayAddFor = item }
         }
     }
 

@@ -433,9 +433,36 @@ struct DayPlaced: Codable, Equatable {
     // (source "" and none false: he took it off its source, and has not said more)
 }
 
+/// THE SAVE SCREEN (App 29f): what he is about to sign for one day, said before it is saved. It never blocks a save.
+struct DaySaveLine: Decodable, Equatable, Identifiable {
+    let name: String          // the product ("P2" for a slot with no product yet, as the review says it)
+    let amount: String        // "14 oz"
+    var id: String { name + "|" + amount }
+}
+/// A treatment with no amount: its number, and "Spot treatment 2:14 PM".
+struct DaySaveGap: Decodable, Equatable, Identifiable {
+    let id: String
+    let n: Int
+    let words: String
+}
+struct DaySave: Decodable, Equatable {
+    let key: String
+    let label: String         // Saturday Dec 26
+    let work: Int             // pieces of work that day
+    let on: Int
+    let off: Int
+    let products: [DaySaveLine]
+    let also: [String]        // dips, new sources, routes, mistakes: the review's own lines
+    let missing: [DaySaveGap]
+    let unnamed: [String]     // "Slot 3": used that day, and no product yet
+    /// Is there anything he is warned of?
+    var warns: Bool { !missing.isEmpty || !unnamed.isEmpty }
+}
+
 /// THE DAY PAGE AS HE LEFT IT (App 29d), kept so that closing the app before Save loses nothing.
+/// It is kept BY PIECE OF WORK, for each DOT (App 29g). A piece of work is the same piece of work whichever send
+/// brought it: sending the DOT's log again, with two more presses in it, must not throw away what he had done.
 struct DayKept: Codable, Equatable {
-    let upload: String                 // the upload whose work this is: never carried to another
     var placed: [String: DayPlaced]
     var fixes: DayFixes
     var tapsUsed: [String]             // the pieces of work his taps have already been used for (sorted)
@@ -726,6 +753,36 @@ extension DotWork {
         }
         return (placed, used)
     }
+    /// What is kept, for the work the Hub hands over NOW: a piece of work that is no longer there (saved, or removed
+    /// by the office) and a slot of a day that is no longer there are dropped. Everything else is as he left it.
+    static func dayStill(_ kept: DayKept, work: Set<String>, days: Set<String>) -> DayKept {
+        var still = kept
+        still.placed = kept.placed.filter { work.contains($0.key) }
+        still.fixes.fix = kept.fixes.fix.filter { work.contains($0.key) }
+        still.fixes.kind = kept.fixes.kind.filter { work.contains($0.key) }
+        still.fixes.drains = kept.fixes.drains.filter { work.contains($0.key) }
+        still.fixes.added = kept.fixes.added.filter { work.contains($0.key) }
+        still.fixes.slots = kept.fixes.slots.filter { days.contains(String($0.key.split(separator: "|").first ?? "")) }
+        still.tapsUsed = kept.tapsUsed.filter { work.contains($0) }
+        return still
+    }
+    /// "START THIS DAY OVER" (App 29g). His work on the page is kept by itself, so he needs a way back: "I forgot where
+    /// I was, start over". Is there anything of HIS on this day: a number he placed, moved or took off, or a card he
+    /// changed? (A number his own tap put there, untouched, is how the day came in: it is not counted.)
+    static func dayHasMine(_ page: DotDayPage, placed: [String: DayPlaced], fixes: DayFixes) -> Bool {
+        if fixes.slots.keys.contains(where: { $0.hasPrefix(page.key + "|") }) { return true }
+        return page.items.contains { item in
+            (placed[item.id] != nil && !dayByTap(item, placed)) || fixes.fix[item.id] != nil || fixes.kind[item.id] != nil
+                || fixes.drains[item.id] != nil || fixes.added[item.id] != nil
+        }
+    }
+    static let dayOverWords = "Start this day over"
+    static func dayOverTitle(_ page: DotDayPage) -> String { "Start " + page.label + " over?" }
+    static let dayOverText = "Everything you placed and changed on this day goes back to how it came in from the DOT. Nothing you have already saved is touched."
+    static let dayOverYes = "Start over"
+    static let dayOverNo = "Keep my work"
+    /// More than one day waits: the page opens on the oldest, and says the others are there.
+    static func dayManyWords(_ page: DotDayPage) -> String { page.days.count > 1 ? "\(page.days.count) days to check. Tap a day to see it." : "" }
     /// He saved one day. What he had done on the OTHER days' pages stays kept: this day's work, and the slots he
     /// named for it, are finished with.
     static func dayLeft(_ kept: DayKept, without page: DotDayPage) -> DayKept {
@@ -833,6 +890,41 @@ extension DotWork {
         let all = page.items.filter { $0.missing == true }.map { "#\($0.n)" }
         return all.isEmpty ? "" : "No amount on " + all.joined(separator: ", ") + ". Tap it, then Change."
     }
+    // THE SAVE SCREEN'S WORDS (App 29f). A missing amount is warned of loudly and never blocks: the big button goes
+    // to the fix, and "Save anyway" is the plain one beside it.
+    static func daySheetTitle(_ s: DaySave) -> String { "Save " + s.label }
+    static func daySheetSmall(_ s: DaySave, name: String) -> String {
+        (name.isEmpty ? "" : name + " \u{00B7} ") + (s.work == 1 ? "1 piece of work" : "\(s.work) pieces of work")
+    }
+    static let dayOnWords = "On a source"
+    static let dayOffWords = "Not on a source"
+    static let dayOutWords = "What went out"
+    static let dayNothingOutWords = "No product with an amount."
+    /// The warning's first line: "2 treatments have no amount", "Slot 3 has no product", or both.
+    static func dayWarnTitle(_ s: DaySave) -> String {
+        var parts: [String] = []
+        if !s.missing.isEmpty { parts.append(s.missing.count == 1 ? "1 treatment has no amount" : "\(s.missing.count) treatments have no amount") }
+        if !s.unnamed.isEmpty { parts.append(s.unnamed.joined(separator: ", ") + (s.unnamed.count == 1 ? " has no product" : " have no product")) }
+        return parts.joined(separator: ". ")
+    }
+    /// What he can do about it, and what happens if he does not.
+    static func dayWarnHint(_ s: DaySave) -> String {
+        var parts: [String] = []
+        if !s.missing.isEmpty { parts.append("Tap one to type its amount, or mark it a mistake. Saved as it is, its source still turns green and the record says \"amount not said\".") }
+        if !s.unnamed.isEmpty { parts.append("Go back and tap the red bar to pick the product.") }
+        return parts.joined(separator: " ")
+    }
+    static func dayGapWords(_ gap: DaySaveGap) -> String { "\(gap.n) \u{00B7} " + gap.words }
+    /// The big button when something is missing: it goes to the fix, never to the save.
+    static func dayFixWords(_ s: DaySave) -> String {
+        s.missing.isEmpty ? dayGoBackWords : s.missing.count == 1 ? "Fix 1 amount" : "Fix \(s.missing.count) amounts"
+    }
+    static let dayGoBackWords = "Go back"
+    static let dayAnywayWords = "Save anyway"
+    static let daySaveNowWords = "Save to the Hub"        // (App 29g) the tablet PULLS his work in; saving is what SENDS his answers to the Hub
+    /// The strip says so while a day page he worked on has not been saved (rule 5: work waiting is shown).
+    static let dayUnsavedWords = "Your day page is not saved yet."
+    static func line(_ line: String, unsaved: Bool) -> String { !unsaved ? line : line.isEmpty ? dayUnsavedWords : line + " " + dayUnsavedWords }
     static let dayQuestionsWords = "Answer the questions instead"
     static let dayDoneWords = "Done"
     static let dayAnswerWords = "Answer the questions"

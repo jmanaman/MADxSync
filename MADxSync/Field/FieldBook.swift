@@ -508,6 +508,21 @@ final class FieldBook {
         return text.data(using: .utf8).flatMap { try? JSONDecoder().decode(DotDayPage.self, from: $0) }
     }
 
+    /// Every piece of work the day page can show, of every day (the bridge's workIds).
+    func dotWorkIds() throws -> Set<String> {
+        let text = try call("workIds", [], doing: "listing the DOT's work", on: "MADxDot")
+        return Set((text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String]) ?? [])
+    }
+
+    /// THE SAVE SCREEN (App 29f): what he is about to sign for that day (the bridge's daySave). Nil with no work held.
+    func dotDaySave(_ key: String, placed: [String: DayPlaced], fixes: DayFixes = DayFixes()) throws -> DaySave? {
+        let wire = placed.mapValues { ["source": $0.source, "none": $0.none, "more": $0.more] as [String: Any] }
+        let json = (try? JSONSerialization.data(withJSONObject: wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let text = try call("daySave", [key, json, fixes.wire], doing: "adding up the day", on: "MADxDot")
+        guard text != "null", let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(DaySave.self, from: data)
+    }
+
     /// SAVE THE DAY: the day page's answers as the upload function takes them, cut into sends, and the counts the
     /// Save button showed him (on a source, not on a source).
     func dotDaySends(_ key: String, placed: [String: DayPlaced], fixes: DayFixes = DayFixes()) throws -> (sends: [(body: Data, work: Int)], on: Int, off: Int)? {

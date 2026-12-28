@@ -187,3 +187,104 @@ enum DayEdit {
         return unit.isEmpty ? .noUnit : .good
     }
 }
+
+/// THE SAVE SCREEN (App 29f): what the day adds up to, said before it is saved, and anything he is warned of.
+/// A treatment with no amount is warned of loudly and NEVER blocks the save: a tech who is stopped closes the app,
+/// and the map stays empty. So the big button goes to the fix, and "Save anyway" is the plain one beside it.
+struct DaySaveSheet: View {
+    let day: DaySave
+    let name: String                          // the DOT's name
+    let saving: Bool
+    let save: () -> Void
+    let fix: (DaySaveGap) -> Void             // he tapped a treatment with no amount: its card opens to type it
+    let back: () -> Void
+
+    private var amber: Color { Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)) }
+    private var green: Color { Color(uiColor: HubColor.ui(DotWork.DayState.on.color)) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(DotWork.daySheetTitle(day)).font(.system(size: 21, weight: .bold)).foregroundColor(FieldLook.text)
+                    Text(DotWork.daySheetSmall(day, name: name)).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
+                }
+                HStack(spacing: 10) {
+                    tile(DotWork.dayOnWords, day.on, green, id: "day-s-on")
+                    tile(DotWork.dayOffWords, day.off, FieldLook.quiet, id: "day-s-off")
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(DotWork.dayOutWords).font(.system(size: 14)).foregroundColor(FieldLook.quiet).padding(.bottom, 4)
+                    if day.products.isEmpty {
+                        Text(DotWork.dayNothingOutWords).font(.system(size: 16)).foregroundColor(FieldLook.text)
+                    }
+                    ForEach(day.products) { line in
+                        HStack {
+                            Text(line.name).font(.system(size: 16)).foregroundColor(FieldLook.text)
+                            Spacer(minLength: 12)
+                            Text(line.amount).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
+                        }
+                        .padding(.vertical, 7)
+                        .overlay(Rectangle().fill(FieldLook.line).frame(height: 1), alignment: .top)
+                    }
+                }
+                .accessibilityIdentifier("day-s-products")
+                ForEach(day.also, id: \.self) { line in
+                    Text(line).font(.system(size: 14)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
+                }
+                if day.warns {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(DotWork.dayWarnTitle(day)).font(.system(size: 17, weight: .bold)).foregroundColor(amber).fixedSize(horizontal: false, vertical: true)
+                        ForEach(day.missing) { gap in
+                            Button(action: { fix(gap) }) {
+                                Text(DotWork.dayGapWords(gap)).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text)
+                                    .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(amber, lineWidth: 1.5))
+                            }
+                            .accessibilityIdentifier("day-s-gap-\(gap.n)")
+                        }
+                        Text(DotWork.dayWarnHint(day)).font(.system(size: 14)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(amber, lineWidth: 1.5))
+                    .accessibilityIdentifier("day-s-warn")
+                }
+                if day.warns {
+                    // Something is missing: the big button goes to the fix. Saving is the plain one, and is never taken away.
+                    HStack(spacing: 10) {
+                        Button(action: save) { plain(saving ? DotWork.savingWords : DotWork.dayAnywayWords) }
+                            .disabled(saving).accessibilityIdentifier("day-s-anyway")
+                        Button(action: { if let first = day.missing.first { fix(first) } else { back() } }) { big(DotWork.dayFixWords(day)) }
+                            .accessibilityIdentifier("day-s-fix")
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Button(action: back) { plain(DotWork.dayGoBackWords) }.accessibilityIdentifier("day-s-back")
+                        Button(action: save) { big(saving ? DotWork.savingWords : DotWork.daySaveNowWords) }
+                            .disabled(saving).accessibilityIdentifier("day-s-save")
+                    }
+                }
+            }
+            .padding(20).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .background(FieldLook.back.ignoresSafeArea())
+    }
+
+    private func tile(_ words: String, _ n: Int, _ color: Color, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(words).font(.system(size: 14)).foregroundColor(color)
+            Text(String(n)).font(.system(size: 28, weight: .bold)).foregroundColor(color)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(color, lineWidth: 1))
+        .accessibilityIdentifier(id)
+    }
+    private func big(_ words: String) -> some View {
+        Text(words).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo).lineLimit(2).minimumScaleFactor(0.75).multilineTextAlignment(.center)
+            .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+    private func plain(_ words: String) -> some View {
+        Text(words).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(2).minimumScaleFactor(0.75)
+            .padding(.horizontal, 16).frame(minHeight: 52).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+    }
+}

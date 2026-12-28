@@ -81,7 +81,7 @@ final class DotTests: XCTestCase {
         var f = StripFacts()
         f.dot = true; f.reachName = "DOT-E4F5"
         var plan = UnitStrip.plan(f)
-        XCTAssertEqual(plan.send, "Send to the Hub")
+        XCTAssertEqual(plan.send, "Pull your work")
         XCTAssertTrue(plan.sendWorks)
         XCTAssertTrue(plan.sendBright, "he joined the DOT's Wi-Fi to send its log: it is the thing to do")
         XCTAssertEqual(plan.status, "")
@@ -109,16 +109,16 @@ final class DotTests: XCTestCase {
         f.dot = true; f.reachName = "DOT-E4F5"; f.inReach = false
         f.unitName = "HEN made up"; f.answered = 2; f.needLog = 2; f.anySprays = true
         let plan = UnitStrip.plan(f)
-        XCTAssertEqual(plan.status, "Saved on this iPad. Go near HEN made up and tap Send to the Hub.")
+        XCTAssertEqual(plan.status, "Saved on this iPad. Go near HEN made up and tap Pull your work.")
         XCTAssertEqual(plan.answeredLine, "2 sprays answered")
-        XCTAssertEqual(plan.send, "Send to the Hub", "the DOT's own log can still be sent")
+        XCTAssertEqual(plan.send, "Pull your work", "the DOT's own log can still be sent")
     }
 
     func testTheWords() {
         XCTAssertEqual(UnitStrip.dotDetail(battery: 82), "DOT \u{00B7} battery 82%")
         XCTAssertEqual(UnitStrip.dotDetail(battery: nil), "DOT")
         XCTAssertEqual(UnitStrip.dotPageWords, "Open the DOT's page")
-        XCTAssertEqual(UnitStore.dotBusyWords, "Stop the breadcrumb on the DOT first. Then tap Send to the Hub.")
+        XCTAssertEqual(UnitStore.dotBusyWords, "Stop the breadcrumb on the DOT first. Then tap Pull your work.")
         XCTAssertEqual(UnitStrip.noUnitWords, "No unit in reach. Join your unit's Wi-Fi to see its sprays, or your DOT's to send its log.")
     }
 }

@@ -208,6 +208,9 @@ final class FieldStore: ObservableObject {
     private let dotKept = HubShelves.dotSaid(HubChoice.shelf)
     private let dayShelf = HubShelves.daySaid(HubChoice.shelf)     // the day page as he left it (App 29d)
     private var dayTapsUsed: Set<String> = []                      // the pieces of work his taps have been used for
+    private var dayLastKey = ""                                    // the day he was last looking at on the day page
+    @Published private(set) var daySave: DaySave?                  // the save screen is open: what he is about to sign (App 29f)
+    @Published private(set) var dayUnsaved = false                 // a day page he worked on has not been saved: the strip says so
     private var dotSending = false
     private var dotTried: Date?
     private var rounding = false
@@ -647,6 +650,8 @@ final class FieldStore: ObservableObject {
                 dotOffer = (offer?.asked ?? 0) > 0 ? offer : nil
                 dotData = dotOffer == nil ? nil : data
                 dotPass = (dot.serial, pass)
+                // A day page he left before Save (the app was closed, or the DOT's log was sent again): the strip says so.
+                if dayFor == nil { dayUnsaved = dotData != nil && (dayShelf.load(dot.serial).map { !$0.placed.isEmpty || !$0.fixes.isEmpty } ?? false) }
             } catch {
                 dotOffer = nil
             }
@@ -722,7 +727,7 @@ final class FieldStore: ObservableObject {
         dotLook = look
         return true
     }
-    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = "" }
+    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = ""; daySave = nil }
 
     // THE DAY PAGE (App 26): one day of the DOT's work on one map. This build only shows; the questions still answer.
     /// Opens the day page ("" the newest day). False when there is no work to lay out: the questions open instead.
@@ -732,14 +737,20 @@ final class FieldStore: ObservableObject {
         if dayFor != dotData {
             dayFor = nil                                   // (nothing is written to the iPad while the page is being set up)
             dayPlaced = [:]; dayFixes = DayFixes(); dayTapsUsed = []
-            // ... unless he left this same upload's page before Save (the app was closed, the iPad died): then it is
-            // as he left it (App 29d). Kept for each DOT and each sign-in, and never carried to another upload.
-            if let with = dotPass, let kept = dayShelf.load(with.serial), kept.upload == with.pass.upload {
-                dayPlaced = kept.placed; dayFixes = kept.fixes; dayTapsUsed = Set(kept.tapsUsed)
+            // ... unless he left this DOT's page before Save (the app was closed, the iPad died, or he sent the DOT's
+            // log again with more work in it): then it is as he left it (App 29d, 29g). Kept for each DOT and each
+            // sign-in, BY PIECE OF WORK: only what the Hub no longer hands over is dropped (DotWork.dayStill).
+            if let with = dotPass, let kept = dayShelf.load(with.serial), let work = try? book.dotWorkIds(),
+               let days = try? book.dotDay(key, fixes: kept.fixes)?.days {
+                let still = DotWork.dayStill(kept, work: work, days: Set(days.map(\.key)))
+                dayPlaced = still.placed; dayFixes = still.fixes; dayTapsUsed = Set(still.tapsUsed)
             }
             dayFor = dotData
+            dayUnsaved = !dayPlaced.isEmpty || !dayFixes.isEmpty
         }
-        guard let page = try? book.dotDay(key, fixes: dayFixes) else { return false }
+        // No day asked for: the one he was last on, if it is still there; otherwise the oldest still to check.
+        guard let page = try? book.dotDay(key.isEmpty ? dayLastKey : key, fixes: dayFixes) else { return false }
+        dayLastKey = page.key
         dayTakeTaps(page)
         guard let look = FieldBook.dayLook(page, placed: dayPlaced) else { return false }
         dotAllSaid = ""; dotDayPicked = ""; dotCameFrom = nil
@@ -760,9 +771,29 @@ final class FieldStore: ObservableObject {
     /// page is being set up or cleared (dayFor is nil then).
     private func dayKeep() {
         guard dayFor != nil, let with = dotPass else { return }
-        let kept = DayKept(upload: with.pass.upload, placed: dayPlaced, fixes: dayFixes, tapsUsed: dayTapsUsed.sorted())
+        let kept = DayKept(placed: dayPlaced, fixes: dayFixes, tapsUsed: dayTapsUsed.sorted())
         if kept.isEmpty { dayShelf.remove(with.serial) } else { _ = dayShelf.save(with.serial, kept) }
+        dayUnsaved = !dayPlaced.isEmpty || !dayFixes.isEmpty
     }
+    /// "START THIS DAY OVER" (App 29g): everything he placed and changed on the day he is looking at is dropped, and the
+    /// day is laid out again as it came in (his taps on the map put their work back on its sources). Other days, and
+    /// anything already saved, are untouched.
+    var dayHasMine: Bool { dotDay.map { DotWork.dayHasMine($0, placed: dayPlaced, fixes: dayFixes) } ?? false }
+    func dayStartOver() {
+        guard let page = dotDay else { return }
+        let left = DotWork.dayLeft(DayKept(placed: dayPlaced, fixes: dayFixes, tapsUsed: dayTapsUsed.sorted()), without: page)
+        dayTapsUsed = Set(left.tapsUsed)
+        dayFixes = left.fixes
+        dayPlaced = left.placed
+        dotDayPicked = ""; dotAllSaid = ""; dayAdding = false
+        dayAgain()
+    }
+    /// The save screen: what the day adds up to, and anything he is warned of. He saves from there, or goes back.
+    func daySaveOpen() {
+        guard !dotSaving, let book = book, let page = dotDay else { return }
+        daySave = (try? book.dotDaySave(page.key, placed: dayPlaced, fixes: dayFixes)) ?? nil
+    }
+    func daySaveClose() { daySave = nil }
     /// The page is drawn again as it stands (the map does not move: MapLook.fitKey).
     private func dayDraw() {
         guard let page = dotDay, let look = FieldBook.dayLook(page, placed: dayPlaced, picked: dotDayPicked) else { return }
@@ -877,6 +908,7 @@ final class FieldStore: ObservableObject {
     /// SAVE THE DAY (App 28). His tap on the button, which says what he is signing, is his word for the whole day.
     /// Kept on this iPad first and sent after, as every DOT answer is: no signal loses nothing, and never asks again.
     func saveDay() async {
+        daySave = nil
         guard !dotSaving, let book = book, let with = dotPass, let page = dotDay,
               let made = try? book.dotDaySends(page.key, placed: dayPlaced, fixes: dayFixes), !made.sends.isEmpty else { return }
         dotSaving = true
@@ -897,10 +929,11 @@ final class FieldStore: ObservableObject {
         dotHideMap()
         // Saved: this day's page is finished with. What he had done on another day's page stays kept on the iPad,
         // and is there again when that day is opened (DotWork.dayLeft).
-        let left = DotWork.dayLeft(DayKept(upload: with.pass.upload, placed: dayPlaced, fixes: dayFixes, tapsUsed: dayTapsUsed.sorted()), without: page)
+        let left = DotWork.dayLeft(DayKept(placed: dayPlaced, fixes: dayFixes, tapsUsed: dayTapsUsed.sorted()), without: page)
         dayFor = nil
         if left.isEmpty { dayShelf.remove(with.serial) } else { _ = dayShelf.save(with.serial, left) }
         dayPlaced = [:]; dayFixes = DayFixes(); dayTapsUsed = []
+        dayUnsaved = !left.placed.isEmpty || !left.fixes.isEmpty
         dotOffer = nil
         dotData = nil
         dotOpened = nil
