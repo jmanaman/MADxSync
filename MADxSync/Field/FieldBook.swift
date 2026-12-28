@@ -358,56 +358,12 @@ final class FieldBook {
         return (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: String]
     }
 
-    /// The review's next screen for what he has answered so far, chosen and worded by the Hub's own review file.
-    func dotStep(_ said: DotSaid) throws -> DotStep? {
-        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("step", [wire], doing: "reading the DOT review", on: "MADxDot")
-        guard let data = text.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(DotStep.self, from: data)
-    }
-
-    /// Everything he answered, as the upload function saves it, cut into the sends it will take (the review's own
-    /// answers() and sends()). Each is { slots, work, sources, added }, as JSON, with how many pieces of work are in
-    /// it. Nothing unless the review is at its last screen.
-    func dotSends(_ said: DotSaid) throws -> [(body: Data, work: Int)]? {
-        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("sends", [wire], doing: "putting the DOT answers together", on: "MADxDot")
-        guard let data = text.data(using: .utf8), let all = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
-        var out: [(body: Data, work: Int)] = []
-        for one in all {
-            guard let body = try? JSONSerialization.data(withJSONObject: one) else { return nil }
-            out.append((body, (one["work"] as? [Any])?.count ?? 0))
-        }
-        return out
-    }
-
-    /// "Fix something": every spot treatment and breadcrumb as it stands, worded by the review file.
-    func dotFixes(_ said: DotSaid) throws -> DotFixes? {
-        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("fixes", [wire], doing: "reading what can be fixed", on: "MADxDot")
-        return text.data(using: .utf8).flatMap { try? JSONDecoder().decode(DotFixes.self, from: $0) }
-    }
-
-    /// What his taps on the map answered, a block for each piece of work.
-    func dotTaps(_ said: DotSaid) throws -> [DotTapItem] {
-        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("taps", [wire], doing: "reading what his taps answered", on: "MADxDot")
-        return text.data(using: .utf8).flatMap { try? JSONDecoder().decode([DotTapItem].self, from: $0) } ?? []
-    }
 
     /// A typed amount as the review takes it ("1,5" is "1.5"). "" when it is not an amount a DOT could mean.
     func dotAmount(_ typed: String) -> String {
         (try? call("amount", [typed], doing: "reading an amount", on: "MADxDot")) ?? ""
     }
 
-    /// He answered a bunch of drains: each drain's answer goes on every press that reached it, as the review keeps it.
-    /// Gives the whole of his Yes and No with the bunch's in it. Nothing when that bunch is not being asked.
-    func dotBunchKeep(_ said: DotSaid, bunch: String, answers: [String: Bool]) throws -> [String: [String: Bool]]? {
-        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let all = (try? JSONSerialization.data(withJSONObject: answers)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("bunchKeep", [wire, bunch, all], doing: "keeping the answers for the drains", on: "MADxDot")
-        return (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: [String: Bool]]
-    }
 
     /// The sources for breadcrumbs he changed from route to source, added to the work the review holds.
     /// `answer`: the Hub's answer for those breadcrumbs, as it came. `last`: nothing more will be asked for them.
@@ -416,10 +372,6 @@ final class FieldBook {
         return try call("addSources", [String(data: answer, encoding: .utf8) ?? "null", ids, last ? "true" : "false"], doing: "adding the breadcrumb's sources", on: "MADxDot") == "true"
     }
 
-    /// The ticked list's button, as the review writes it: "Yes, all 4", "Yes to 2 of 4", "None of these".
-    func dotTickWords(_ ticked: Int, of all: Int) -> String {
-        (try? call("tickWords", [ticked, all], doing: "wording the DOT review", on: "MADxDot")) ?? ""
-    }
 
     /// Build the answers to send from what he said, against the view hubPlan() read last. Only for a spray the
     /// Hub's view shows touching the very same sources. Call it straight after hubPlan(), with nothing between.
@@ -472,35 +424,6 @@ final class FieldBook {
         return out
     }
 
-    /// "Show me the map" in the DOT review: where the map looks for the piece of work on the screen (or the one
-    /// named), with each source in the question marked. Nothing when there is nothing to show.
-    func dotLook(_ said: DotSaid, work: String = "") throws -> MapLook? {
-        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("look", [wire, work], doing: "placing the DOT's work on the map", on: "MADxDot")
-        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let mid = FieldBook.place(top["mid"]) else { return nil }
-        let path = ((top["path"] as? [Any]) ?? []).compactMap { FieldBook.place($0) }.map { [$0.latitude, $0.longitude] }
-        return MapLook(lat: mid.latitude, lon: mid.longitude, marks: FieldBook.markList((top["marks"] as? [[String: Any]]) ?? []), path: path)
-    }
-
-    /// "Show all on the map": every piece of work on the DOT review's ticked list, each as its number where he
-    /// pressed, its source outlined, and a line between the two. Nothing when there is nothing to show.
-    func dotLookAll(_ said: DotSaid) throws -> MapLook? {
-        let wire = (try? JSONSerialization.data(withJSONObject: said.wire)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let text = try call("lookAll", [wire], doing: "placing all the DOT's work on the map", on: "MADxDot")
-        guard let data = text.data(using: .utf8), let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let mid = FieldBook.place(top["mid"]) else { return nil }
-        var marks: [MapMark] = FieldBook.markList((top["shapes"] as? [[String: Any]]) ?? []).map {
-            MapMark(letter: "", color: $0.color, at: $0.at, outline: $0.outline, closed: $0.closed, pinned: false)
-        }
-        for pin in (top["pins"] as? [[String: Any]]) ?? [] {
-            guard let at = FieldBook.place(pin["at"]), let n = (pin["n"] as? NSNumber)?.intValue, n > 0 else { continue }
-            marks.append(MapMark(letter: String(n), color: DotWork.pinColor, at: at, outline: [], closed: false))
-        }
-        guard marks.contains(where: { $0.pinned }) else { return nil }
-        let ties = ((top["ties"] as? [[Any]]) ?? []).map { $0.compactMap { FieldBook.place($0) }.map { [$0.latitude, $0.longitude] } }.filter { $0.count == 2 }
-        return MapLook(lat: mid.latitude, lon: mid.longitude, marks: marks, path: [], all: true, ties: ties)
-    }
 
     /// THE DAY PAGE: one day of the DOT's work, and what the Hub could work out for each piece ("" the newest day).
     func dotDay(_ key: String = "", fixes: DayFixes = DayFixes()) throws -> DotDayPage? {
@@ -592,7 +515,7 @@ final class FieldBook {
             }
         }
         guard pins > 0 else { return nil }
-        return MapLook(lat: lat / pins, lon: lon / pins, marks: marks, path: [], all: false, ties: ties,
+        return MapLook(lat: lat / pins, lon: lon / pins, marks: marks, path: [], ties: ties,
                        day: true, paths: page.items.filter { $0.path.count >= 2 }.map { $0.path }, fitKey: "day:" + page.key)
     }
 

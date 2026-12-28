@@ -132,18 +132,10 @@ final class FieldStore: ObservableObject {
     /// A DOT's work waiting for his answers (Field/DotWork.swift). nil: none, or not told yet.
     @Published private(set) var dotOffer: DotOffer?
     @Published private(set) var dotName = ""
-    /// The DOT review while it is open: its screens, and what he has answered so far (kept only while the app is open).
-    @Published private(set) var dotStep: DotStep?
-    @Published private(set) var dotSaid = DotSaid()
-    /// Why a breadcrumb's sources could not be fetched ("" when they were, or nothing was asked). `dotGetting`: being fetched now.
-    @Published private(set) var dotTrouble = ""
-    @Published private(set) var dotGetting = false
-    /// How the last Save went (nil: no save to tell of). `dotSaving`: on its way now.
-    @Published private(set) var dotResult: DotResult?
     @Published private(set) var dotSaving = false
     /// Pieces of DOT work whose answers are still on this iPad.
     @Published private(set) var dotWaiting = 0
-    /// "Show me the map": the piece of DOT work the main map is showing now (nil: none).
+    /// What the day page has the main map draw (nil: the page is not open).
     @Published private(set) var dotLook: MapLook?
     @Published private(set) var dotDay: DotDayPage?        // the day page that is open
     @Published private(set) var dotDayPicked = ""         // the number he tapped on it
@@ -151,10 +143,7 @@ final class FieldStore: ObservableObject {
     @Published private(set) var dayFixes = DayFixes() { didSet { dayKeep() } }     // what he changed on its cards (App 29)
     private var dayFor: Data?                             // the work those are for
     @Published private(set) var dayResult: DotResult?     // how saving a day went, until he taps Done
-    @Published private(set) var dotAllSaid = ""           // on the map of all the work: why a tap changed nothing
-    @Published var dotCameFrom: String?                   // the row he left to look at the map: the list comes back to it
-    /// Can he step back a screen?
-    @Published private(set) var dotCanBack = false
+    @Published private(set) var dotAllSaid = ""           // on the day page: why a tap changed nothing (two numbers at once, no signal)
     /// The sources waiting for the office (Field/AddSource.swift), less his own still on this iPad. nil: not told yet.
     @Published private(set) var pending: [HubPending]?
     /// The sources he built that the Hub does not have yet: waiting for signal, or refused. Drawn dashed.
@@ -201,11 +190,8 @@ final class FieldStore: ObservableObject {
     private let dotPasses = HubShelves.dotPasses(HubChoice.shelf)
     private var askingDot = false
     private var dotData: Data?                   // the DOT's work as the Hub handed it over
-    private var dotOpened: Data?                 // ... the work the review now open was opened with
     private var dotPass: (serial: String, pass: KeptPass)?
-    private var dotBefore: [DotSaid] = []        // what he had answered at each screen before this one: Back
     private let dotQueue = DotQueue(shelf: HubChoice.shelf)
-    private let dotKept = HubShelves.dotSaid(HubChoice.shelf)
     private let dayShelf = HubShelves.daySaid(HubChoice.shelf)     // the day page as he left it (App 29d)
     private var dayTapsUsed: Set<String> = []                      // the pieces of work his taps have been used for
     private var dayLastKey = ""                                    // the day he was last looking at on the day page
@@ -268,7 +254,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotStep = nil; dotSaid = DotSaid(); dotData = nil; dotOpened = nil; dotPass = nil; dotBefore = []; dotCanBack = false; dotTrouble = ""; dotLook = nil; dotResult = nil; dotWaiting = 0; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotData = nil; dotPass = nil; dotLook = nil; dotWaiting = 0; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -665,72 +651,19 @@ final class FieldStore: ObservableObject {
         }
     }
 
-    /// He tapped "Check DOT work". The review file takes the work in; last time's products are filled in. What he
-    /// answered before stays as he left it when it is the same work. False: there is nothing to open.
-    func openDot() -> Bool {
-        guard let data = dotData, let book = book, let filled = try? book.dotOpen(data) else { return false }
-        if dotOpened != data || dotStep == nil {
-            // What he had answered for this same upload before the app was closed is as he left it.
-            if let with = dotPass, let kept = dotKept.load(with.serial), kept.upload == with.pass.upload { dotSaid = kept.said }
-            else { dotSaid = DotSaid(product: filled) }
-            dotBefore = []
-            dotOpened = data
-        }
-        dotResult = nil
-        // (The review file now holds the work as the Hub first handed it over: sources fetched for a breadcrumb he
-        //  changed to "source" went with the last opening, and are asked for again when that screen comes.)
-        dotTrouble = ""
-        return showDot()
-    }
-
-    @discardableResult
-    private func showDot() -> Bool {
-        guard let book = book, let step = try? book.dotStep(dotSaid) else { return false }
-        if step != dotStep { dotStep = step }
-        if dotCanBack != !dotBefore.isEmpty { dotCanBack = !dotBefore.isEmpty }
+    /// The review file takes the DOT's work in, as the Hub handed it over (it fills in last time's products for the
+    /// slots itself). False: there is no work, or it could not be read.
+    /// (Sources fetched for a breadcrumb he changed to "source" go with each opening: the day page asks for them again.)
+    private func openDot() -> Bool {
+        guard let data = dotData, let book = book, (try? book.dotOpen(data)) != nil else { return false }
         return true
     }
 
-    /// He answered something. `forward`: it finishes the screen he is on (so Back comes back to it as it was).
-    func dot(forward: Bool = false, _ change: (inout DotSaid) -> Void) {
-        if forward { dotBefore.append(dotSaid); dotCameFrom = nil }
-        change(&dotSaid)
-        keepDot()
-        showDot()
-    }
 
-    /// He answered a bunch of drains (all of them at once, or each one): kept as the review keeps it, and on.
-    func dotKeep(bunch: String, answers: [String: Bool]) {
-        guard let book = book, let yes = try? book.dotBunchKeep(dotSaid, bunch: bunch, answers: answers) else { return }
-        dot(forward: true) { said in
-            said.yes = yes
-            said.bunch[bunch] = nil
-        }
-    }
-
-    /// Back one screen, with what he had answered when he reached it.
-    func dotBack() {
-        guard let was = dotBefore.popLast() else { return }
-        // (The ticks he made on the list are his, whichever way he walks.)
-        var back = was
-        back.ticks = dotSaid.ticks
-        dotSaid = back
-        dotTrouble = ""
-        keepDot()
-        showDot()
-    }
-
-    /// "Show me the map" for the piece of work on the screen (or the one named). False: there is nothing to show.
-    func dotShowMap(work: String = "") -> Bool {
-        guard let book = book, let look = try? book.dotLook(dotSaid, work: work) else { return false }
-        dotCameFrom = work.isEmpty ? nil : work          // the list comes back to this row (App 25)
-        dotLook = look
-        return true
-    }
     func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = ""; daySave = nil }
 
-    // THE DAY PAGE (App 26): one day of the DOT's work on one map. This build only shows; the questions still answer.
-    /// Opens the day page ("" the newest day). False when there is no work to lay out: the questions open instead.
+    // THE DAY PAGE (App 26; the only way to check a DOT's work since App 30): one day of the DOT's work on one map.
+    /// Opens the day page ("": the day he was last on, else the oldest still to check). False: there is no work to lay out.
     func openDay(_ key: String = "") -> Bool {
         guard openDot(), let book = book else { return false }
         // What he did on the page is for the work the Hub handed over: other work, a clean page...
@@ -753,7 +686,7 @@ final class FieldStore: ObservableObject {
         dayLastKey = page.key
         dayTakeTaps(page)
         guard let look = FieldBook.dayLook(page, placed: dayPlaced) else { return false }
-        dotAllSaid = ""; dotDayPicked = ""; dotCameFrom = nil
+        dotAllSaid = ""; dotDayPicked = ""
         dotDay = page
         dotLook = look
         // A breadcrumb he had called a source before the app closed: its sources are asked for again.
@@ -919,10 +852,7 @@ final class FieldStore: ObservableObject {
             dayResult = DotResult(words: DotWork.notKeptWords, small: "", good: false, refused: "", more: false)
             return
         }
-        // The day's answers are in the queue now: the page, and anything half-answered in the questions, is finished with.
-        dotKept.remove(with.serial)
-        dotBefore = []
-        dotCanBack = false
+        // The day's answers are in the queue now.
         let tally = await sendDotWaiting()
         dayResult = DotWork.result(tally, said: DotWork.daySaidWords(counts), more: page.days.count > 1)
         dotSaved(tally)
@@ -936,9 +866,6 @@ final class FieldStore: ObservableObject {
         dayUnsaved = !left.placed.isEmpty || !left.fixes.isEmpty
         dotOffer = nil
         dotData = nil
-        dotOpened = nil
-        dotStep = nil
-        dotSaid = DotSaid()
     }
     /// He tapped Done on the day's result: the DOT's work is asked for again (another day may be waiting).
     func dayFinish(_ dot: LastDot?) async {
@@ -948,60 +875,9 @@ final class FieldStore: ObservableObject {
     /// The piece of work he tapped there.
     var dayItem: DotDayItem? { dotDay?.items.first { String($0.n) == dotDayPicked } }
 
-    // "SHOW ALL ON THE MAP" (App 25): every piece of work on the ticked list, each as its number. Here a tap answers.
-    func dotShowAll() -> Bool {
-        guard let book = book, let look = try? book.dotLookAll(dotSaid) else { return false }
-        dotAllSaid = ""
-        dotCameFrom = nil
-        dotLook = look
-        return true
-    }
-    private var dotRows: [DotOneRow] { dotStep?.one.rows ?? [] }
-    /// The numbers ticked as they stand: ringed and filled green on that map.
-    var dotTickedNumbers: Set<String> { dotLook?.all == true ? DotWork.tickedNumbers(dotRows, dotSaid) : [] }
-    var dotAllCount: String { DotWork.allCount(dotTickedNumbers.count, of: dotRows.count) }
-    /// He tapped a number on that map (or two at once: nothing is changed, and he is told why).
-    func dotTap(number: String) {
-        guard dotLook?.all == true else { return }
-        if number == DotWork.allTooClose { dotAllSaid = DotWork.allCloseWords; return }
-        guard let row = DotWork.row(numbered: number, in: dotRows) else { return }
-        dotAllSaid = ""
-        let now = DotWork.ticked(row, dotSaid)
-        dot { $0.ticks[row.id] = !now }
-    }
-
-    /// What he has answered so far is kept on this iPad, so closing the app loses nothing.
-    private func keepDot() {
-        guard let with = dotPass else { return }
-        _ = dotKept.save(with.serial, DotKept(upload: with.pass.upload, said: dotSaid))
-    }
 
     // MARK: Saving the DOT review
 
-    /// He tapped Save. Everything he answered is put together by the review file, kept on this iPad, and sent.
-    /// Nothing is erased here until the Hub says it has it.
-    func saveDot() async {
-        guard !dotSaving, let book = book, let with = dotPass, let done = dotStep?.done, let sends = try? book.dotSends(dotSaid), !sends.isEmpty else { return }
-        dotSaving = true
-        defer { dotSaving = false }
-        let fresh = sends.map { DotSend(id: UUID().uuidString, serial: with.serial, upload: with.pass.upload, key: with.pass.key, body: $0.body, work: $0.work) }
-        guard dotQueue.save(dotQueue.load() + fresh) else {
-            dotResult = DotResult(words: DotWork.notKeptWords, small: "", good: false, refused: "", more: false)
-            return
-        }
-        // His answers are in the queue now: the half-done review is finished with.
-        dotKept.remove(with.serial)
-        dotBefore = []
-        dotCanBack = false
-        let tally = await sendDotWaiting()
-        dotResult = DotWork.result(tally, said: done.said, more: done.more)
-        dotSaved(tally)
-        dotOffer = nil
-        dotData = nil
-        dotOpened = nil
-        dotStep = nil
-        dotSaid = DotSaid()
-    }
 
     /// Send the DOT answers waiting on this iPad, oldest first, each with the pass it was answered under. Once one
     /// has failed, the ones after it wait too: they go in order, or not at all (the review's own sendWaiting).
@@ -1053,37 +929,9 @@ final class FieldStore: ObservableObject {
         Task { await refresh() }
     }
 
-    /// He tapped Finish on the save's result: the DOT's work is asked for again (there may be more of it).
-    func dotFinish(_ dot: LastDot?) async {
-        dotResult = nil
-        await askDot(dot)
-    }
 
-    // "Fix something" and what his taps answered, read from the review file for what he has said so far.
-    func dotFixes() -> DotFixes? { (try? book?.dotFixes(dotSaid)) ?? nil }
-    func dotTaps() -> [DotTapItem] { (try? book?.dotTaps(dotSaid)) ?? [] }
     func dotAmount(_ typed: String) -> String { book?.dotAmount(typed) ?? "" }
 
-    func dotTickWords(_ ticked: Int, of all: Int) -> String { book?.dotTickWords(ticked, of: all) ?? "" }
-
-    /// A breadcrumb the DOT called a route, changed here to "source": its sources were never handed over, so they
-    /// are asked for now, as the upload page asks (the same door, naming the breadcrumbs).
-    func dotFetchSources() async {
-        guard !dotGetting, let need = dotStep?.need, !need.isEmpty, dotStep?.screen == "sources", let book = book, let with = dotPass else { return }
-        dotGetting = true
-        dotTrouble = ""
-        defer { dotGetting = false }
-        for group in DotWork.groups(need) {
-            switch await review.ask("dot_review_data", with.pass, ["also_source": group]) {
-            case .yes(let data, _):
-                // (A breadcrumb the Hub would still not look up is never asked for twice: it counts as looked up.)
-                guard (try? book.dotAddSources(data, asked: group, last: true)) == true else { dotTrouble = DotWork.noSignalWords; return }
-            case .tooMany: dotTrouble = DotWork.busyWords; return
-            case .closed, .noSignal: dotTrouble = DotWork.noSignalWords; return
-            }
-        }
-        showDot()
-    }
 
     /// A log was delivered: ask the Hub now, not at the next half minute.
     func logDelivered() async {

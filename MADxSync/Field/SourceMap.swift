@@ -227,7 +227,7 @@ struct MapMark: Equatable {
     let at: CLLocationCoordinate2D
     let outline: [CLLocationCoordinate2D]
     let closed: Bool
-    var pinned = true               // false: only its outline is drawn (a source on the map of all a DOT's work)
+    var pinned = true               // false: only its outline is drawn (a source on the day page)
     var style = ""                  // how its outline is drawn. "": heavy, as in a question. The day page: "day", "lit", "near", "fade"
     var edge = ""                   // "lit" and "near": the colour of its edge ("": as `color`)
 
@@ -250,9 +250,6 @@ struct MapLook: Equatable {
     let lon: Double
     var marks: [MapMark] = []
     var path: [[Double]] = []       // a DOT's breadcrumb: the path he walked, each lat then lon (dark, dashed)
-    // "SHOW ALL ON THE MAP" (App 25): every piece of a DOT's work at once, each as its number. No one spray is in
-    // the middle, a line joins each number to its source, and a tap on a number is an answer (DotWork.numberTap).
-    var all = false
     var ties: [[[Double]]] = []     // each: from a number to its source, lat then lon
     // THE DAY PAGE (App 26): one day of a DOT's work. The district's own colours are dimmed under it, so a colour
     // there means only what the Hub worked out. A number keeps the colour it was given; the one he tapped is ringed.
@@ -737,7 +734,7 @@ struct SourceMap: UIViewRepresentable {
                 piece.title = "draft"               // (drawn as the source he is building is: dark and dashed)
                 markOverlays.append(piece)
             }
-            if !look.all && !look.day {
+            if !look.day {
                 let spray = MarkPin()               // (no letter: the spray itself)
                 spray.coordinate = middle
                 markPins.append(spray)
@@ -751,8 +748,8 @@ struct SourceMap: UIViewRepresentable {
             for place in walked { all = all.union(MKMapRect(origin: MKMapPoint(place), size: MKMapSize(width: 0, height: 0))) }
             let grow = max(0, least - all.size.width) / 2, growTall = max(0, least - all.size.height) / 2
             all = all.insetBy(dx: -grow, dy: -growTall)
-            // (Under an answer screen, the lower part of the map is covered. The map of all the work has only a small panel.)
-            let under = look.all ? 200 : look.day ? 300 : max(0, min(map.bounds.height * 0.6, map.bounds.height - 160))
+            // (Under an answer screen, the lower part of the map is covered. The day page's panel takes less.)
+            let under = look.day ? 300 : max(0, min(map.bounds.height * 0.6, map.bounds.height - 160))
             let moves = look.fitKey.isEmpty || look.fitKey != lastFit
             lastFit = look.fitKey
             guard moves else { return }
@@ -760,10 +757,8 @@ struct SourceMap: UIViewRepresentable {
         }
 
         /// A ticked letter is ringed green, wide; the others white.
-        /// On the map of all a DOT's work a number is green all through when ticked, and grey when not.
         private func dress(_ view: MKAnnotationView, _ pin: MarkPin) {
             let on = ticked.contains(pin.letter)
-            if looked?.all == true { view.backgroundColor = on ? UIColor(red: 0.05, green: 0.6, blue: 0.3, alpha: 1) : HubColor.ui(pin.color) }
             if looked?.day == true { view.backgroundColor = HubColor.ui(pin.color) }       // its colour is what the Hub worked out; the ring is the one he tapped
             view.layer.borderWidth = on ? 5 : 3
             view.layer.borderColor = (on ? UIColor(red: 0, green: 0.9, blue: 0.5, alpha: 1) : UIColor.white).cgColor
@@ -986,8 +981,8 @@ struct SourceMap: UIViewRepresentable {
             // (The mark's own recognizer usually takes the tap first. If this one did, the mark is told from here.)
             if let spot = map.hitTest(tap.location(in: map), with: nil) as? SpotView { spot.tapped?(); return }
             // While a spray is asked about, a tap on the map is about that question: a letter, or nothing.
-            if let look = looked, look.all || look.day {
-                // The map of all a DOT's work: a tap on ONE number is its answer. On two at once: nothing, and he is told.
+            if let look = looked, look.day {
+                // The day page: a tap on ONE number picks that piece of work. On two at once: nothing, and he is told.
                 let pins = look.marks.filter { $0.pinned }
                 switch DotWork.numberTap(at: tap.location(in: map), spots: pins.map { (map.convert($0.at, toPointTo: map), $0.letter) }) {
                 case .none:

@@ -110,8 +110,6 @@ enum HubShelves {
     static func passes(_ shelf: String) -> UnitShelf<KeptPass> { UnitShelf(folder: "Passes", shelf: shelf) }
     /// A DOT's pass to its own review (the upload door hands it over under other names than a truck's).
     static func dotPasses(_ shelf: String) -> UnitShelf<KeptPass> { UnitShelf(folder: "DotPasses", shelf: shelf) }
-    /// The DOT answers he is in the middle of, for each DOT (Field/DotWork.swift).
-    static func dotSaid(_ shelf: String) -> UnitShelf<DotKept> { UnitShelf(folder: "DotSaid", shelf: shelf) }
     /// The day page as he left it, for each DOT (Field/DotWork.swift, DayKept).
     static func daySaid(_ shelf: String) -> UnitShelf<DayKept> { UnitShelf(folder: "DaySaid", shelf: shelf) }
     static func views(_ shelf: String) -> UnitShelf<HubView> { UnitShelf(folder: "HubViews", shelf: shelf) }

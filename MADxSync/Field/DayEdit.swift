@@ -15,6 +15,12 @@
 
 import SwiftUI
 
+/// One thing to pick from a list: what is kept, and what he reads.
+struct DotChoice: Identifiable, Equatable {
+    let id: String
+    let name: String
+}
+
 struct DayEditSheet: View {
     let item: DotDayItem
     let products: [DotDayPick]

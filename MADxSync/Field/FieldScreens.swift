@@ -179,7 +179,6 @@ struct FieldMapScreen: View {
     @State private var addStep: AddStep?             // he is adding a source (Field/AddScreens.swift)
     @State private var addDraft = AddDraft()         // ... what he has put on the map of it so far
     @State private var pendingOpen: String?          // the waiting source whose card is open
-    @State private var dotOpen = false               // the DOT review is on the screen (Field/DotScreens.swift)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -333,8 +332,6 @@ struct FieldMapScreen: View {
         // The Hub took a DOT's log: ask it for that DOT's work. And once when the map opens.
         .onChange(of: units.dotDelivered) { _, _ in Task { await store.askDot(units.lastDot) } }
         .task { await store.askDot(units.lastDot) }
-        // (He swiped the review away with a save's result still on it: the same as Finish.)
-        .onChange(of: dotOpen) { _, open in if !open && store.dotResult != nil { Task { await store.dotFinish(units.lastDot) } } }
         .sheet(item: $dayAddFor) { item in
             DayAddSheet(item: item, products: (store.dotDay?.products ?? []).filter { (item.left ?? []).contains($0.id) },
                         amount: { store.dotAmount($0) },
@@ -363,15 +360,6 @@ struct FieldMapScreen: View {
                          cancel: { dayEdit = nil },
                          fix: store.dayFix(item))
                 .presentationDetents([.medium, .large])
-        }
-        .sheet(isPresented: $dotOpen) {
-            DotSheet(store: store, close: { dotOpen = false }, showMap: { work in
-                // The question steps aside and the map shows that piece of work; one button brings the question back.
-                if store.dotShowMap(work: work) { store.picked = nil; sheet = nil; dotOpen = false }
-            }, finish: { dotOpen = false }, showAll: {
-                // Every piece of work on the list at once, each as its number: there, a tap on a number answers.
-                if store.dotShowAll() { store.picked = nil; sheet = nil; dotOpen = false }
-            })
         }
         // And every ten seconds while the map is up, in case there is something to send or a try failed.
         // (Nothing is asked of the Hub unless there is a reason: HubRound.due.)
@@ -640,27 +628,6 @@ struct FieldMapScreen: View {
             dayResultPanel(result)
         } else if let page = store.dotDay {
             dayPanel(page)
-        } else if store.dotLook != nil {
-            VStack(alignment: .leading, spacing: 10) {
-                if store.dotLook?.all == true {
-                    Text(DotWork.allNote).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-                    Text(store.dotAllCount).font(.system(size: 15)).foregroundColor(FieldLook.quiet).accessibilityIdentifier("dot-all-count")
-                    if !store.dotAllSaid.isEmpty {
-                        Text(store.dotAllSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    Text(DotWork.mapNote).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-                }
-                Button(action: { store.dotHideMap(); dotOpen = true }) {
-                    Text(store.dotLook?.all == true ? DotWork.allBackWords : DotWork.backToWords).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
-                        .frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-                .accessibilityIdentifier("dot-map-back")
-            }
-            .padding(14).frame(maxWidth: 520, alignment: .leading)
-            .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
-            .padding(.horizontal, 12)
         } else if addStep != nil {
             AddFlow(store: store, step: $addStep, draft: $addDraft)
         } else if flagStep != nil {
@@ -845,7 +812,6 @@ struct FieldMapScreen: View {
     /// He tapped a letter on the map while "What was it at?" is open: the same as tapping its row.
     private func tapMark(_ letter: String) {
         if store.dotDay != nil { store.dayTap(letter); return }                      // the day page: a number, to see what it was
-        if store.dotLook?.all == true { store.dotTap(number: letter); return }       // the map of all a DOT's work: a number
         guard sheet == .at, !store.showUnits, let spray = store.toAnswer.none.first else { return }
         atPut = Answers.ticking(atFor == spray.start ? atPut : [], letter: letter, of: spray)
         atFor = spray.start
@@ -854,7 +820,6 @@ struct FieldMapScreen: View {
     /// The letters ticked for the spray on the screen, for the map to ring.
     private var tickedLetters: Set<String> {
         if store.dotDay != nil { return store.dotDayPicked.isEmpty ? [] : [store.dotDayPicked] }
-        if store.dotLook?.all == true { return store.dotTickedNumbers }
         guard sheet == .at, let spray = store.toAnswer.none.first, atFor == spray.start else { return [] }
         return Set((spray.near ?? []).filter { atPut.contains($0.id) }.map { $0.letter })
     }
