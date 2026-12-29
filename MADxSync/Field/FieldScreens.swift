@@ -281,10 +281,11 @@ struct FieldMapScreen: View {
                 .padding(.bottom, 10)
             }
             // The unit in reach, its log, and the logs waiting to be sent (Unit/UnitStrip.swift).
-            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: store.dotWaiting > 0 ? DotWork.waitingLine(store.dotWaiting, name: store.dotName) : DotWork.line(DotWork.line(store.dotOffer, name: store.dotName), unsaved: store.dayUnsaved),
+            UnitStrip(units: units, mine: store.myUnits ?? [], facts: stripFacts, dotWork: store.dotWaiting > 0 ? DotWork.waitingLine(store.dotWaiting, name: store.dotName) : DotWork.line(DotWork.line(store.dotOffer, name: store.dotName), unsaved: store.dayUnsaved && !store.dayUnsavedTruck),
                       dotCheck: store.dotWaiting > 0 ? "" : DotWork.checkWords(store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName),
                       // The day page: his day on one map. (App 30a: it is the only way to check a DOT's work now.)
                       checkDot: { if store.openDay() { store.picked = nil; sheet = nil } },
+                      truckCheck: store.truckCheck, truckNote: store.dayUnsavedTruck ? DotWork.dayUnsavedWords : "", checkTruck: { if store.openTruckDay() { store.picked = nil; sheet = nil } },
                       answer: { store.picked = nil; sheet = (sheet == nil || sheet == .answered) ? nextQuestion : nil },
                       change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
                       openPage: { units.pageOpen = true })
@@ -343,10 +344,10 @@ struct FieldMapScreen: View {
         // THE SAVE SCREEN (App 29f). A treatment with no amount he taps there: this screen closes, and then that piece
         // of work's card opens to type it (one sheet at a time: the second is opened when the first has gone).
         .sheet(isPresented: Binding(get: { store.daySave != nil }, set: { if !$0 { store.daySaveClose() } }),
-               onDismiss: { if let next = dayFixNext { dayFixNext = nil; store.dayTap(String(next.n)); dayEdit = store.dotDay?.items.first { $0.id == next.id } } }) {
+               onDismiss: { if let next = dayFixNext { dayFixNext = nil; store.dayTap(String(next.n)); dayEdit = store.dotDay?.items.first { $0.id == next.id && $0.truck != true } } }) {
             if let day = store.daySave {
-                DaySaveSheet(day: day, name: store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName, saving: store.dotSaving,
-                             save: { Task { await store.saveDay() } },
+                DaySaveSheet(day: day, name: !store.dayName.isEmpty ? store.dayName : store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName, saving: store.dotSaving,
+                             save: { Task { if await store.saveDay(truck: truckReach) { await units.takeLog() } } },       // (App 31b) Save sends: a truck's log goes with his answers
                              fix: { gap in dayFixNext = gap; store.daySaveClose() },
                              back: { store.daySaveClose() })
                     .presentationDetents([.large])
@@ -384,7 +385,15 @@ struct FieldMapScreen: View {
 
     /// The swaths on the map: today's. While he is answering, also every spray he can be asked about or can change,
     /// whatever day it is from, so he sees what he is asked about (Field/Day.swift).
+    /// Can the truck whose day is open hand its log over now? Only if it is the unit in reach, with its valve closed.
+    private var truckReach: TruckDay.Reach {
+        guard let unit = units.unit, !unit.dot, !store.dayTruckSerial.isEmpty, unit.serial == store.dayTruckSerial else { return .away }
+        return units.valveOpen ? .valveOpen : .sending
+    }
     private var mapSwaths: [MapSwath] {
+        // A truck's day page (App 31a): that day's sprays and no others, drawn over the page.
+        let onPage = store.dayTruckMoments
+        if !onPage.isEmpty { return store.tally.swaths.filter { onPage.contains(Answers.moment($0.start)) } }
         var asking = Set<String>()
         if sheet != nil {
             let open = store.toAnswer
@@ -445,7 +454,7 @@ struct FieldMapScreen: View {
                     Text(DotWork.dayManyWords(page)).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(2).minimumScaleFactor(0.8)
                         .frame(minHeight: 40).accessibilityIdentifier("day-many")
                     ForEach(page.days) { day in
-                        Button(action: { _ = store.openDay(day.key) }) {
+                        Button(action: { store.openDayTab(day.key) }) {
                             Text(day.label + " \u{00B7} \(day.count)").font(.system(size: 15, weight: .bold))
                                 .foregroundColor(day.key == page.key ? FieldLook.onGo : FieldLook.text).lineLimit(1)
                                 .padding(.horizontal, 12).frame(minHeight: 40)
@@ -541,7 +550,7 @@ struct FieldMapScreen: View {
                     dayButton(DotWork.dayNotMistakeWords, id: "day-not-mistake") { store.dayMistake(item.id, false) }
                 } else if item.usesProduct == true {
                     dayButton(DotWork.dayChangeWords, id: "day-change") { dayEdit = item }
-                } else {
+                } else if item.truck != true {            // (a truck's spray is never a "mistake": it is on a source or it is not)
                     dayButton(DotWork.mistakeWords, id: "day-mistake") { store.dayMistake(item.id, true) }
                 }
                 if now.state != .mistake { dayMoreButtons(item, now.state) }
@@ -569,7 +578,8 @@ struct FieldMapScreen: View {
         if state == .pick && touched.count > 1 {
             dayButton(DotWork.dayAllWords(touched.count), id: "day-all") { store.dayAllTouched() }
         }
-        if state == .on && item.cands.contains(where: { !onNow.contains($0.id) }) {
+        // (Only while a source that is LIT for it is still free: for a truck's spray, the ones it touched. App 31a4.)
+        if state == .on && DotWork.dayOffered(item, store.dayPlaced).contains(where: { !onNow.contains($0.id) }) {
             if store.dayAdding {
                 Text(DotWork.dayAnotherHint).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(1).frame(minHeight: 44)
             } else {

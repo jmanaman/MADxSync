@@ -41,6 +41,10 @@
 // it (or on it) nearest the spray, for the letter to stand. It is for the eye only: it decides nothing,
 // and nothing built from it is ever sent.
 //
+// THE DAY PAGE (App 31a, Dec 28 2026). tally() also lists the sprays that touched no source with nothing close by
+// ("plain"): the truck's day page shows every spray of the day, and those are its grey numbers. Nothing is asked
+// about them and nothing is sent for them, as before.
+//
 // TWINS (the Hub's BUILD_RULES.md, "Code that exists twice"):
 //   splitLine()    the function of the same name in the Hub's upload function (one line into its fields)
 //   shapePoints()  the function of the same name there (a stored shape into a list of [lat, lon])
@@ -210,7 +214,7 @@ var MADxReview = (function () {
             // asks: the district's "close by" distance is known (0 is known too: this district never asks), so
             // "What was it at?" can be asked from the iPad's own rows. Not known: it is asked after the send, as before.
             var feet = SourceWords.pickFeet(), asks = feet != null;
-            var out = { rows: rows.length, clean: [], mixed: [], none: [], asks: asks, noSource: 0, dry: 0, swaths: [] };
+            var out = { rows: rows.length, clean: [], mixed: [], none: [], plain: [], asks: asks, noSource: 0, dry: 0, swaths: [] };
             if (rows.length === 0) return JSON.stringify(out);
             var data = { rows: rows, sources: map, answers: [], taps: [], source_pick_feet: asks ? feet : 0,
                          new_from: rows[0].timestamp_iso, new_to: rows[rows.length - 1].timestamp_iso };
@@ -236,6 +240,13 @@ var MADxReview = (function () {
                 var pieces = ((band && band.pieces) || []).filter(function (p) { return Array.isArray(p.latlon) && p.latlon.length >= 3; })
                     .map(function (p) { return { type: p.sprayType || 'BTI', color: CONFIG.SPRAY_COLORS[p.sprayType] || CONFIG.SPRAY_COLORS.BTI, points: p.latlon }; });
                 if (pieces.length) out.swaths.push({ start: spray.startTime, kind: kind[spray.startTime] || 'none', pieces: pieces });
+                // (App 31a) THE DAY PAGE shows every spray of the day, and a spray that touched no source with nothing
+                // close by is one of them: a grey number. Only where the district's distance is known: without it the
+                // Hub may still ask about that spray, and the page must not call it "not on a source".
+                if (asks && !kind[spray.startTime]) {
+                    out.plain.push({ start: spray.startTime, end: spray.endTime || spray.startTime, gallons: Number(spray.gallons) || 0,
+                                     sources: [], near: [], mid: middle({ spray: spray }) });
+                }
             });
             return JSON.stringify(out);
         },

@@ -155,6 +155,9 @@ struct DotDayItem: Decodable, Equatable, Identifiable {
     let added: [DotFixAdded]?
     let left: [String]?
     let full: Bool?
+    // A TRUCK'S SPRAY (App 31a, Field/TruckDay.swift). The same page, the same card: a swath is the piece of work.
+    let truck: Bool?          // true: a truck's spray. It has no amount to type, no product to add and no "mistake"
+    let onMore: [String]?     // the OTHER sources the Hub put it on by itself: a truck sprays squarely over several
 }
 
 /// Something to pick from on the day page's card: a product, or a slot that has no product yet.
@@ -194,6 +197,7 @@ struct DotDayCand: Decodable, Equatable {
     let type: String
     let at: [Double]          // the corner of it nearest to where he was: the line from the number ends here
     let touched: Bool?        // the work touched it (not only close by): lit bright and filled when he picks that work
+    let barely: Bool?         // a truck's spray only just clipped it: never put on it by itself (App 31a)
 }
 
 /// WHAT HE DID WITH A PIECE OF WORK ON THE DAY PAGE (App 27). Nothing kept for it: as the Hub worked it out.
@@ -226,6 +230,11 @@ struct DaySave: Decodable, Equatable {
     let also: [String]        // dips, new sources, routes, mistakes: the review's own lines
     let missing: [DaySaveGap]
     let unnamed: [String]     // "Slot 3": used that day, and no product yet
+    // A truck's day (App 31a): the same screen, and its own words where the DOT's speak of amounts.
+    var workWords: String? = nil     // "4 sprays"
+    var warnTitle: String? = nil     // "2 sprays to look at"
+    var warnHint: String? = nil
+    var fixWords: String? = nil      // "Look at 2 sprays"
     /// Is there anything he is warned of?
     var warns: Bool { !missing.isEmpty || !unnamed.isEmpty }
 }
@@ -267,6 +276,7 @@ struct DotDayPage: Decodable, Equatable {
     let products: [DotDayPick]?     // the district's products, for the card
     let methods: [DotMethod]?       // the DOT's own methods
     let unnamed: [DotDaySlot]?      // slots used that day that have no product yet
+    let truck: Bool?                // (App 31a) a truck's day: its pieces of work are sprays
 }
 
 /// "Fix something" (App 23b): every spot treatment and breadcrumb as it stands, and what he may change.
@@ -386,9 +396,22 @@ extension DotWork {
         let now = dayNow(item, placed)
         guard now.state == .on else { return [] }
         var all = [now.source]
+        // As the Hub worked it out, untouched by him: a truck's spray is on every source it squarely covered.
+        if placed[item.id] == nil { for extra in item.onMore ?? [] where !all.contains(extra) { all.append(extra) } }
         for extra in placed[item.id]?.more ?? [] where !all.contains(extra) && item.cands.contains(where: { $0.id == extra }) { all.append(extra) }
         return all
     }
+    /// THE SOURCES LIT FOR THE PIECE OF WORK HE PICKED: the ones he can tap. Every source it may be put on; but for a
+    /// truck's spray that is on a source it touched, only the ones it touched (App 31a4): the Hub does not take a
+    /// close-by source for it then, and a dozen lit neighbours round a green number is noise.
+    static func dayOffered(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> [DotDayCand] {
+        guard item.truck == true else { return item.cands }
+        let on = daySources(item, placed)
+        let touched = item.cands.filter { $0.touched == true }
+        return touched.contains { on.contains($0.id) } ? touched : item.cands
+    }
+    /// A truck's spray: the Hub takes it on sources it touched, or on sources close by, never both at once.
+    static let dayNotBothWords = "Not both. A spray goes on sources it touched, or on ones close by. Take it off the others first."
     /// HIS TAPS ON THE MAP THAT DAY PUT THE WORK ON ITS SOURCE (App 29d). The bridge says which sources he tapped for
     /// each piece of work (item.tapped). Each piece of work is offered its taps ONCE (used): after that what the page
     /// holds for it is his, so a number he took off, moved or undid is never put back by the same tap.
@@ -428,7 +451,7 @@ extension DotWork {
     }
     static let dayOverWords = "Start this day over"
     static func dayOverTitle(_ page: DotDayPage) -> String { "Start " + page.label + " over?" }
-    static let dayOverText = "Everything you placed and changed on this day goes back to how it came in from the DOT. Nothing you have already saved is touched."
+    static let dayOverText = "Everything you placed and changed on this day goes back to how it came in. Nothing you have already saved is touched."
     static let dayOverYes = "Start over"
     static let dayOverNo = "Keep my work"
     /// More than one day waits: the page opens on the oldest, and says the others are there.
@@ -512,7 +535,7 @@ extension DotWork {
         [(DayState.on, c.on), (.pick, c.pick), (.none, c.none), (.route, c.route), (.mistake, c.mistake ?? 0)].filter { $0.1 > 0 }.map { DayCount(state: $0.0, words: $0.0.words($0.1)) }
     }
     static func dayTitle(_ page: DotDayPage) -> String {
-        page.label + " \u{00B7} " + (page.items.count == 1 ? "1 piece of work" : "\(page.items.count) pieces of work")
+        page.label + " \u{00B7} " + (page.truck == true ? TruckDay.countWords(page.items.count) : page.items.count == 1 ? "1 piece of work" : "\(page.items.count) pieces of work")
     }
     static let dayHint = "Tap a number to see what it was."
     // ---- save the day (App 28) ----
@@ -544,7 +567,7 @@ extension DotWork {
     // to the fix, and "Save anyway" is the plain one beside it.
     static func daySheetTitle(_ s: DaySave) -> String { "Save " + s.label }
     static func daySheetSmall(_ s: DaySave, name: String) -> String {
-        (name.isEmpty ? "" : name + " \u{00B7} ") + (s.work == 1 ? "1 piece of work" : "\(s.work) pieces of work")
+        (name.isEmpty ? "" : name + " \u{00B7} ") + (s.workWords ?? (s.work == 1 ? "1 piece of work" : "\(s.work) pieces of work"))
     }
     static let dayOnWords = "On a source"
     static let dayOffWords = "Not on a source"
@@ -552,6 +575,7 @@ extension DotWork {
     static let dayNothingOutWords = "No product with an amount."
     /// The warning's first line: "2 treatments have no amount", "Slot 3 has no product", or both.
     static func dayWarnTitle(_ s: DaySave) -> String {
+        if let truck = s.warnTitle { return truck }
         var parts: [String] = []
         if !s.missing.isEmpty { parts.append(s.missing.count == 1 ? "1 treatment has no amount" : "\(s.missing.count) treatments have no amount") }
         if !s.unnamed.isEmpty { parts.append(s.unnamed.joined(separator: ", ") + (s.unnamed.count == 1 ? " has no product" : " have no product")) }
@@ -559,6 +583,7 @@ extension DotWork {
     }
     /// What he can do about it, and what happens if he does not.
     static func dayWarnHint(_ s: DaySave) -> String {
+        if let truck = s.warnHint { return truck }
         var parts: [String] = []
         if !s.missing.isEmpty { parts.append("Tap one to type its amount, or mark it a mistake. Saved as it is, its source still turns green and the record says \"amount not said\".") }
         if !s.unnamed.isEmpty { parts.append("Go back and tap the red bar to pick the product.") }
@@ -567,7 +592,8 @@ extension DotWork {
     static func dayGapWords(_ gap: DaySaveGap) -> String { "\(gap.n) \u{00B7} " + gap.words }
     /// The big button when something is missing: it goes to the fix, never to the save.
     static func dayFixWords(_ s: DaySave) -> String {
-        s.missing.isEmpty ? dayGoBackWords : s.missing.count == 1 ? "Fix 1 amount" : "Fix \(s.missing.count) amounts"
+        if let truck = s.fixWords { return truck }
+        return s.missing.isEmpty ? dayGoBackWords : s.missing.count == 1 ? "Fix 1 amount" : "Fix \(s.missing.count) amounts"
     }
     static let dayGoBackWords = "Go back"
     static let dayAnywayWords = "Save anyway"

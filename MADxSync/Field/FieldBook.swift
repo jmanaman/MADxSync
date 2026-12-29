@@ -141,6 +141,9 @@ struct SprayTally: Equatable {
     /// rows, before the log is sent. false: it is only asked once the Hub holds the log (a Hub older than 429).
     var asks = false
     var dry = 0                       // a click of the switch with nothing coming out: not a spray
+    /// (App 31a) Touched no source, nothing close by, and so never asked about: the day page's grey numbers. Empty
+    /// when the district's distance is not known on this iPad (the Hub may still ask about them then).
+    var plain: [TallySpray] = []
     var swaths: [MapSwath] = []
 
     var isEmpty: Bool { clean.isEmpty && mixed.isEmpty && none.isEmpty && noSource == 0 }
@@ -326,7 +329,7 @@ final class FieldBook {
         }
         return SprayTally(rows: (top["rows"] as? NSNumber)?.intValue ?? 0, clean: FieldBook.sprays(top["clean"]), mixed: FieldBook.sprays(top["mixed"]),
                           none: FieldBook.sprays(top["none"]), noSource: (top["noSource"] as? NSNumber)?.intValue ?? 0,
-                          asks: (top["asks"] as? Bool) ?? false, dry: (top["dry"] as? NSNumber)?.intValue ?? 0, swaths: swaths)
+                          asks: (top["asks"] as? Bool) ?? false, dry: (top["dry"] as? NSNumber)?.intValue ?? 0, plain: FieldBook.sprays(top["plain"]), swaths: swaths)
     }
 
     // MARK: - The Hub's own view (App 7)
@@ -481,7 +484,7 @@ final class FieldBook {
             if now.state == .pick { item.cands.forEach { could.insert($0.id) } }
         }
         let chosen = page.items.first { String($0.n) == picked && !picked.isEmpty }
-        let offered = Set((chosen.map { DotWork.dayNow($0, placed).state == .route ? [] : $0.cands } ?? []).map { $0.id })
+        let offered = Set((chosen.map { DotWork.dayNow($0, placed).state == .route ? [] : DotWork.dayOffered($0, placed) } ?? []).map { $0.id })
         var marks: [MapMark] = []
         for source in page.sources {
             let outline = source.points.compactMap(place)
@@ -516,7 +519,7 @@ final class FieldBook {
         }
         guard pins > 0 else { return nil }
         return MapLook(lat: lat / pins, lon: lon / pins, marks: marks, path: [], ties: ties,
-                       day: true, paths: page.items.filter { $0.path.count >= 2 }.map { $0.path }, fitKey: "day:" + page.key)
+                       day: true, paths: page.items.filter { $0.path.count >= 2 }.map { $0.path }, fitKey: "day:" + page.key, swathsOver: page.truck == true)
     }
 
     // MARK: - Inside

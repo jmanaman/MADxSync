@@ -263,6 +263,11 @@ final class SprayTallyTests: XCTestCase {
         XCTAssertEqual(tally.none[0].mid, [39.9993, -99.9995], "where the map looks when he is asked")
         XCTAssertEqual(tally.noSource, 1, "the spray a long way from everything has nothing close by: there is nothing to ask, now or later")
         XCTAssertEqual(tally.swaths.map { $0.kind }, ["mixed", "clean", "clean", "at", "none"])
+        // (App 31a) That one is on the truck's day page as a grey number: when, how much, and where its number stands.
+        XCTAssertEqual(tally.plain.map { $0.start }, ["2026-12-23T18:20:00Z"])
+        XCTAssertEqual(tally.plain[0].gallons, 0.3)
+        XCTAssertEqual(tally.plain[0].mid, [40.01, -99.9995])
+        XCTAssertEqual(tally.plain[0].near, [])
         // The sprays that did touch something carry their close-by sources too: for after a No to everything.
         XCTAssertEqual(tally.clean.map { $0.start }, ["2026-12-23T18:05:00Z", "2026-12-23T18:06:00Z"])
         XCTAssertEqual(tally.clean[0].near?.map { $0.id }, ["X", "Q", "D", "N", "P", "F"], "never the source it touched")
@@ -282,6 +287,7 @@ final class SprayTallyTests: XCTestCase {
         XCTAssertTrue(tally.none.isEmpty)
         XCTAssertEqual(tally.noSource, 2)
         XCTAssertEqual(tally.clean[0].near, [], "nothing is close by, so a No to everything is not followed by a question")
+        XCTAssertEqual(tally.plain.count, 2, "both are grey numbers on the day page")
         XCTAssertEqual(tally.swaths.map { $0.kind }, ["mixed", "clean", "clean", "none", "none"])
     }
 
@@ -292,6 +298,7 @@ final class SprayTallyTests: XCTestCase {
             XCTAssertTrue(tally.none.isEmpty)
             XCTAssertEqual(tally.noSource, 2, "both sprays that touched nothing wait for the Hub's own view")
             XCTAssertNil(tally.clean[0].near, "not known is not the same as nothing close by")
+            XCTAssertTrue(tally.plain.isEmpty, "the Hub may still ask about them: the day page must not call them \"not on a source\"")
             XCTAssertEqual(tally.swaths.map { $0.kind }, ["mixed", "clean", "clean", "none", "none"])
         }
     }

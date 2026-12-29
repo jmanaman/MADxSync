@@ -207,23 +207,26 @@ final class UnitStore: ObservableObject {
 
     func takeLog() async {
         guard let from = unit, !taking else { return }
+        // (App 31b) The button's own words, and what did not happen: a DOT's work is PULLED onto the iPad; a truck's
+        // sprays are on the screen already, so its log is SENT to the Hub.
+        let tap = UnitStrip.sendWords(dot: from.dot), not = from.dot ? "Nothing was pulled." : "Nothing was sent."
         taking = true
         say("", "")
         let got = await link.takeLog(dot: from.dot)
         taking = false
         switch got {
         case .valveOpen:
-            say(from.dot ? UnitStore.dotBusyWords : "Close the valve first. Then tap Pull your work.", "red")
+            say(from.dot ? UnitStore.dotBusyWords : "Close the valve first. Then tap " + tap + ".", "red")
         case .noAnswer:
-            say((from.dot ? "The DOT" : "The unit") + " stopped answering. Nothing was pulled. Stay near it and tap Pull your work again.", "red")
+            say((from.dot ? "The DOT" : "The unit") + " stopped answering. " + not + " Stay near it and tap " + tap + " again.", "red")
         case .file(let file):
             let verdict = LogFile.check(file)
             guard verdict.whole, let head = verdict.head else {
-                say("That did not come across whole. Nothing was pulled. Tap Pull your work again.", "red")
+                say("That did not come across whole. " + not + " Tap " + tap + " again.", "red")
                 return
             }
             guard outbox.add(file: file, head: head, rows: verdict.rows, now: Date()) != nil else {
-                say("This iPad is out of room. Free some space and tap Pull your work again.", "red")
+                say("This iPad is out of room. Free some space and tap " + tap + " again.", "red")
                 return
             }
             waiting = outbox.list()
@@ -261,7 +264,7 @@ final class UnitStore: ObservableObject {
             case .refused(let words):
                 outbox.remove(log.id)
                 waiting = outbox.list()
-                say((words.isEmpty ? "The Hub would not take that." : words) + " Go near " + log.name + " and tap Pull your work again.", "red")
+                say((words.isEmpty ? "The Hub would not take that." : words) + " Go near " + log.name + " and tap " + UnitStrip.sendWords(dot: log.dot == true) + " again.", "red")
             case .later(let words):
                 log.tries += 1; log.said = words
                 _ = outbox.save(log)

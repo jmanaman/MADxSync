@@ -8,10 +8,11 @@
 //  two steps, in order, and the bright button is always the next thing to do:
 //
 //      1   [ Answer 3 sprays ]            one button, every kind of question in turn
-//      2   [ Pull your work ]            dim until he has answered; bright after
+//      2   [ Send to the Hub ]  (a DOT: [ Pull your work ])
+//                      dim until he has answered; bright after
 //
 //  and ONE line above them that says where things stand, in his words:
-//  "Pulling your work…", "All done. Everything is at the Hub.", "Saved on this
+//  "Sending to the Hub…", "All done. Everything is at the Hub.", "Saved on this
 //  iPad. It sends by itself when there is signal."
 //
 //  WHAT IT NEVER SHOWS: logs, rows, receipts, "sent" badges, how many of anything
@@ -79,6 +80,9 @@ struct UnitStrip: View {
     var dotWork = ""                // a DOT's work waiting for his answers, in one line (Field/DotWork.swift); empty: none
     var dotCheck = ""               // the button that opens that DOT's review ("Check DOT-4A08 work")
     var checkDot: () -> Void = {}
+    var truckCheck = ""             // (App 31a) the button that opens the truck's day page ("Check HEN-C078 sprays"; "": none wait)
+    var truckNote = ""              // beside it: "Your day page is not saved yet."
+    var checkTruck: () -> Void = {}
     let answer: () -> Void          // he tapped Answer: the questions, one kind after another
     let change: () -> Void          // he tapped "Change an answer"
     let openPage: () -> Void        // he tapped "Open the unit's page"
@@ -94,6 +98,20 @@ struct UnitStrip: View {
             if !plan.status.isEmpty { statusLine(plan) }
             if plan.answer != nil || plan.answeredLine != nil { answerRow(plan) }
             unitRow(plan)
+            if !truckCheck.isEmpty {
+                // THE TRUCK'S DAY PAGE (App 31a): the same page a DOT's work is checked on.
+                HStack(spacing: 12) {
+                    Button(action: checkTruck) {
+                        Text(truckCheck).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo)
+                            .padding(.horizontal, 18).padding(.vertical, 11).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .accessibilityIdentifier("truck-check")
+                    if !truckNote.isEmpty {
+                        Text(truckNote).font(.system(size: 14)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("truck-note")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
             if !dotWork.isEmpty {
                 HStack(spacing: 12) {
                     // (No button while his answers wait on this iPad: the review opens again once they have gone.)
@@ -275,6 +293,12 @@ struct UnitStrip: View {
     /// Under a DOT's name: "DOT · battery 82%".
     static func dotDetail(battery: Int?) -> String { battery.map { "DOT \u{00B7} battery \($0)%" } ?? "DOT" }
     static let sendingWords = "Pulling your work\u{2026}"
+    // (App 31b) A TRUCK'S BUTTON SAYS WHAT HE SEES. A truck's sprays are on the screen before anything is sent, so
+    // "pull" means nothing to him there: what the button does is send them to the Hub. A DOT's work is not on the
+    // iPad until it is pulled, so its button keeps its words.
+    static let truckSendWords = "Send to the Hub"
+    static let truckSendingWords = "Sending to the Hub\u{2026}"
+    static func sendWords(dot: Bool) -> String { dot ? "Pull your work" : truckSendWords }
     static let savedWords = "Saved on this iPad. It sends by itself when there is signal."
     static let doneWords = "All done. Everything is at the Hub."
 
@@ -296,7 +320,7 @@ struct UnitStrip: View {
             plan.sendWorks = !f.valveOpen && !f.taking
             plan.sendBright = plan.sendWorks
         } else if f.inReach {
-            plan.send = f.valveOpen ? "Close the valve first" : "Pull your work"
+            plan.send = f.valveOpen ? "Close the valve first" : truckSendWords
             plan.sendWorks = !f.valveOpen && !f.taking
             plan.sendBright = plan.sendWorks && worth && f.toAnswer == 0
         }
@@ -308,15 +332,15 @@ struct UnitStrip: View {
         } else if !f.trouble.isEmpty {
             plan.status = f.trouble; plan.kind = f.troubleIsGood ? .good : f.troubleIsBad ? .bad : .warn
         } else if f.waitingLogs > 0 && f.sending {
-            plan.status = sendingWords; plan.kind = .busy
+            plan.status = f.dot ? sendingWords : truckSendingWords; plan.kind = .busy
         } else if f.waitingLogs > 0 {
             plan.status = f.waitingWhy.isEmpty ? savedWords : "Saved on this iPad. " + f.waitingWhy; plan.kind = .warn
         } else if f.toGo > 0 {
-            plan.status = sendingWords; plan.kind = .busy
+            plan.status = truckSendingWords; plan.kind = .busy       // (a truck's answers on their way)
         } else if !f.hubSaid.isEmpty {
             plan.status = f.hubSaid; plan.kind = .good
         } else if f.needLog > 0 && !f.inReach {
-            plan.status = "Saved on this iPad. Go near " + (f.unitName.isEmpty ? "your unit" : f.unitName) + " and tap Pull your work."; plan.kind = .warn
+            plan.status = "Saved on this iPad. Go near " + (f.unitName.isEmpty ? "your unit" : f.unitName) + " and tap " + truckSendWords + "."; plan.kind = .warn
         } else if f.anySprays && f.toAnswer == 0 && f.answered == 0 && !worth {
             plan.status = doneWords; plan.kind = .good
         }

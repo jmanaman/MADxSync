@@ -197,6 +197,22 @@ final class FieldStore: ObservableObject {
     private var dayLastKey = ""                                    // the day he was last looking at on the day page
     @Published private(set) var daySave: DaySave?                  // the save screen is open: what he is about to sign (App 29f)
     @Published private(set) var dayUnsaved = false                 // a day page he worked on has not been saved: the strip says so
+    // A TRUCK'S DAY PAGE (App 31a, Field/TruckDay.swift): the same page, laid out from the count of the truck's sprays.
+    private var dayTruck = ""                                      // the truck whose day is open ("": a DOT's, or none)
+    private var truckSprays: [String: TallySpray] = [:]            // that page's sprays, by id: what Save writes answers from
+    @Published private(set) var dayName = ""                       // whose day is open, for the save screen ("": the DOT's)
+    /// The day page that is not saved yet is a truck's (the strip says so beside the truck's button, not the DOT's).
+    var dayUnsavedTruck: Bool { dayUnsaved && !dayTruck.isEmpty }
+    /// The truck whose day is open ("": a DOT's, or none): Save hands its log over if it is the unit in reach.
+    var dayTruckSerial: String { dotDay?.truck == true ? dayTruck : "" }
+    /// The sprays on the open truck page, each named by the MOMENT it began: their swaths are drawn over the page.
+    /// (By the moment, never by the text: the unit and the Hub write the same moment differently. Answers.moment.)
+    var dayTruckMoments: Set<String> { dayTruck.isEmpty || dotDay == nil ? [] : Set(truckSprays.keys) }
+    /// The truck whose sprays can be checked on a day page ("": none wait).
+    var truckCheck: String {
+        guard let unit = counted, !(toAnswer.clean.isEmpty && toAnswer.mixed.isEmpty && toAnswer.none.isEmpty) else { return "" }
+        return TruckDay.checkWords(unit.name)
+    }
     private var dotSending = false
     private var dotTried: Date?
     private var rounding = false
@@ -660,7 +676,51 @@ final class FieldStore: ObservableObject {
     }
 
 
-    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = ""; daySave = nil }
+    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = ""; daySave = nil; dayAdding = false }
+    /// Whose work the open page's changes are kept under on this iPad: the truck's serial, or the DOT's.
+    private var daySerial: String? { dayTruck.isEmpty ? dotPass?.serial : dayTruck }
+
+    // A TRUCK'S DAY PAGE (App 31a): one day of the counted truck's sprays, on the DOT's day page.
+    /// Lays the truck's day out as it stands now. nil: no spray of it waits.
+    private func truckPage(_ key: String) -> (page: DotDayPage, sprays: [String: TallySpray])? {
+        guard let book = book else { return nil }
+        return TruckDay.page(open: toAnswer, starts: tally.swaths.map { $0.start }, key: key) { spray, sources in
+            // Where each source is on the map, from the iPad's own sources (the letter carries the source's id back).
+            guard let mid = spray.mid, mid.count == 2 else { return [:] }
+            let asked = sources.map { TallySource(id: $0.id, type: $0.type, name: $0.name, barely: false, letter: $0.id, color: "") }
+            var out: [String: TruckDay.Shape] = [:]
+            for mark in (try? book.marks(mid: mid, sources: asked)) ?? [] {
+                out[mark.letter] = TruckDay.Shape(at: [mark.at.latitude, mark.at.longitude], points: mark.outline.map { [$0.latitude, $0.longitude] }, closed: mark.closed)
+            }
+            return out
+        }
+    }
+    /// Opens the truck's day page ("": the day he was last on, else the oldest still to check). False: nothing waits.
+    func openTruckDay(_ key: String = "") -> Bool {
+        guard let unit = counted else { return false }
+        let mark = Data(("truck:" + unit.serial).utf8)
+        if dayFor != mark {
+            dayFor = nil                                   // (nothing is written to the iPad while the page is being set up)
+            dayPlaced = [:]; dayFixes = DayFixes(); dayTapsUsed = []
+            dayTruck = unit.serial
+            // As he left it, by spray: only what no longer waits is dropped.
+            if let kept = dayShelf.load(unit.serial) {
+                dayPlaced = DotWork.dayStill(kept, work: TruckDay.workIds(open: toAnswer), days: []).placed
+            }
+            dayFor = mark
+            dayUnsaved = !dayPlaced.isEmpty
+        }
+        guard let made = truckPage(key.isEmpty ? dayLastKey : key), let look = FieldBook.dayLook(made.page, placed: dayPlaced) else { return false }
+        dayLastKey = made.page.key
+        truckSprays = made.sprays
+        dayName = unit.name
+        dotAllSaid = ""; dotDayPicked = ""; dayAdding = false
+        dotDay = made.page
+        dotLook = look
+        return true
+    }
+    /// A day tab was tapped: the truck's page or the DOT's, whichever is open.
+    func openDayTab(_ key: String) { _ = dotDay?.truck == true ? openTruckDay(key) : openDay(key) }
 
     // THE DAY PAGE (App 26; the only way to check a DOT's work since App 30): one day of the DOT's work on one map.
     /// Opens the day page ("": the day he was last on, else the oldest still to check). False: there is no work to lay out.
@@ -670,6 +730,7 @@ final class FieldStore: ObservableObject {
         if dayFor != dotData {
             dayFor = nil                                   // (nothing is written to the iPad while the page is being set up)
             dayPlaced = [:]; dayFixes = DayFixes(); dayTapsUsed = []
+            dayTruck = ""; truckSprays = [:]; dayName = ""
             // ... unless he left this DOT's page before Save (the app was closed, the iPad died, or he sent the DOT's
             // log again with more work in it): then it is as he left it (App 29d, 29g). Kept for each DOT and each
             // sign-in, BY PIECE OF WORK: only what the Hub no longer hands over is dropped (DotWork.dayStill).
@@ -703,9 +764,9 @@ final class FieldStore: ObservableObject {
     /// The page as it stands is kept on this iPad (or, with nothing on it, its file is taken away). Not while the
     /// page is being set up or cleared (dayFor is nil then).
     private func dayKeep() {
-        guard dayFor != nil, let with = dotPass else { return }
+        guard dayFor != nil, let serial = daySerial else { return }
         let kept = DayKept(placed: dayPlaced, fixes: dayFixes, tapsUsed: dayTapsUsed.sorted())
-        if kept.isEmpty { dayShelf.remove(with.serial) } else { _ = dayShelf.save(with.serial, kept) }
+        if kept.isEmpty { dayShelf.remove(serial) } else { _ = dayShelf.save(serial, kept) }
         dayUnsaved = !dayPlaced.isEmpty || !dayFixes.isEmpty
     }
     /// "START THIS DAY OVER" (App 29g): everything he placed and changed on the day he is looking at is dropped, and the
@@ -724,6 +785,7 @@ final class FieldStore: ObservableObject {
     /// The save screen: what the day adds up to, and anything he is warned of. He saves from there, or goes back.
     func daySaveOpen() {
         guard !dotSaving, let book = book, let page = dotDay else { return }
+        if page.truck == true { daySave = TruckDay.save(page, placed: dayPlaced, sprays: truckSprays); return }
         daySave = (try? book.dotDaySave(page.key, placed: dayPlaced, fixes: dayFixes)) ?? nil
     }
     func daySaveClose() { daySave = nil }
@@ -741,9 +803,16 @@ final class FieldStore: ObservableObject {
         if what.hasPrefix(DotWork.daySourcePrefix) {
             let source = String(what.dropFirst(DotWork.daySourcePrefix.count))
             guard let item = dayItem, item.cands.contains(where: { $0.id == source }) else { return }
-            if dayAdding {
+            let onNow = DotWork.daySources(item, dayPlaced)
+            if onNow.count > 1 && onNow.contains(source) && !dayAdding {
+                // ON SEVERAL, AND HE TAPPED ONE OF THEM: it comes off that one, and stays on the rest (App 31a).
+                let rest = onNow.filter { $0 != source }
+                dayPlaced[item.id] = DayPlaced(source: rest[0], more: Array(rest.dropFirst()))
+            } else if dayAdding {
+                // A truck's spray: on sources it touched, or on ones close by, never both (the Hub's own limit).
+                if item.truck == true && !TruckDay.mayAdd(item, source: source, to: onNow) { dotAllSaid = DotWork.dayNotBothWords; dayAdding = false; return }
                 // "Add another source": it stays on what it is on, and is on this one as well.
-                var did = dayPlaced[item.id] ?? DayPlaced(source: DotWork.dayNow(item, dayPlaced).source)
+                var did = dayPlaced[item.id] ?? DayPlaced(source: DotWork.dayNow(item, dayPlaced).source, more: item.onMore ?? [])
                 if did.source.isEmpty { did.source = source } else if did.source != source && !did.more.contains(source) { did.more.append(source) }
                 did.none = false
                 dayPlaced[item.id] = did
@@ -770,6 +839,14 @@ final class FieldStore: ObservableObject {
     // THE CARD'S CHANGES (App 29): a product, an amount, a method, a mistake, and a slot with no product yet. The page
     // is laid out again with them (a line reads as it stands now), and the map is drawn again without moving.
     private func dayAgain() {
+        if dotDay?.truck == true {
+            // A truck's page: laid out again from the count as it stands.
+            guard let page = dotDay, let made = truckPage(page.key) else { return }
+            truckSprays = made.sprays
+            dotDay = made.page
+            dayDraw()
+            return
+        }
         guard let book = book, let page = dotDay, let now = try? book.dotDay(page.key, fixes: dayFixes) else { return }
         dayTakeTaps(now)                                    // (a breadcrumb just called a source, its sources just arrived: his taps on them)
         dotDay = now
@@ -840,17 +917,20 @@ final class FieldStore: ObservableObject {
 
     /// SAVE THE DAY (App 28). His tap on the button, which says what he is signing, is his word for the whole day.
     /// Kept on this iPad first and sent after, as every DOT answer is: no signal loses nothing, and never asks again.
-    func saveDay() async {
+    /// truck: for a truck's day, whether that truck can hand its log over now (the caller knows what is in reach).
+    /// True: a truck's day was saved and its log is to be taken and sent NOW (Save sends: App 31b).
+    @discardableResult func saveDay(truck reach: TruckDay.Reach = .away) async -> Bool {
         daySave = nil
+        if dotDay?.truck == true { return saveTruckDay(reach) && reach == .sending }
         guard !dotSaving, let book = book, let with = dotPass, let page = dotDay,
-              let made = try? book.dotDaySends(page.key, placed: dayPlaced, fixes: dayFixes), !made.sends.isEmpty else { return }
+              let made = try? book.dotDaySends(page.key, placed: dayPlaced, fixes: dayFixes), !made.sends.isEmpty else { return false }
         dotSaving = true
         defer { dotSaving = false }
         let counts = DotWork.dayCounts(page, dayPlaced)
         let fresh = made.sends.map { DotSend(id: UUID().uuidString, serial: with.serial, upload: with.pass.upload, key: with.pass.key, body: $0.body, work: $0.work) }
         guard dotQueue.save(dotQueue.load() + fresh) else {
             dayResult = DotResult(words: DotWork.notKeptWords, small: "", good: false, refused: "", more: false)
-            return
+            return false
         }
         // The day's answers are in the queue now.
         let tally = await sendDotWaiting()
@@ -866,6 +946,32 @@ final class FieldStore: ObservableObject {
         dayUnsaved = !left.placed.isEmpty || !left.fixes.isEmpty
         dotOffer = nil
         dotData = nil
+        return false
+    }
+    /// SAVE A TRUCK'S DAY (App 31a). His tap on the button, which says what he is signing, is his word for every spray
+    /// on the page. Written as the answers the list review writes, kept on this iPad at once; they go to the Hub by
+    /// themselves, and the Hub checks each one against its own view of the spray (roundIfDue), as before.
+    private func saveTruckDay(_ reach: TruckDay.Reach) -> Bool {
+        guard !dotSaving, let page = dotDay, !dayTruck.isEmpty else { return false }
+        let counts = DotWork.dayCounts(page, dayPlaced)
+        let made = TruckDay.answers(page, placed: dayPlaced, sprays: truckSprays, now: Date())
+        guard !made.isEmpty, say(made) else {
+            dayResult = DotResult(words: DotWork.notKeptWords, small: "", good: false, refused: "", more: false)
+            return false
+        }
+        let serial = dayTruck
+        let name = dayName
+        let more = page.days.count > 1
+        dotHideMap()
+        // Saved: this day's page is finished with. What he had done on another day's page stays kept.
+        let left = DotWork.dayLeft(DayKept(placed: dayPlaced, fixes: dayFixes, tapsUsed: []), without: page)
+        dayFor = nil
+        if left.isEmpty { dayShelf.remove(serial) } else { _ = dayShelf.save(serial, left) }
+        dayPlaced = [:]; dayFixes = DayFixes(); dayTapsUsed = []
+        dayUnsaved = !left.placed.isEmpty
+        dayTruck = ""; truckSprays = [:]
+        dayResult = DotResult(words: DotWork.savedWords, small: [DotWork.daySaidWords(counts), TruckDay.savedSmall(reach, name: name)].filter { !$0.isEmpty }.joined(separator: " "), good: true, refused: "", more: more)
+        return true
     }
     /// He tapped Done on the day's result: the DOT's work is asked for again (another day may be waiting).
     func dayFinish(_ dot: LastDot?) async {

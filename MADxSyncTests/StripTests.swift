@@ -36,7 +36,7 @@ final class StripTests: XCTestCase {
         f.toAnswer = 3; f.names = "Field 11"
         let plan = UnitStrip.plan(f)
         XCTAssertEqual(plan.answer, "Answer 3 sprays")
-        XCTAssertEqual(plan.send, "Pull your work")
+        XCTAssertEqual(plan.send, "Send to the Hub", "a truck's sprays are on the screen already: the button sends them")
         XCTAssertFalse(plan.sendBright, "sending is step 2: it must not be the thing that catches the eye first")
         XCTAssertTrue(plan.sendWorks, "but it works: a tech who is unsure of one spray must not be kept from sending the rest")
         XCTAssertEqual(plan.status, "")
@@ -92,11 +92,11 @@ final class StripTests: XCTestCase {
         XCTAssertFalse(plan.sendWorks, "not tapped twice")
         f.taking = false; f.hasNew = false; f.waitingLogs = 1; f.sending = true
         plan = UnitStrip.plan(f)
-        XCTAssertEqual(plan.status, "Pulling your work\u{2026}")
+        XCTAssertEqual(plan.status, "Sending to the Hub\u{2026}")
         XCTAssertEqual(plan.kind, .busy)
         // Answers for sprays the Hub already holds go by themselves: the same words.
         f.waitingLogs = 0; f.sending = false; f.answered = 2; f.toGo = 2
-        XCTAssertEqual(UnitStrip.plan(f).status, "Pulling your work\u{2026}")
+        XCTAssertEqual(UnitStrip.plan(f).status, "Sending to the Hub\u{2026}")
     }
 
     func testWithNoSignalItSaysItIsSavedAndWillSendByItself() {
@@ -147,7 +147,7 @@ final class StripTests: XCTestCase {
         f.inReach = false; f.answered = 2; f.needLog = 2
         let plan = UnitStrip.plan(f)
         XCTAssertNil(plan.send)
-        XCTAssertEqual(plan.status, "Saved on this iPad. Go near HEN made up and tap Pull your work.")
+        XCTAssertEqual(plan.status, "Saved on this iPad. Go near HEN made up and tap Send to the Hub.")
         XCTAssertEqual(plan.kind, .warn)
         // He can still answer away from the unit.
         f.toAnswer = 1

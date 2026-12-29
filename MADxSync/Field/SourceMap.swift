@@ -258,6 +258,8 @@ struct MapLook: Equatable {
     // The map moves to show a look only when this changes ("": every time, as a question does). The day page is
     // drawn again at every tap, and must not jump back each time: he has zoomed to where he is working.
     var fitKey = ""
+    // (App 31a) A truck's day: the swaths of its sprays are drawn OVER the dark sheet (under the day's sources and numbers).
+    var swathsOver = false
 }
 
 /// A letter standing on the map (or, with no letter, the spray itself).
@@ -1016,10 +1018,13 @@ struct SourceMap: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, didAdd renderers: [MKOverlayRenderer]) { raiseDay(on: mapView) }
 
         func raiseDay(on map: MKMapView) {
-            guard looked?.day == true, !markOverlays.isEmpty else { return }
-            guard !Coordinator.onTop(markOverlays.map { ObjectIdentifier($0 as AnyObject) }, of: map.overlays.map { ObjectIdentifier($0 as AnyObject) }) else { return }
-            map.removeOverlays(markOverlays)
-            map.addOverlays(markOverlays)
+            guard let look = looked, look.day, !markOverlays.isEmpty else { return }
+            // A truck's day (App 31a): the dark sheet (the first piece), then its swaths, then the day's sources and lines.
+            var mine: [MKOverlay] = markOverlays
+            if look.swathsOver && !swathOverlays.isEmpty { mine = [markOverlays[0]] + swathOverlays.map { $0 as MKOverlay } + Array(markOverlays.dropFirst()) }
+            guard !Coordinator.onTop(mine.map { ObjectIdentifier($0 as AnyObject) }, of: map.overlays.map { ObjectIdentifier($0 as AnyObject) }) else { return }
+            map.removeOverlays(mine)
+            map.addOverlays(mine)
         }
 
         /// Are these the last pieces of all, in this order? (Then they are drawn over everything else.)
