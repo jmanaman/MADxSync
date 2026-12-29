@@ -319,8 +319,6 @@ final class SprayTallyTests: XCTestCase {
     // MARK: - The words of the count
 
     func testTheWordsOfTheCount() {
-        XCTAssertEqual(UnitStrip.cleanWords(1), "spray touched one source")
-        XCTAssertEqual(UnitStrip.cleanWords(12), "sprays, one source each")
         XCTAssertEqual(UnitStrip.names(["Field 11"]), "Field 11")
         XCTAssertEqual(UnitStrip.names(["Field 11", "Field 12", "North ditch"]), "Field 11, Field 12, North ditch")
         XCTAssertEqual(UnitStrip.names(["Field 11", "Field 12", "North ditch", "Pump", "Field 9"]), "Field 11, Field 12 and 3 more")

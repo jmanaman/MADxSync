@@ -40,8 +40,6 @@ enum TruckDay {
     }
 
     static func countWords(_ n: Int) -> String { n == 1 ? "1 spray" : "\(n) sprays" }
-    /// "Check HEN-C078 sprays"
-    static func checkWords(_ name: String) -> String { name.isEmpty ? "Check your sprays" : "Check " + name + " sprays" }
     /// SAVE SENDS (App 31b). He saved a truck's day: is that truck in reach to hand its log over now?
     /// The Hub cannot take an answer until it holds the log the spray is in, so Save takes the log and sends it too.
     enum Reach: Equatable { case sending, valveOpen, away }

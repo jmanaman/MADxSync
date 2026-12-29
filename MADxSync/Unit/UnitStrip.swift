@@ -7,7 +7,7 @@
 //  A tech has ONE job here: say what he treated. Then he sends. So the strip is
 //  two steps, in order, and the bright button is always the next thing to do:
 //
-//      1   [ Answer 3 sprays ]            one button, every kind of question in turn
+//      1   [ Check 3 sprays ]             one button: the truck's day page opens
 //      2   [ Send to the Hub ]  (a DOT: [ Pull your work ])
 //                      dim until he has answered; bright after
 //
@@ -80,10 +80,8 @@ struct UnitStrip: View {
     var dotWork = ""                // a DOT's work waiting for his answers, in one line (Field/DotWork.swift); empty: none
     var dotCheck = ""               // the button that opens that DOT's review ("Check DOT-4A08 work")
     var checkDot: () -> Void = {}
-    var truckCheck = ""             // (App 31a) the button that opens the truck's day page ("Check HEN-C078 sprays"; "": none wait)
-    var truckNote = ""              // beside it: "Your day page is not saved yet."
-    var checkTruck: () -> Void = {}
-    let answer: () -> Void          // he tapped Answer: the questions, one kind after another
+    var truckNote = ""              // beside step 1's button: "Your day page is not saved yet."
+    let answer: () -> Void          // he tapped "Check 3 sprays": the truck's day page opens (App 31c)
     let change: () -> Void          // he tapped "Change an answer"
     let openPage: () -> Void        // he tapped "Open the unit's page"
 
@@ -98,20 +96,6 @@ struct UnitStrip: View {
             if !plan.status.isEmpty { statusLine(plan) }
             if plan.answer != nil || plan.answeredLine != nil { answerRow(plan) }
             unitRow(plan)
-            if !truckCheck.isEmpty {
-                // THE TRUCK'S DAY PAGE (App 31a): the same page a DOT's work is checked on.
-                HStack(spacing: 12) {
-                    Button(action: checkTruck) {
-                        Text(truckCheck).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo)
-                            .padding(.horizontal, 18).padding(.vertical, 11).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    .accessibilityIdentifier("truck-check")
-                    if !truckNote.isEmpty {
-                        Text(truckNote).font(.system(size: 14)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("truck-note")
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
             if !dotWork.isEmpty {
                 HStack(spacing: 12) {
                     // (No button while his answers wait on this iPad: the review opens again once they have gone.)
@@ -164,7 +148,9 @@ struct UnitStrip: View {
                         .padding(.horizontal, 22).padding(.vertical, 12).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 .accessibilityIdentifier("strip-answer")
-                Text(facts.names).font(.system(size: 14)).foregroundColor(FieldLook.quiet).lineLimit(1)
+                // (His day page is not saved yet: that is said here, in place of the sources' names.)
+                Text(truckNote.isEmpty ? facts.names : truckNote).font(.system(size: 14)).foregroundColor(FieldLook.quiet).lineLimit(1)
+                    .accessibilityIdentifier("strip-note-1")
                 Spacer(minLength: 0)
             } else if let words = plan.answeredLine {
                 Image(systemName: "checkmark").font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.on)
@@ -306,7 +292,7 @@ struct UnitStrip: View {
         var plan = StripPlan()
 
         // Step 1.
-        if f.toAnswer > 0 { plan.answer = f.toAnswer == 1 ? "Answer 1 spray" : "Answer \(f.toAnswer) sprays" }
+        if f.toAnswer > 0 { plan.answer = f.toAnswer == 1 ? "Check 1 spray" : "Check \(f.toAnswer) sprays" }
         else if f.answered > 0 { plan.answeredLine = f.answered == 1 ? "1 spray answered" : "\(f.answered) sprays answered" }
 
         // Step 2. Sending is worth it when the unit has sprayed since its log was last read, or he has answers
@@ -364,8 +350,6 @@ struct UnitStrip: View {
     }
 
     // The words, kept apart from the screen so a test can read them.
-
-    static func cleanWords(_ count: Int) -> String { count == 1 ? "spray touched one source" : "sprays, one source each" }
 
     /// "Field 11, Field 12, North ditch", or "Field 11, Field 12 and 3 more" when there are more than three.
     static func names(_ all: [String]) -> String {

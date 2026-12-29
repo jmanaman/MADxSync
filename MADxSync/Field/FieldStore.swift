@@ -208,11 +208,6 @@ final class FieldStore: ObservableObject {
     /// The sprays on the open truck page, each named by the MOMENT it began: their swaths are drawn over the page.
     /// (By the moment, never by the text: the unit and the Hub write the same moment differently. Answers.moment.)
     var dayTruckMoments: Set<String> { dayTruck.isEmpty || dotDay == nil ? [] : Set(truckSprays.keys) }
-    /// The truck whose sprays can be checked on a day page ("": none wait).
-    var truckCheck: String {
-        guard let unit = counted, !(toAnswer.clean.isEmpty && toAnswer.mixed.isEmpty && toAnswer.none.isEmpty) else { return "" }
-        return TruckDay.checkWords(unit.name)
-    }
     private var dotSending = false
     private var dotTried: Date?
     private var rounding = false
@@ -1047,20 +1042,7 @@ final class FieldStore: ObservableObject {
 
     // MARK: - Showing the spray he is asked about (App 8)
 
-    private var lookFor = ""
-    private var lookKept: MapLook?
 
-    /// Where the map looks while one spray is asked about by itself: the middle of the spray, and each source
-    /// in the question with its letter. `sources`: the lettered sources of the question on the screen.
-    func look(_ spray: TallySpray?, _ sources: [TallySource]) -> MapLook? {
-        guard let spray = spray, let mid = spray.mid, mid.count == 2 else { return nil }
-        let its = spray.start + "|" + sources.map { $0.letter + $0.id }.joined(separator: ",") + "|" + String(drawn)
-        if its == lookFor { return lookKept }
-        let marks = (try? book?.marks(mid: mid, sources: sources)) ?? []
-        lookFor = its
-        lookKept = MapLook(lat: mid[0], lon: mid[1], marks: marks)
-        return lookKept
-    }
 
     /// A new day began while the app was open: the colours are worked out again.
     private func newDay() {

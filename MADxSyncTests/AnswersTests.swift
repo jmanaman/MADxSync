@@ -46,7 +46,6 @@ final class AnswersTests: XCTestCase {
         XCTAssertEqual(groups.map { $0.source.name }, ["Field 11", "Field 12", "North ditch"], "in the order each was first sprayed")
         XCTAssertEqual(groups.map { $0.sprays.count }, [3, 1, 1])
         XCTAssertEqual(groups[0].gallons, 4.2, accuracy: 0.0001)
-        XCTAssertEqual(groups.map { Answers.groupWords($0) }, ["Today \u{00B7} 3 sprays \u{00B7} 4.2 gal", "Today \u{00B7} 1 spray \u{00B7} 0.7 gal", "Today \u{00B7} 1 spray \u{00B7} 0.3 gal"])
         XCTAssertEqual(Answers.groups([]), [])
     }
 
@@ -288,18 +287,7 @@ final class AnswersTests: XCTestCase {
 
     // MARK: - The words
 
-    func testTheWordsOnTheAnswerScreensAreTheHubsReviews() throws {
-        // The save button counts SPRAYS: one tap can answer for many.
-        XCTAssertEqual(Answers.saveWords(sprays: 33, of: 33), "Yes, I treated all 33 sprays")
-        XCTAssertEqual(Answers.saveWords(sprays: 4, of: 37), "Yes, I treated 4 sprays")
-        XCTAssertEqual(Answers.saveWords(sprays: 1, of: 37), "Yes, I treated 1 spray")
-        XCTAssertEqual(Answers.saveWords(sprays: 1, of: 1), "Yes, I treated it")
-        XCTAssertEqual(Answers.saveWords(sprays: 0, of: 3), "None of these")
-        let a = source("1", "A", letter: "A"), b = source("2", "B", letter: "B"), c = source("3", "C", letter: "C")
-        XCTAssertEqual(Answers.nextWords(missing: []), "Next")
-        XCTAssertEqual(Answers.nextWords(missing: [b]), "Answer B first")
-        XCTAssertEqual(Answers.nextWords(missing: [a, b]), "Answer A and B first")
-        XCTAssertEqual(Answers.nextWords(missing: [a, b, c]), "Answer A, B and C first")
+    func testTheWordsOfAnAnswer() throws {
         XCTAssertEqual(Answers.gallonsWords(1.14), "1.1 gal")
         XCTAssertEqual(Answers.gallonsWords(12.4), "12 gal")
         XCTAssertEqual(Answers.gallonsWords(0), "", "valve 2 has no meter: no amount is shown, not a made-up one")
@@ -307,8 +295,5 @@ final class AnswersTests: XCTestCase {
         XCTAssertEqual(Answers.timeWords("not a time"), "")
         XCTAssertEqual(Answers.answeredWords(1), "1 spray answered, not sent yet")
         XCTAssertEqual(Answers.answeredWords(5), "5 sprays answered, not sent yet")
-        XCTAssertEqual(MixedAnswerSheet.leftWords(1), "1 spray to answer.")
-        XCTAssertEqual(MixedAnswerSheet.leftWords(2), "2 sprays to answer.")
-        XCTAssertEqual(String(MixedAnswerSheet.question.characters), "Which did you treat? Tap Yes or No for every one.")
     }
 }

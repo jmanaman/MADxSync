@@ -162,8 +162,6 @@ struct FieldMapScreen: View {
     @State private var zoom = 0.0
     @State private var signOutArmed = false
     @State private var sheet: AnswerSheet?
-    @State private var atPut: Set<String> = []       // "What was it at?": the sources he has ticked, in the list or on the map
-    @State private var atFor = ""                    // ... and the spray they are ticked for
     @State private var finishing = false             // "Finish my taps" is open (Field/FinishScreens.swift)
     @State private var finishSaid: [String: Bool] = [:]          // ... what he has chosen in it so far
     @State private var finishBoxes: [String: [DrainRow]] = [:]   // ... and what he has put in each day's box
@@ -262,12 +260,6 @@ struct FieldMapScreen: View {
                         spotCard(spot)
                     } else if store.showUnits {
                         FieldUnitsSheet(store: store)
-                    } else if sheet == .clean && !store.toAnswer.clean.isEmpty {
-                        CleanAnswerSheet(store: store, close: { sheet = nil }, done: { sheet = nextQuestion })
-                    } else if sheet == .mixed && !store.toAnswer.mixed.isEmpty {
-                        MixedAnswerSheet(store: store, close: { sheet = nil }, done: { sheet = nextQuestion })
-                    } else if sheet == .at && !store.toAnswer.none.isEmpty {
-                        AtAnswerSheet(store: store, put: $atPut, forSpray: $atFor, close: { sheet = nil }, done: { sheet = nextQuestion })
                     } else if sheet == .answered && !store.answers.isEmpty {
                         AnsweredSheet(store: store, close: { sheet = nil })
                     } else if !store.card.isEmpty {
@@ -285,8 +277,9 @@ struct FieldMapScreen: View {
                       dotCheck: store.dotWaiting > 0 ? "" : DotWork.checkWords(store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName),
                       // The day page: his day on one map. (App 30a: it is the only way to check a DOT's work now.)
                       checkDot: { if store.openDay() { store.picked = nil; sheet = nil } },
-                      truckCheck: store.truckCheck, truckNote: store.dayUnsavedTruck ? DotWork.dayUnsavedWords : "", checkTruck: { if store.openTruckDay() { store.picked = nil; sheet = nil } },
-                      answer: { store.picked = nil; sheet = (sheet == nil || sheet == .answered) ? nextQuestion : nil },
+                      truckNote: store.dayUnsavedTruck ? DotWork.dayUnsavedWords : "",
+                      // (App 31c) A truck's sprays are checked on its day page: the only way since the list review came out.
+                      answer: { if store.openTruckDay() { store.picked = nil; sheet = nil } },
                       change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
                       openPage: { units.pageOpen = true })
         }
@@ -394,12 +387,8 @@ struct FieldMapScreen: View {
         // A truck's day page (App 31a): that day's sprays and no others, drawn over the page.
         let onPage = store.dayTruckMoments
         if !onPage.isEmpty { return store.tally.swaths.filter { onPage.contains(Answers.moment($0.start)) } }
-        var asking = Set<String>()
-        if sheet != nil {
-            let open = store.toAnswer
-            asking = Set((open.clean + open.mixed + open.none).map { $0.start }).union(store.answers.map { $0.start })
-        }
-        return Day.swaths(store.tally.swaths, now: Date(), asking: asking)
+        // Today's; and while he looks at what he has answered, those sprays too, whatever day they are from.
+        return Day.swaths(store.tally.swaths, now: Date(), asking: sheet != nil ? Set(store.answers.map { $0.start }) : [])
     }
 
     /// The letters on stems: his larvae and pupae marks, the district's flags, and the flag he is putting down.
@@ -772,17 +761,6 @@ struct FieldMapScreen: View {
     private var lookAt: MapLook? {
         if store.showUnits { return nil }
         if let dot = store.dotLook { return dot }
-        if sheet == .mixed, let spray = store.toAnswer.mixed.first { return store.look(spray, spray.sources) }
-        if sheet == .at, let spray = store.toAnswer.none.first { return store.look(spray, spray.near ?? []) }
-        return nil
-    }
-
-    /// The next kind of question that has any, in the order he is led through them: the sprays that touched one
-    /// source each, then each that touched several, then each to place. None: he is done, back to the map.
-    private var nextQuestion: AnswerSheet? {
-        if !store.toAnswer.clean.isEmpty { return .clean }
-        if !store.toAnswer.mixed.isEmpty { return .mixed }
-        if !store.toAnswer.none.isEmpty { return .at }
         return nil
     }
 
@@ -821,17 +799,12 @@ struct FieldMapScreen: View {
 
     /// He tapped a letter on the map while "What was it at?" is open: the same as tapping its row.
     private func tapMark(_ letter: String) {
-        if store.dotDay != nil { store.dayTap(letter); return }                      // the day page: a number, to see what it was
-        guard sheet == .at, !store.showUnits, let spray = store.toAnswer.none.first else { return }
-        atPut = Answers.ticking(atFor == spray.start ? atPut : [], letter: letter, of: spray)
-        atFor = spray.start
+        if store.dotDay != nil { store.dayTap(letter) }                              // the day page: a number, to see what it was
     }
 
     /// The letters ticked for the spray on the screen, for the map to ring.
     private var tickedLetters: Set<String> {
-        if store.dotDay != nil { return store.dotDayPicked.isEmpty ? [] : [store.dotDayPicked] }
-        guard sheet == .at, let spray = store.toAnswer.none.first, atFor == spray.start else { return [] }
-        return Set((spray.near ?? []).filter { atPut.contains($0.id) }.map { $0.letter })
+        store.dotDay != nil && !store.dotDayPicked.isEmpty ? [store.dotDayPicked] : []
     }
 
     private var top: some View {

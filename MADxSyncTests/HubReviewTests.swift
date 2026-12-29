@@ -118,12 +118,8 @@ final class HubReviewTests: XCTestCase {
         // Nearest first, lettered across every kind, as the Hub's one page lists them.
         XCTAssertEqual((spray.near ?? []).map { "\($0.letter) \($0.id) \($0.type) \(Int(($0.feet ?? 0).rounded()))" }, ["A S polygon 120", "B D polyline 235", "C N polygon 240", "D P ps 245"])
         XCTAssertEqual(spray.mid, [39.9993, -99.9995])
-        XCTAssertEqual(Answers.atWhyWords(spray), "It touched no source. 4 sources are close by.")
-        XCTAssertEqual(Answers.notAtWords(spray), "Kept as work not on a source.")
         // A spray that touched a source also carries what is close by, for when he says No to all it touched.
         XCTAssertEqual((plan.clean.first?.near ?? []).map { $0.id }, ["D", "N", "P"])
-        XCTAssertEqual(Answers.atWhyWords(try XCTUnwrap(plan.clean.first)), "You said No for what it touched. 3 sources are close by.")
-        XCTAssertEqual(Answers.notAtWords(try XCTUnwrap(plan.clean.first)), "Your No answers stand.")
     }
 
     func testADistrictThatSwitchedTheQuestionOffIsNeverAskedIt() throws {
@@ -232,21 +228,6 @@ final class HubReviewTests: XCTestCase {
         XCTAssertEqual(sorted.stand.count, 1)
     }
 
-    func testALetterTappedOnTheMapTicksItsSourceLikeItsRow() {
-        var touchedNothing = spray("2026-12-23T18:10:00+00:00", [])
-        touchedNothing.near = [TallySource(id: "S", type: "polygon", name: "South field", barely: false, letter: "A", color: "", feet: 120),
-                               TallySource(id: "D", type: "polyline", name: "North ditch", barely: false, letter: "B", color: "", feet: 235)]
-        var put = Answers.ticking([], letter: "B", of: touchedNothing)
-        XCTAssertEqual(put, ["D"])
-        put = Answers.ticking(put, letter: "A", of: touchedNothing)
-        XCTAssertEqual(put, ["S", "D"])
-        put = Answers.ticking(put, letter: "B", of: touchedNothing)
-        XCTAssertEqual(put, ["S"], "tapped again: unticked")
-        XCTAssertEqual(Answers.ticking(put, letter: "Z", of: touchedNothing), ["S"], "a letter that is not this spray's changes nothing")
-        // What is ticked becomes his answer exactly as when ticked in the list.
-        XCTAssertEqual(Answers.said(at: touchedNothing, put: put, now: now).picks, [SaidSource(id: "S", type: "polygon", name: "South field", treated: true)])
-    }
-
     func testATapOnTheMapFindsTheLetterOrItsField() {
         func mark(_ letter: String, _ south: Double, _ west: Double, closed: Bool = true) -> MapMark {
             let ring = [CLLocationCoordinate2D(latitude: south, longitude: west), CLLocationCoordinate2D(latitude: south, longitude: west + 0.001),
@@ -267,18 +248,6 @@ final class HubReviewTests: XCTestCase {
         // A line has no inside; and open ground is nothing.
         XCTAssertNil(Map.letter(at: CGPoint(x: 500, y: 500), place: CLLocationCoordinate2D(latitude: 40.0025, longitude: -99.9995), marks: marks, spots: spots))
         XCTAssertNil(Map.letter(at: CGPoint(x: 500, y: 500), place: nowhere, marks: marks, spots: spots))
-    }
-
-    func testTheWordsOfWhatWasItAt() {
-        XCTAssertEqual(Answers.putWords(1), "Put it on this 1 source")
-        XCTAssertEqual(Answers.putWords(3), "Put it on these 3 sources")
-        XCTAssertEqual(Answers.feetWords(119.6), "120 ft")
-        XCTAssertEqual(Answers.feetWords(nil), "")
-        XCTAssertEqual(Answers.atHowWords(3), "Tap a letter on the map, or its row. The yellow dot is your spray.")
-        XCTAssertEqual(Answers.atHowWords(7), "Tap a letter on the map, or its row. The yellow dot is your spray. 7 close by: scroll for the rest.", "he is told the list is longer than it looks")
-        XCTAssertEqual(String(AtAnswerSheet.question.characters), "What was it at? Tap every one it was at.")
-        XCTAssertEqual(AtAnswerSheet.leftWords(1), "1 spray to place.")
-        XCTAssertEqual(AtAnswerSheet.leftWords(3), "3 sprays to place.")
     }
 
     // MARK: - Only where the Hub sees the very same sources
