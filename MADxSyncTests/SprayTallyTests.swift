@@ -316,6 +316,33 @@ final class SprayTallyTests: XCTestCase {
         XCTAssertEqual(try made.tally(texts: [morning(), southOfTheField()], serial: "A0B1C2D3E4F5", name: "HEN made up").none[0].near?.count, 1)
     }
 
+    // MARK: - The valve that is open right now (App 31f)
+
+    /// A log of one spray with valve 1 only: the valve opened `ago` seconds ago and has not closed. Nothing is
+    /// measured yet (a unit writes the gallons when the valve closes).
+    private func stillOpen(_ ago: TimeInterval) -> String {
+        let f = ISO8601DateFormatter()
+        func at(_ seconds: TimeInterval) -> String { f.string(from: Date().addingTimeInterval(-seconds)) }
+        let on = "\"RELAY_TOGGLE relay=1 name=\"\"Slide valve\"\" state=ON side=L reach=25 cal=never\""
+        return "timestamp_iso,header,subheader,action,gallons,ounces,psi,mix,relays,lat,lon\r\n"
+            + "\(at(ago)),7,1,\(on),0,0,60,2.560,001,39.999750,-99.999800\r\n"
+            + "\(at(ago - 5)),7,2,SPRAY5_TICK,0.2,0,60,2.560,001,39.999750,-99.999600\r\n"
+            + "\(at(ago - 10)),7,3,SPRAY5_TICK,0.4,0,60,2.560,001,39.999750,-99.999400\r\n"
+    }
+
+    func testTheSwathFollowsTheTruckWhileOnlyTheSlideValveIsOpen() throws {
+        let made = try book()
+        // Open now, newest row two seconds old: its swath is drawn, and it is not counted or asked about yet.
+        let now = try made.tally(texts: [stillOpen(12)], serial: "A0B1C2D3E4F5", name: "HEN made up")
+        XCTAssertEqual(now.swaths.count, 1, "it follows the truck before the valve closes")
+        XCTAssertEqual(now.swaths.first?.kind, "none")
+        XCTAssertEqual(now.clean.count + now.mixed.count + now.none.count + now.plain.count, 0, "nothing is asked until it closes with something measured")
+        // A valve the log left open an hour ago (the unit lost power): not drawn. That is not "right now".
+        XCTAssertTrue(try made.tally(texts: [stillOpen(3600)], serial: "A0B1C2D3E4F5", name: "HEN made up").swaths.isEmpty)
+        // And a finished log is counted and drawn exactly as before.
+        XCTAssertEqual(try made.tally(texts: [morning()], serial: "A0B1C2D3E4F5", name: "HEN made up").swaths.count, 4)
+    }
+
     // MARK: - The words of the count
 
     func testTheWordsOfTheCount() {

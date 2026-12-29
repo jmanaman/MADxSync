@@ -124,6 +124,10 @@ var MADxReview = (function () {
         return once;
     }
 
+    // A valve counts as open right now while the newest row of its spray is this fresh. A unit writes a row every
+    // 5 seconds while it sprays; this leaves room for a slow read and for clocks that are a little apart.
+    var OPEN_NOW_MS = 90 * 1000;
+
     function source(s) { return { id: s.id, type: s.type, name: s.name, barely: s.barely === true, letter: s.letter, color: s.color }; }
     // Half way along the truck's path during the spray: where the map looks when he is asked about it.
     function middle(i) {
@@ -238,11 +242,27 @@ var MADxReview = (function () {
             plan.mixed.forEach(function (i) { kind[i.start] = 'mixed'; });
             if (asks) plan.none.forEach(function (i) { kind[i.start] = 'at'; });
             // Every real spray's swath, for the map: the ones that touched nothing too.
-            TruckBand.buildSprays(rows).forEach(function (spray) {
-                if (TruckBand.isRealSpray && !TruckBand.isRealSpray(spray)) return;
+            //
+            // AND THE ONE THE VALVE IS OPEN ON RIGHT NOW (App 31f). The Hub's rule for a real spray wants gallons, or
+            // valve 2. A unit writes a spray's gallons only when the valve closes, so a valve-1 spray had no swath
+            // until then: it did not follow the truck. (Turning valve 2 on for a moment made the rule pass, which is
+            // how it was found.) The rule is right for a finished log and is not touched. Here, the LAST spray is
+            // drawn as well while its valve is still open (the rows ran out with no closing row) and its newest row is
+            // fresh. It is only drawn: it is not counted or asked about until it closes with something measured, and a
+            // dry click of the switch is gone from the map again the moment it closes.
+            var all = TruckBand.buildSprays(rows), newest = all.length ? all[all.length - 1] : null;
+            var openNow = function (spray) {
+                if (spray !== newest || spray.cutOff !== true) return false;
+                var ago = Date.now() - Date.parse(spray.endTime);
+                return isFinite(ago) && Math.abs(ago) < OPEN_NOW_MS;
+            };
+            all.forEach(function (spray) {
+                var real = !TruckBand.isRealSpray || TruckBand.isRealSpray(spray);
+                if (!real && !openNow(spray)) return;
                 var band = TruckBand.askAbout(spray, map).band;
                 var pieces = piecesOf(band);
                 if (pieces.length) out.swaths.push({ start: spray.startTime, kind: kind[spray.startTime] || 'none', pieces: pieces });
+                if (!real) return;
                 // (App 31a) THE DAY PAGE shows every spray of the day, and a spray that touched no source with nothing
                 // close by is one of them: a grey number. Only where the district's distance is known: without it the
                 // Hub may still ask about that spray, and the page must not call it "not on a source".
