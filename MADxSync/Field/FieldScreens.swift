@@ -385,8 +385,7 @@ struct FieldMapScreen: View {
     }
     private var mapSwaths: [MapSwath] {
         // A truck's day page (App 31a): that day's sprays and no others, drawn over the page.
-        let onPage = store.dayTruckMoments
-        if !onPage.isEmpty { return store.tally.swaths.filter { onPage.contains(Answers.moment($0.start)) } }
+        if let onPage = store.dayTruckSwaths { return onPage }
         // Today's; and while he looks at what he has answered, those sprays too, whatever day they are from.
         return Day.swaths(store.tally.swaths, now: Date(), asking: sheet != nil ? Set(store.answers.map { $0.start }) : [])
     }

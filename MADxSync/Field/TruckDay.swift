@@ -29,6 +29,7 @@
 //
 
 import Foundation
+import CoreLocation
 
 enum TruckDay {
 
@@ -145,6 +146,23 @@ enum TruckDay {
                                   "counts": ["on": counts["on"] ?? 0, "pick": counts["pick"] ?? 0, "none": counts["none"] ?? 0, "route": 0], "truck": true]
         guard let data = try? JSONSerialization.data(withJSONObject: top), let page = try? JSONDecoder().decode(DotDayPage.self, from: data) else { return nil }
         return (page, kept)
+    }
+
+    /// THE SWATHS OF THE SPRAYS ON THE PAGE (App 31e). The iPad's own, where it read that spray off the truck. Where it
+    /// did not (a new iPad, or the app put on again: the sprays came back from the Hub), the Hub's own swath for it, so
+    /// a number never stands on the map with nothing under it.
+    static func swaths(_ sprays: [String: TallySpray], own: [MapSwath]) -> [MapSwath] {
+        var mine: [String: MapSwath] = [:]
+        for swath in own { mine[Answers.moment(swath.start)] = swath }
+        var out: [MapSwath] = []
+        for (id, spray) in sprays.sorted(by: { $0.key < $1.key }) {
+            if let swath = mine[id] { out.append(swath); continue }
+            let pieces = (spray.band ?? []).map { piece in
+                SwathPiece(type: piece.type, color: piece.color, points: piece.points.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) })
+            }.filter { $0.points.count >= 3 }
+            if !pieces.isEmpty { out.append(MapSwath(start: spray.start, kind: "", pieces: pieces)) }
+        }
+        return out
     }
 
     /// Every spray the pages can show (of every day that still waits): what is kept for any other is dropped.

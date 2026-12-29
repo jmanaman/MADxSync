@@ -91,6 +91,16 @@ struct TallySpray: Codable, Equatable {
     var near: [TallySource]? = nil
     /// Half way along the truck's path, [lat, lon]: where the map looks when he is asked about it.
     var mid: [Double]? = nil
+    /// (App 31e) Its swath as the HUB worked it out, for a spray in the Hub's view: the truck's day page draws it when
+    /// this iPad holds no rows of that spray. nil: a spray counted from the iPad's own rows (its swath is in the count).
+    var band: [BandPiece]? = nil
+}
+
+/// One stretch of a swath as it is kept with the Hub's view: its valves, the Hub's colour, and its outline [lat, lon].
+struct BandPiece: Codable, Equatable {
+    let type: String
+    let color: String
+    let points: [[Double]]
 }
 
 /// One stretch of a spray's swath: its shape, and the Hub's colour for the valves that were open over it.
@@ -541,6 +551,12 @@ final class FieldBook {
                                    gallons: (one["gallons"] as? NSNumber)?.doubleValue ?? 0, sources: list(one["sources"]))
             if one["near"] is [Any] { spray.near = list(one["near"]) }
             if let mid = one["mid"] as? [NSNumber], mid.count == 2 { spray.mid = [mid[0].doubleValue, mid[1].doubleValue] }
+            if let pieces = one["pieces"] as? [[String: Any]] {
+                spray.band = pieces.compactMap { piece -> BandPiece? in
+                    let points = FieldBook.path(piece["points"] ?? []).map { [$0.latitude, $0.longitude] }
+                    return points.count >= 3 ? BandPiece(type: (piece["type"] as? String) ?? "", color: (piece["color"] as? String) ?? "", points: points) : nil
+                }
+            }
             out.append(spray)
         }
         return out

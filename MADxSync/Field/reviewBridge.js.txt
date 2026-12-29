@@ -132,6 +132,12 @@ var MADxReview = (function () {
         var m = pts[Math.floor(pts.length / 2)];
         return [Number(m.lat), Number(m.lon)];
     }
+    // A swath's pieces, each in the Hub's own colour for the valves that were open over that stretch (js/config.js
+    // SPRAY_COLORS: valve 1, valve 2, or both), as the Hub's map draws a spray.
+    function piecesOf(band) {
+        return ((band && band.pieces) || []).filter(function (p) { return Array.isArray(p.latlon) && p.latlon.length >= 3; })
+            .map(function (p) { return { type: p.sprayType || 'BTI', color: CONFIG.SPRAY_COLORS[p.sprayType] || CONFIG.SPRAY_COLORS.BTI, points: p.latlon }; });
+    }
     function item(i) { return { start: i.start, end: i.end, gallons: i.gallons, sources: i.sources.map(source), mid: middle(i) }; }
     // The sources close by a spray that it did NOT touch, as the review's one page lists them.
     function closeBy(i, data) {
@@ -235,10 +241,7 @@ var MADxReview = (function () {
             TruckBand.buildSprays(rows).forEach(function (spray) {
                 if (TruckBand.isRealSpray && !TruckBand.isRealSpray(spray)) return;
                 var band = TruckBand.askAbout(spray, map).band;
-                // Each piece in the Hub's own colour for the valves that were open over that stretch (js/config.js
-                // SPRAY_COLORS: valve 1, valve 2, or both), as the Hub's map draws a spray.
-                var pieces = ((band && band.pieces) || []).filter(function (p) { return Array.isArray(p.latlon) && p.latlon.length >= 3; })
-                    .map(function (p) { return { type: p.sprayType || 'BTI', color: CONFIG.SPRAY_COLORS[p.sprayType] || CONFIG.SPRAY_COLORS.BTI, points: p.latlon }; });
+                var pieces = piecesOf(band);
                 if (pieces.length) out.swaths.push({ start: spray.startTime, kind: kind[spray.startTime] || 'none', pieces: pieces });
                 // (App 31a) THE DAY PAGE shows every spray of the day, and a spray that touched no source with nothing
                 // close by is one of them: a grey number. Only where the district's distance is known: without it the
@@ -267,6 +270,9 @@ var MADxReview = (function () {
             var keep = function (i, list) {
                 var near = closeBy(i, data), one = item(i);
                 one.near = near;
+                // (App 31e) Its swath as the Hub worked it out from its own rows: the truck's day page draws it when this
+                // iPad never read that spray off the truck itself (a new iPad, or an app put on again).
+                one.pieces = piecesOf(i.band);
                 hubItems[Date.parse(i.start)] = { item: i, near: near };
                 list.push(one);
             };

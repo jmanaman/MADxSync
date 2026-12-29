@@ -205,9 +205,9 @@ final class FieldStore: ObservableObject {
     var dayUnsavedTruck: Bool { dayUnsaved && !dayTruck.isEmpty }
     /// The truck whose day is open ("": a DOT's, or none): Save hands its log over if it is the unit in reach.
     var dayTruckSerial: String { dotDay?.truck == true ? dayTruck : "" }
-    /// The sprays on the open truck page, each named by the MOMENT it began: their swaths are drawn over the page.
-    /// (By the moment, never by the text: the unit and the Hub write the same moment differently. Answers.moment.)
-    var dayTruckMoments: Set<String> { dayTruck.isEmpty || dotDay == nil ? [] : Set(truckSprays.keys) }
+    /// The swaths of the sprays on the open truck page, drawn over the page: the iPad's own, and the Hub's for a spray
+    /// this iPad never read off the truck (TruckDay.swaths). nil: no truck's page is open.
+    var dayTruckSwaths: [MapSwath]? { dayTruck.isEmpty || dotDay?.truck != true ? nil : TruckDay.swaths(truckSprays, own: tally.swaths) }
     private var dotSending = false
     private var dotTried: Date?
     private var rounding = false

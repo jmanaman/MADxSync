@@ -7,6 +7,7 @@
 //
 
 import XCTest
+import CoreLocation
 @testable import MADxSync
 
 final class TruckDayTests: XCTestCase {
@@ -146,6 +147,25 @@ final class TruckDayTests: XCTestCase {
         // A truck's button says what he sees; a DOT's work is still pulled.
         XCTAssertEqual(UnitStrip.sendWords(dot: false), "Send to the Hub")
         XCTAssertEqual(UnitStrip.sendWords(dot: true), "Pull your work")
+    }
+
+    func testANumberNeverStandsOnTheMapWithNoSwathUnderIt() {
+        let quad = [[36.0, -119.0], [36.0, -118.999], [36.001, -118.999], [36.001, -119.0]]
+        // The first spray was read off the truck by this iPad; the second came back from the Hub with the Hub's swath;
+        // the third has neither.
+        var fromHub = spray("2026-12-28T18:10:00+00:00", [src("A")])
+        fromHub.band = [BandPiece(type: "BTI", color: "#ffff00", points: quad), BandPiece(type: "OIL", color: "#8000ff", points: [[36, -119]])]
+        let sprays = ["1": spray("2026-12-28T18:00:00Z", [src("A")]), "2": fromHub, "3": spray("2026-12-28T18:20:00Z", [src("A")])]
+        let ring = quad.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
+        let own = [MapSwath(start: "2026-12-28T18:00:00Z", kind: "clean", pieces: [SwathPiece(type: "BTI", color: "#ffff00", points: ring)]),
+                   MapSwath(start: "2026-12-27T18:00:00Z", kind: "clean", pieces: [SwathPiece(type: "BTI", color: "#ffff00", points: ring)])]
+        // (The page names a spray by the moment it began, however that moment is written.)
+        let keyed = Dictionary(uniqueKeysWithValues: sprays.values.map { (Answers.moment($0.start), $0) })
+        let drawn = TruckDay.swaths(keyed, own: own)
+        XCTAssertEqual(drawn.map { $0.start }.sorted(), ["2026-12-28T18:00:00Z", "2026-12-28T18:10:00+00:00"], "its own, then the Hub's; another day's is not drawn")
+        let hubs = drawn.first { $0.start == "2026-12-28T18:10:00+00:00" }
+        XCTAssertEqual(hubs?.pieces.map { $0.color }, ["#ffff00"], "a piece that is not a shape is left out")
+        XCTAssertEqual(hubs?.pieces.first?.points.count, 4)
     }
 
     func testEverySprayThePagesCanShowIsKeptFor() {

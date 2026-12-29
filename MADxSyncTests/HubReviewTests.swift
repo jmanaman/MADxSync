@@ -118,6 +118,13 @@ final class HubReviewTests: XCTestCase {
         // Nearest first, lettered across every kind, as the Hub's one page lists them.
         XCTAssertEqual((spray.near ?? []).map { "\($0.letter) \($0.id) \($0.type) \(Int(($0.feet ?? 0).rounded()))" }, ["A S polygon 120", "B D polyline 235", "C N polygon 240", "D P ps 245"])
         XCTAssertEqual(spray.mid, [39.9993, -99.9995])
+        // (App 31e) Every spray of the Hub's view carries its swath as the Hub worked it out: the truck's day page draws
+        // it on an iPad that never read that spray off the truck.
+        XCTAssertEqual(spray.band?.map { $0.color }, ["#ffff00", "#ffff00"])
+        XCTAssertEqual(spray.band?.map { $0.points.count }, [4, 4])
+        XCTAssertEqual(spray.band?.first?.points.first, [39.9993, -99.9998])
+        XCTAssertEqual(plan.clean.first?.band?.count, 2)
+        XCTAssertEqual(plan.mixed.first?.band?.count, 4)
         // A spray that touched a source also carries what is close by, for when he says No to all it touched.
         XCTAssertEqual((plan.clean.first?.near ?? []).map { $0.id }, ["D", "N", "P"])
     }
