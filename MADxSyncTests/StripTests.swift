@@ -4,7 +4,7 @@
 //
 //  THE STRIP UNDER THE MAP: what it tells a tech to do, and in what order.
 //
-//  Two steps: answer, then send. The bright button is always the next thing to do.
+//  One bright button at a time: the next thing to do. Saving a truck's day page sends, so Send is for what Save could not.
 //  One line says where things stand. Nothing about logs, rows or receipts.
 //
 //  (Written after the strip before this one was tried on a real iPad: it showed a
@@ -37,7 +37,8 @@ final class StripTests: XCTestCase {
         let plan = UnitStrip.plan(f)
         XCTAssertEqual(plan.answer, "Check 3 sprays")
         XCTAssertEqual(plan.send, "Send to the Hub", "a truck's sprays are on the screen already: the button sends them")
-        XCTAssertFalse(plan.sendBright, "sending is step 2: it must not be the thing that catches the eye first")
+        XCTAssertFalse(plan.sendBright, "it must not be the thing that catches the eye first")
+        XCTAssertEqual(plan.sendHint, "Save does this for you.", "under the button: why he can leave it alone")
         XCTAssertTrue(plan.sendWorks, "but it works: a tech who is unsure of one spray must not be kept from sending the rest")
         XCTAssertEqual(plan.status, "")
         f.toAnswer = 1
@@ -82,6 +83,28 @@ final class StripTests: XCTestCase {
     }
 
     // MARK: - The one line
+
+    func testTheLineUnderATrucksSendButtonSaysWhatItIsForRightNow() {
+        // Sprays answered and the truck has sprayed since its log was read: lit, and it says so.
+        var f = working()
+        f.answered = 3; f.needLog = 3
+        var plan = UnitStrip.plan(f)
+        XCTAssertTrue(plan.sendBright)
+        XCTAssertEqual(plan.sendHint, "Not at the Hub yet. Tap to send.")
+        // Nothing sprayed since, nothing waiting: he is told there is nothing to do.
+        f = working(); f.hasNew = false
+        plan = UnitStrip.plan(f)
+        XCTAssertFalse(plan.sendBright)
+        XCTAssertEqual(plan.sendHint, "Nothing new to send.")
+        // The valve is open: the button itself says what to do, and nothing is added under it.
+        f.valveOpen = true
+        XCTAssertNil(UnitStrip.plan(f).sendHint)
+        // A DOT's button has its own words; and with no unit in reach there is no button.
+        f = working(); f.dot = true
+        XCTAssertNil(UnitStrip.plan(f).sendHint)
+        f = working(); f.inReach = false
+        XCTAssertNil(UnitStrip.plan(f).sendHint)
+    }
 
     func testWhileItIsGoingItSaysSoAndNothingElse() {
         var f = working()

@@ -4,12 +4,17 @@
 //
 //  THE STRIP UNDER THE MAP.
 //
-//  A tech has ONE job here: say what he treated. Then he sends. So the strip is
-//  two steps, in order, and the bright button is always the next thing to do:
+//  A tech has ONE job here: say what he treated. So the strip has one bright
+//  button at a time, and the bright button is always the next thing to do:
 //
-//      1   [ Check 3 sprays ]             one button: the truck's day page opens
-//      2   [ Send to the Hub ]  (a DOT: [ Pull your work ])
-//                      dim until he has answered; bright after
+//      [ Check 3 sprays ]             one button: the truck's day page opens.
+//                                     Saving that page sends, log and all.
+//      [ Send to the Hub ]            (a DOT: [ Pull your work ]) for when Save
+//                                     could not send: he was away from the truck,
+//                                     its valve was open, or the truck sprayed
+//                                     with nothing to check. A line under it says
+//                                     what it is for right now. (No "1" and "2"
+//                                     since App 31d: sending is not a second step.)
 //
 //  and ONE line above them that says where things stand, in his words:
 //  "Sending to the Hub…", "All done. Everything is at the Hub.", "Saved on this
@@ -26,7 +31,7 @@
 //  All of that is decided in one place, UnitStrip.plan(), which draws nothing, so
 //  a test can read every line of it.
 //
-//  Under the two steps: the unit's flow estimate (App 9).
+//  Under them: the unit's flow estimate (App 9).
 //
 //  Added Dec 23 2026 with App 4. Redesigned Dec 24 2026 (App 10).
 //
@@ -70,6 +75,7 @@ struct StripPlan: Equatable {
     var send: String?               // the Send button's words; nil: no unit in reach to send from
     var sendBright = false          // it is the next thing to do
     var sendWorks = false
+    var sendHint: String?           // (App 31d) under a truck's Send button: what the button is for, right now
     var note: String?
 }
 
@@ -80,7 +86,7 @@ struct UnitStrip: View {
     var dotWork = ""                // a DOT's work waiting for his answers, in one line (Field/DotWork.swift); empty: none
     var dotCheck = ""               // the button that opens that DOT's review ("Check DOT-4A08 work")
     var checkDot: () -> Void = {}
-    var truckNote = ""              // beside step 1's button: "Your day page is not saved yet."
+    var truckNote = ""              // beside the Check button: "Your day page is not saved yet."
     let answer: () -> Void          // he tapped "Check 3 sprays": the truck's day page opens (App 31c)
     let change: () -> Void          // he tapped "Change an answer"
     let openPage: () -> Void        // he tapped "Open the unit's page"
@@ -132,16 +138,10 @@ struct UnitStrip: View {
         .accessibilityIdentifier("strip-status")
     }
 
-    private func step(_ number: String, bright: Bool) -> some View {
-        Text(number).font(.system(size: 15, weight: .heavy)).foregroundColor(bright ? FieldLook.onGo : FieldLook.quiet)
-            .frame(width: 26, height: 26).background(bright ? FieldLook.go : Color.clear).clipShape(Circle())
-            .overlay(Circle().stroke(bright ? FieldLook.go : FieldLook.line, lineWidth: 1))
-    }
-
-    /// Step 1: answer. One button for every kind of question; they come one after another.
+    /// His sprays to check: one button, the truck's day page. (No "1" and "2" since App 31d: Save on the day page
+    /// sends, so sending is no longer a second step he has to do.)
     private func answerRow(_ plan: StripPlan) -> some View {
         HStack(spacing: 10) {
-            step("1", bright: plan.answer != nil)
             if let words = plan.answer {
                 Button(action: answer) {
                     Text(words).font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
@@ -166,12 +166,11 @@ struct UnitStrip: View {
         }
     }
 
-    /// Step 2: send. The unit in reach, and the one button that reads its log and sends everything.
+    /// The unit in reach, and the one button that reads its log and sends everything. Under a truck's, a line
+    /// says what the button is for right now.
     private func unitRow(_ plan: StripPlan) -> some View {
         HStack(spacing: 10) {
             if let unit = units.unit {
-                // (The steps are about a truck's sprays. A DOT's log is not step 2 of those.)
-                if !unit.dot && (plan.answer != nil || plan.answeredLine != nil) { step("2", bright: plan.sendBright) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(unit.name).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
                     if unit.dot {
@@ -189,6 +188,7 @@ struct UnitStrip: View {
                 }
                 Spacer()
                 if let words = plan.send {
+                  VStack(alignment: .trailing, spacing: 4) {
                     Button(action: { Task { await units.takeLog() } }) {
                         Text(words).font(.system(size: plan.sendBright ? 18 : 16, weight: .bold))
                             .foregroundColor(plan.sendBright ? FieldLook.onGo : plan.sendWorks ? FieldLook.text : FieldLook.quiet)
@@ -198,6 +198,13 @@ struct UnitStrip: View {
                     }
                     .disabled(!plan.sendWorks)
                     .accessibilityIdentifier("strip-send")
+                    if let hint = plan.sendHint {
+                        Text(hint).font(.system(size: 13, weight: plan.sendBright ? .semibold : .regular))
+                            .foregroundColor(plan.sendBright ? FieldLook.text : FieldLook.quiet)
+                            .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("strip-send-hint")
+                    }
+                  }
                 }
             } else {
                 Text(UnitStrip.noUnitWords).font(.system(size: 14)).foregroundColor(FieldLook.quiet)
@@ -284,6 +291,9 @@ struct UnitStrip: View {
     // iPad until it is pulled, so its button keeps its words.
     static let truckSendWords = "Send to the Hub"
     static let truckSendingWords = "Sending to the Hub\u{2026}"
+    static let sendHintLit = "Not at the Hub yet. Tap to send."
+    static let sendHintSave = "Save does this for you."
+    static let sendHintNothing = "Nothing new to send."
     static func sendWords(dot: Bool) -> String { dot ? "Pull your work" : truckSendWords }
     static let savedWords = "Saved on this iPad. It sends by itself when there is signal."
     static let doneWords = "All done. Everything is at the Hub."
@@ -291,11 +301,11 @@ struct UnitStrip: View {
     static func plan(_ f: StripFacts) -> StripPlan {
         var plan = StripPlan()
 
-        // Step 1.
+        // His sprays to check.
         if f.toAnswer > 0 { plan.answer = f.toAnswer == 1 ? "Check 1 spray" : "Check \(f.toAnswer) sprays" }
         else if f.answered > 0 { plan.answeredLine = f.answered == 1 ? "1 spray answered" : "\(f.answered) sprays answered" }
 
-        // Step 2. Sending is worth it when the unit has sprayed since its log was last read, or he has answers
+        // Sending. It is worth it when the unit has sprayed since its log was last read, or he has answers
         // that go only with that log. It is the NEXT thing to do when nothing is left to answer. It still works
         // with sprays unanswered: a tech who is unsure of one spray must not be kept from sending the rest.
         let worth = f.hasNew || f.needLog > 0
@@ -309,6 +319,11 @@ struct UnitStrip: View {
             plan.send = f.valveOpen ? "Close the valve first" : truckSendWords
             plan.sendWorks = !f.valveOpen && !f.taking
             plan.sendBright = plan.sendWorks && worth && f.toAnswer == 0
+            // WHAT THE BUTTON IS FOR, RIGHT NOW (App 31d). Save on the day page sends, so most days he never taps this.
+            // Lit: something of his is not at the Hub, and this sends it. Not lit: he is told why he can leave it alone.
+            if !f.valveOpen && !f.taking {
+                plan.sendHint = plan.sendBright ? sendHintLit : f.toAnswer > 0 ? sendHintSave : sendHintNothing
+            }
         }
 
         // The one line. The first of these that is true.
