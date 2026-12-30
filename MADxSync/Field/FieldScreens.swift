@@ -86,7 +86,7 @@ struct FieldSignIn: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("MADx Field").font(.system(size: 26, weight: .bold)).foregroundColor(FieldLook.text)
-                Text("Sign in once. This iPad stays signed in.").font(.system(size: 16)).foregroundColor(FieldLook.quiet)
+                Text("Sign in once. \(Phone.hereCap) stays signed in.").font(.system(size: 16)).foregroundColor(FieldLook.quiet)
                 Text("Email").font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).padding(.top, 8)
                 TextField("", text: $email)
                     .textContentType(.username)
@@ -1116,7 +1116,7 @@ struct FieldUnitsSheet: View {
             // (A phone's screen scrolls as a whole. An iPad's panel is over the map: its list scrolls, and is never
             //  squeezed to nothing by the keyboard.)
             if phone { unitRows } else { ScrollView { unitRows }.frame(minHeight: 110, maxHeight: 260) }
-            Text(phone ? Phone.unitsKeptWords : "Kept on this iPad until you change it.").font(.system(size: 13)).foregroundColor(FieldLook.quiet)
+            Text(Phone.unitsKeptWords).font(.system(size: 13)).foregroundColor(FieldLook.quiet)
             if !said.isEmpty {
                 Text(said).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).accessibilityIdentifier("units-said")
             }

@@ -47,8 +47,8 @@ enum TruckDay {
     static func savedSmall(_ reach: Reach, name: String) -> String {
         switch reach {
         case .sending: return "Sending to the Hub now."
-        case .valveOpen: return "Kept on this iPad. Close the valve, then tap " + UnitStrip.truckSendWords + "."
-        case .away: return "Kept on this iPad. Go near " + (name.isEmpty ? "your unit" : name) + " and tap " + UnitStrip.truckSendWords + "."
+        case .valveOpen: return "Kept on \(Phone.here). Close the valve, then tap " + UnitStrip.truckSendWords + "."
+        case .away: return "Kept on \(Phone.here). Join " + (name.isEmpty ? "your unit" : name) + "'s Wi-Fi, then tap " + UnitStrip.truckSendWords + "."
         }
     }
     static let sprayedWords = "Sprayed"

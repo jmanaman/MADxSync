@@ -82,7 +82,7 @@ enum History {
 
     /// "No signal. This is what this iPad last saw, 3 hours ago."
     static func staleWords(read: Date, now: Date) -> String {
-        "No signal. This is what this iPad last saw, " + ago(read, now: now) + "."
+        "No signal. This is what \(Phone.here) last saw, " + ago(read, now: now) + "."
     }
 
     /// The same words the field page says for how long ago.

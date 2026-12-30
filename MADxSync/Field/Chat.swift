@@ -89,7 +89,7 @@ enum Chat {
     static let readingWords = "Reading..."
     static let emptyWords = "Nothing written yet."
     static let noSignalWords = "No signal. The chat cannot be read now."
-    static let notKeptWords = "This iPad would not keep it. Not sent."
+    static let notKeptWords = "\(Phone.hereCap) would not keep it. Not sent."
     static let clearWords = "Clear"
     static let askWords = "Clear this line?"
     static let keepWords = "Keep"

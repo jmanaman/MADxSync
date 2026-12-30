@@ -109,7 +109,7 @@ final class DotTests: XCTestCase {
         f.dot = true; f.reachName = "DOT-E4F5"; f.inReach = false
         f.unitName = "HEN made up"; f.answered = 2; f.needLog = 2; f.anySprays = true
         let plan = UnitStrip.plan(f)
-        XCTAssertEqual(plan.status, "Saved on this iPad. Go near HEN made up and tap Send to the Hub.")
+        XCTAssertEqual(plan.status, "Saved on \(Phone.here). Join HEN made up's Wi-Fi, then tap Send to the Hub.")
         XCTAssertEqual(plan.answeredLine, "2 sprays answered")
         XCTAssertEqual(plan.send, "Pull your work", "the DOT's own log can still be sent")
     }

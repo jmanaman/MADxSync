@@ -82,7 +82,7 @@ enum Taps {
     static let markWords = "Mark it"
     static let backWords = "Take back"
     static let noteWords = "Marks the source only: no product, no amount. Sprays your unit recorded are still answered from the count below."
-    static let notKeptWords = "This iPad would not keep the tap. Free some space and try again."
+    static let notKeptWords = "\(Phone.hereCap) would not keep the tap. Free some space and try again."
 
     static let sendMost = 200                            // marks in one send (the Hub takes no more at a time)
     static let lateAfter: TimeInterval = 24 * 3600       // still on the iPad after this long: said in red

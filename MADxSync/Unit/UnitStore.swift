@@ -226,7 +226,7 @@ final class UnitStore: ObservableObject {
                 return
             }
             guard outbox.add(file: file, head: head, rows: verdict.rows, now: Date()) != nil else {
-                say("This iPad is out of room. Free some space and tap " + tap + " again.", "red")
+                say("\(Phone.hereCap) is out of room. Free some space and tap " + tap + " again.", "red")
                 return
             }
             waiting = outbox.list()
@@ -264,7 +264,7 @@ final class UnitStore: ObservableObject {
             case .refused(let words):
                 outbox.remove(log.id)
                 waiting = outbox.list()
-                say((words.isEmpty ? "The Hub would not take that." : words) + " Go near " + log.name + " and tap " + UnitStrip.sendWords(dot: log.dot == true) + " again.", "red")
+                say((words.isEmpty ? "The Hub would not take that." : words) + " Join " + log.name + "'s Wi-Fi and tap " + UnitStrip.sendWords(dot: log.dot == true) + " again.", "red")
             case .later(let words):
                 log.tries += 1; log.said = words
                 _ = outbox.save(log)

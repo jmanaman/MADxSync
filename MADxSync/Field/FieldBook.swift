@@ -208,7 +208,7 @@ final class FieldBook {
     /// Starts the engine and runs the files. Throws if a file is missing or will not run.
     init() throws {
         guard let made = JSContext() else {
-            throw RuleBook.Failure(words: "This iPad could not start its JavaScript engine.")
+            throw RuleBook.Failure(words: "\(Phone.hereCap) could not start its JavaScript engine.")
         }
         context = made
         for name in FieldBook.fileNames {

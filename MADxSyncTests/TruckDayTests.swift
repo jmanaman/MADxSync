@@ -141,9 +141,9 @@ final class TruckDayTests: XCTestCase {
     func testSaveSaysWhereHisSpraysAreGoing() {
         // In reach with the valve closed: Save takes the truck's log and sends it. Otherwise he is told the one thing to do.
         XCTAssertEqual(TruckDay.savedSmall(.sending, name: "HEN-TEST"), "Sending to the Hub now.")
-        XCTAssertEqual(TruckDay.savedSmall(.away, name: "HEN-TEST"), "Kept on this iPad. Go near HEN-TEST and tap Send to the Hub.")
-        XCTAssertEqual(TruckDay.savedSmall(.away, name: ""), "Kept on this iPad. Go near your unit and tap Send to the Hub.")
-        XCTAssertEqual(TruckDay.savedSmall(.valveOpen, name: "HEN-TEST"), "Kept on this iPad. Close the valve, then tap Send to the Hub.")
+        XCTAssertEqual(TruckDay.savedSmall(.away, name: "HEN-TEST"), "Kept on \(Phone.here). Join HEN-TEST's Wi-Fi, then tap Send to the Hub.")
+        XCTAssertEqual(TruckDay.savedSmall(.away, name: ""), "Kept on \(Phone.here). Join your unit's Wi-Fi, then tap Send to the Hub.")
+        XCTAssertEqual(TruckDay.savedSmall(.valveOpen, name: "HEN-TEST"), "Kept on \(Phone.here). Close the valve, then tap Send to the Hub.")
         // A truck's button says what he sees; a DOT's work is still pulled.
         XCTAssertEqual(UnitStrip.sendWords(dot: false), "Send to the Hub")
         XCTAssertEqual(UnitStrip.sendWords(dot: true), "Pull your work")

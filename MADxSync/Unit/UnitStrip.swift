@@ -372,7 +372,7 @@ struct UnitStrip: View {
     static let sendHintSave = "Save does this for you."
     static let sendHintNothing = "Nothing new to send."
     static func sendWords(dot: Bool) -> String { dot ? "Pull your work" : truckSendWords }
-    static let savedWords = "Saved on this iPad. It sends by itself when there is signal."
+    static let savedWords = "Saved on \(Phone.here). It sends by itself when there is signal."
     static let doneWords = "All done. Everything is at the Hub."
 
     static func plan(_ f: StripFacts) -> StripPlan {
@@ -412,7 +412,7 @@ struct UnitStrip: View {
         } else if f.waitingLogs > 0 && f.sending {
             plan.status = f.dot ? sendingWords : truckSendingWords; plan.kind = .busy
         } else if f.waitingLogs > 0 {
-            plan.status = f.waitingWhy.isEmpty ? savedWords : "Saved on this iPad. " + f.waitingWhy; plan.kind = .warn
+            plan.status = f.waitingWhy.isEmpty ? savedWords : "Saved on \(Phone.here). " + f.waitingWhy; plan.kind = .warn
         } else if f.toGo > 0 {
             // A truck's answers on their way. IT NEVER JUST SPINS (App 35): when they are not going now, it says why
             // and when they will.
@@ -428,7 +428,7 @@ struct UnitStrip: View {
         } else if !f.hubSaid.isEmpty {
             plan.status = f.hubSaid; plan.kind = .good
         } else if f.needLog > 0 && !f.inReach {
-            plan.status = "Saved on this iPad. Go near " + (f.unitName.isEmpty ? "your unit" : f.unitName) + " and tap " + truckSendWords + "."; plan.kind = .warn
+            plan.status = "Saved on \(Phone.here). Join " + (f.unitName.isEmpty ? "your unit" : f.unitName) + "'s Wi-Fi, then tap " + truckSendWords + "."; plan.kind = .warn
         } else if f.anySprays && f.toAnswer == 0 && f.answered == 0 && !worth {
             plan.status = doneWords; plan.kind = .good
         }

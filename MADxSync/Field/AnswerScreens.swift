@@ -60,7 +60,7 @@ struct AnsweredSheet: View {
     var body: some View {
         AnswerFrame {
             Text(Answers.answeredWords(store.answers.count)).font(.system(size: 20, weight: .bold)).foregroundColor(FieldLook.text)
-            Text("Kept on this iPad until the Hub has the unit's log. Take one back to check it again on its day page.").font(.system(size: 15)).foregroundColor(FieldLook.quiet)
+            Text("Kept on \(Phone.here) until the Hub has the unit's log. Take one back to check it again on its day page.").font(.system(size: 15)).foregroundColor(FieldLook.quiet)
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(store.answers.sorted { $0.start > $1.start }) { answer in
@@ -105,7 +105,7 @@ struct AnsweredSheet: View {
             Spacer()
             Button(action: {
                 if store.takeBack(answer.start) { trouble = ""; if store.answers.isEmpty { close() } }
-                else { trouble = "This iPad would not change that. Try again." }
+                else { trouble = "\(Phone.hereCap) would not change that. Try again." }
             }) {
                 Text("Take back").font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text)
                     .padding(.horizontal, 12).padding(.vertical, 8).overlay(RoundedRectangle(cornerRadius: 8).stroke(FieldLook.line, lineWidth: 1))

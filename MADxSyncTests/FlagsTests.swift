@@ -94,7 +94,7 @@ final class FlagsTests: XCTestCase {
         let remove = KeptFlag(id: "id-9", who: "sam@x.test", by: "Sam Field", at: "2026-12-24T12:00:00.000Z", remove: true)
         let all = [kept(1), kept(2, who: "pat@x.test"), no, remove]
         let mine = Flags.mine(all, who: "sam@x.test")
-        XCTAssertEqual(mine.map { $0.id }, ["id-1", "id-3", "id-9"], "another login's flags on this iPad are not his")
+        XCTAssertEqual(mine.map { $0.id }, ["id-1", "id-3", "id-9"], "another login's flags on \(Phone.here) are not his")
         XCTAssertEqual(Flags.mine(all, who: ""), [])
         XCTAssertEqual(Flags.toDrop(mine).map { $0.id }, ["id-1"], "a refused flag is not sent again")
         XCTAssertEqual(Flags.toRemove(mine).map { $0.id }, ["id-9"])
@@ -141,7 +141,7 @@ final class FlagsTests: XCTestCase {
         XCTAssertEqual(Flags.nextWords, "Next: say what it is")
         XCTAssertEqual(Flags.dropWords, "Drop the flag")
         XCTAssertEqual(Flags.removeWords, "Remove this flag")
-        XCTAssertEqual(Flags.keptWords, "No signal. The flag is kept on this iPad. It drops by itself when signal returns.")
+        XCTAssertEqual(Flags.keptWords, "No signal. The flag is kept on \(Phone.here). It drops by itself when signal returns.")
         // He is never told to tap again (Dec 24 2026).
         for words in [Flags.keptWords, Flags.notKeptWords, Flags.waitingWords, Flags.refusedWords, Flags.sentWords] {
             XCTAssertFalse(words.lowercased().contains("again"), words)

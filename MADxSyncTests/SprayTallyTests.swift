@@ -136,7 +136,7 @@ final class SprayTallyTests: XCTestCase {
         func lettered(_ id: String, _ type: String, _ letter: String) -> TallySource { TallySource(id: id, type: type, name: "", barely: false, letter: letter, color: "#1565c0") }
         let marks = try book().marks(mid: [39.9993, -99.9995], sources: [lettered("s", "polygon", "A"), lettered("D", "polyline", "B"), lettered("N", "polygon", "C"),
                                                                         lettered("P", "ps", "D"), lettered("GONE", "polygon", "E")])
-        XCTAssertEqual(marks.map { $0.letter }, ["A", "B", "C", "D"], "a source this iPad does not hold gets no letter; the others do, whatever case the id is written in")
+        XCTAssertEqual(marks.map { $0.letter }, ["A", "B", "C", "D"], "a source \(Phone.here) does not hold gets no letter; the others do, whatever case the id is written in")
         XCTAssertEqual(marks.map { $0.closed }, [true, false, true, false])
         XCTAssertEqual(marks.map { $0.outline.count }, [5, 2, 5, 0], "a field and a line are outlined; a point is only its letter")
         // A field's letter stands INSIDE it (two fields that share an edge must not share a letter).

@@ -66,7 +66,7 @@ final class RuleBook {
     /// Starts the engine and runs the three files. Throws if a file is missing or will not run.
     init() throws {
         guard let made = JSContext() else {
-            throw Failure(words: "This iPad could not start its JavaScript engine.")
+            throw Failure(words: "\(Phone.hereCap) could not start its JavaScript engine.")
         }
         context = made
         for name in RuleBook.fileNames {

@@ -32,7 +32,7 @@ struct RuleProofView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Rule file check")
                     .font(.largeTitle.bold())
-                Text("This runs the Hub's own rule file on this iPad, on made-up ground. Nothing is sent anywhere.")
+                Text("This runs the Hub's own rule file on \(Phone.here), on made-up ground. Nothing is sent anywhere.")
                     .font(.body)
                     .foregroundColor(.secondary)
                 Button(action: start) {
@@ -80,7 +80,7 @@ struct RuleProofView: View {
         func mark(_ ok: Bool, _ words: String) { out.append(RuleProofLine(mark: ok ? "PASS" : "FAIL", words: words)) }
         var allGood = true
 
-        say("This iPad: \(machineName()), \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+        say("\(Phone.hereCap): \(machineName()), \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
 
         // 1. Start the engine and read the files.
         let book: RuleBook
@@ -145,7 +145,7 @@ struct RuleProofView: View {
             mark(false, "The big case could not be run: \(error.localizedDescription)")
         }
 
-        mark(allGood, allGood ? "The Hub's rule file runs on this iPad and gives the right answers." : "Something is wrong. Send a screenshot of this screen.")
+        mark(allGood, allGood ? "The Hub's rule file runs on \(Phone.here) and gives the right answers." : "Something is wrong. Send a screenshot of this screen.")
         return out
     }
 

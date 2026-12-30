@@ -264,7 +264,7 @@ struct UnitPage: View {
     @State private var trouble = ""
     @State private var again = 0
 
-    static let troubleWords = "The unit's page did not open. Check that this iPad is still on the unit's Wi-Fi."
+    static let troubleWords = "The unit's page did not open. Check that \(Phone.here) is still on the unit's Wi-Fi."
 
     var body: some View {
         VStack(spacing: 0) {

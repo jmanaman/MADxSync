@@ -706,7 +706,7 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(DotWork.result(DotTally(saved: 10, refused: 2), said: said, more: true).refused, "The Hub did not keep 2 answers. Tell the office. The rest is saved.")
         XCTAssertTrue(DotWork.result(DotTally(saved: 10), said: said, more: true).more)
         let kept = DotWork.result(DotTally(waiting: 10), said: said, more: true)
-        XCTAssertEqual(kept.words, "No signal. Your answers are kept on this iPad. They send by themselves when there is signal.")
+        XCTAssertEqual(kept.words, "No signal. Your answers are kept on \(Phone.here). They send by themselves when there is signal.")
         XCTAssertFalse(kept.good)
         XCTAssertFalse(kept.more, "more work is not offered while answers wait")
         XCTAssertEqual(DotWork.result(DotTally(waiting: 10, busy: true), said: said, more: false).words, DotWork.busyKeptWords)
@@ -716,7 +716,7 @@ final class DotWorkTests: XCTestCase {
         for words in [DotWork.keptWords, DotWork.busyKeptWords, DotWork.tooLateWords, DotWork.waitingLine(3, name: "DOT-E4F5")] {
             XCTAssertFalse(words.lowercased().contains("tap "), words)
         }
-        XCTAssertEqual(DotWork.waitingLine(1, name: "DOT-E4F5"), "DOT-E4F5: your answers for 1 piece of work are kept on this iPad. They send by themselves when there is signal.")
+        XCTAssertEqual(DotWork.waitingLine(1, name: "DOT-E4F5"), "DOT-E4F5: your answers for 1 piece of work are kept on \(Phone.here). They send by themselves when there is signal.")
         XCTAssertEqual(DotWork.waitingLine(0, name: "DOT-E4F5"), "")
     }
 

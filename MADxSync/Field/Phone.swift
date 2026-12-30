@@ -47,8 +47,15 @@ enum Phone {
     static let signOutAsk = "Sign out of the Hub?"
     static let signOutNo = "Stay signed in"
 
+    // ---- what the thing in his hand is called (App 36) ----
+    /// "this iPad" on an iPad, "this phone" on a phone: every line that names it says the right one.
+    /// (By what the device IS, not by how wide the screen is: an iPad sharing its screen is still an iPad.)
+    static func name(idiom: UIUserInterfaceIdiom) -> String { idiom == .phone ? "this phone" : "this iPad" }
+    static let here = name(idiom: UIDevice.current.userInterfaceIdiom)
+    static let hereCap = "T" + String(here.dropFirst())
+
     // ---- his name and his units ----
-    static let unitsKeptWords = "Kept on this phone until you change it."
+    static let unitsKeptWords = "Kept on " + here + " until you change it."
 
     // ---- the Day Page's panel, folded ----
     static let saveWords = "Save"

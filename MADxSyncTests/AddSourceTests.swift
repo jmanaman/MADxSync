@@ -95,7 +95,7 @@ final class AddSourceTests: XCTestCase {
         let all = Adds.refused([one, two, other], "id-2")
         XCTAssertEqual(all.map { $0.refused }, [false, true, false])
         let mine = Adds.mine(all, who: who)
-        XCTAssertEqual(mine.map { $0.id }, ["id-1", "id-2"], "another login's on this iPad are not his")
+        XCTAssertEqual(mine.map { $0.id }, ["id-1", "id-2"], "another login's on \(Phone.here) are not his")
         XCTAssertEqual(Adds.mine(all, who: ""), [])
         XCTAssertEqual(Adds.toSend(mine).map { $0.id }, ["id-1"], "a refused one is not sent again")
         XCTAssertEqual(Adds.gone(all, "id-1").map { $0.id }, ["id-2", "id-3"])

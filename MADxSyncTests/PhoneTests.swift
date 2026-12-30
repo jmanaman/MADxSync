@@ -39,8 +39,16 @@ final class PhoneTests: XCTestCase {
     }
 
     func testAPhoneIsNotCalledAnIPad() {
-        XCTAssertFalse(Phone.unitsKeptWords.contains("iPad"))
-        XCTAssertTrue(Phone.unitsKeptWords.contains("phone"))
+        XCTAssertEqual(Phone.name(idiom: .phone), "this phone")
+        XCTAssertEqual(Phone.name(idiom: .pad), "this iPad")
+        XCTAssertEqual(Phone.hereCap, "T" + String(Phone.here.dropFirst()), "the same word at the start of a line")
+        XCTAssertTrue(Phone.hereCap == "This phone" || Phone.hereCap == "This iPad")
+        // Every line that names the device says the one in his hand.
+        XCTAssertTrue(Phone.unitsKeptWords.contains(Phone.here))
+        XCTAssertTrue(UnitStrip.savedWords.contains(Phone.here))
+        XCTAssertTrue(DotWork.keptWords.contains(Phone.here))
+        XCTAssertTrue(Flags.keptWords.contains(Phone.here))
+        XCTAssertTrue(Taps.notKeptWords.hasPrefix(Phone.hereCap))
     }
 
     func testASourcesCardLeavesHalfTheScreenToTheMap() {

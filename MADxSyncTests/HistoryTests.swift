@@ -117,7 +117,7 @@ final class HistoryTests: XCTestCase {
         all = History.keep(all, who: "ann", key: "polygon:a", lines: "[3]", now: t0.addingTimeInterval(120))
         XCTAssertEqual(all.map { $0.key }, ["polygon:a", "polygon:b"], "a source read again takes the place of its older copy, newest first")
         XCTAssertEqual(History.find(all, who: "ann", key: "polygon:a")?.lines, "[3]")
-        XCTAssertNil(History.find(all, who: "bo", key: "polygon:a"), "another login on this iPad is not shown what Ann read")
+        XCTAssertNil(History.find(all, who: "bo", key: "polygon:a"), "another login on \(Phone.here) is not shown what Ann read")
         XCTAssertNil(History.find(all, who: "ann", key: "polygon:c"))
         for n in 0..<60 { all = History.keep(all, who: "ann", key: "polygon:n\(n)", lines: "[]", now: t0) }
         XCTAssertEqual(all.count, History.kept, "no more than the last \(History.kept) are kept")
@@ -137,7 +137,7 @@ final class HistoryTests: XCTestCase {
 
     func testWithNoSignalTheCardSaysHowOldItsCopyIs() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        XCTAssertEqual(History.staleWords(read: now.addingTimeInterval(-30), now: now), "No signal. This is what this iPad last saw, just now.")
+        XCTAssertEqual(History.staleWords(read: now.addingTimeInterval(-30), now: now), "No signal. This is what \(Phone.here) last saw, just now.")
         XCTAssertEqual(History.ago(now.addingTimeInterval(-45 * 60), now: now), "45 minutes ago")
         XCTAssertEqual(History.ago(now.addingTimeInterval(-3 * 3600), now: now), "3 hours ago")
         XCTAssertEqual(History.ago(now.addingTimeInterval(-3 * 86400), now: now), "3 days ago")

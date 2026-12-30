@@ -150,11 +150,11 @@ final class StripTests: XCTestCase {
         var f = working()
         f.hasNew = false; f.waitingLogs = 1
         var plan = UnitStrip.plan(f)
-        XCTAssertEqual(plan.status, "Saved on this iPad. It sends by itself when there is signal.")
+        XCTAssertEqual(plan.status, "Saved on \(Phone.here). It sends by itself when there is signal.")
         XCTAssertEqual(plan.kind, .warn)
         f.waitingWhy = "Too many uploads. Try again in an hour."
         plan = UnitStrip.plan(f)
-        XCTAssertEqual(plan.status, "Saved on this iPad. Too many uploads. Try again in an hour.")
+        XCTAssertEqual(plan.status, "Saved on \(Phone.here). Too many uploads. Try again in an hour.")
     }
 
     func testWhatTheHubMadeOfHisAnswersIsSaid() {
@@ -194,7 +194,7 @@ final class StripTests: XCTestCase {
         f.inReach = false; f.answered = 2; f.needLog = 2
         let plan = UnitStrip.plan(f)
         XCTAssertNil(plan.send)
-        XCTAssertEqual(plan.status, "Saved on this iPad. Go near HEN made up and tap Send to the Hub.")
+        XCTAssertEqual(plan.status, "Saved on \(Phone.here). Join HEN made up's Wi-Fi, then tap Send to the Hub.")
         XCTAssertEqual(plan.kind, .warn)
         // He can still answer away from the unit.
         f.toAnswer = 1

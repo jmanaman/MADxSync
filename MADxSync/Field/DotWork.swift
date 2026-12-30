@@ -314,10 +314,10 @@ extension DotWork {
     static let checkWords = "Check DOT work"
     static let savingWords = "Saving\u{2026}"
     static let savedWords = "Saved."
-    static let keptWords = "No signal. Your answers are kept on this iPad. They send by themselves when there is signal."
-    static let busyKeptWords = "The Hub is busy. Your answers are kept on this iPad. They send by themselves within the hour."
+    static let keptWords = "No signal. Your answers are kept on \(Phone.here). They send by themselves when there is signal."
+    static let busyKeptWords = "The Hub is busy. Your answers are kept on \(Phone.here). They send by themselves within the hour."
     static let tooLateWords = "Too late to save these answers. You will be asked again after your next upload."
-    static let notKeptWords = "This iPad would not keep your answers. Nothing was saved. Free some space and tap Save again."
+    static let notKeptWords = "\(Phone.hereCap) would not keep your answers. Nothing was saved. Free some space and tap Save again."
     /// After a send: is the map to be asked for again? Only when the Hub took something (it holds new work now).
     static func mapAgain(_ tally: DotTally) -> Bool { tally.saved > 0 }
 
@@ -339,7 +339,7 @@ extension DotWork {
     /// The strip's line while answers wait on this iPad (the review is not opened again until they have gone:
     /// until the Hub has them it would hand the same work over a second time).
     static func waitingLine(_ work: Int, name: String) -> String {
-        work <= 0 ? "" : (name.isEmpty ? "DOT" : name) + ": your answers for " + (work == 1 ? "1 piece of work" : "\(work) pieces of work") + " are kept on this iPad. They send by themselves when there is signal."
+        work <= 0 ? "" : (name.isEmpty ? "DOT" : name) + ": your answers for " + (work == 1 ? "1 piece of work" : "\(work) pieces of work") + " are kept on \(Phone.here). They send by themselves when there is signal."
     }
 
     /// What became of a save, in his words.

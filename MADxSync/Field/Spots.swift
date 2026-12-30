@@ -56,7 +56,7 @@ enum Spots {
     static let colors: [String: String] = ["larvae": "#22d3ee", "pupae": "#fb923c"]
     static let buttonWords = "Larvae / pupae"
     static let howWords = "Move the map until the pin is on the spot."
-    static let notKeptWords = "This iPad would not keep it. Not marked."
+    static let notKeptWords = "\(Phone.hereCap) would not keep it. Not marked."
     static let noteWords = "A mark, like a DOT\u{2019}s. Not a treatment: it colours no source."
     static let backWords = "Take back"
 
