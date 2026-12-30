@@ -90,7 +90,10 @@ struct UnitStrip: View {
     let answer: () -> Void          // he tapped "Check 3 sprays": the truck's day page opens (App 31c)
     let change: () -> Void          // he tapped "Change an answer"
     let openPage: () -> Void        // he tapped "Open the unit's page"
+    var phone = false               // laid out for a phone (Field/Phone.swift): folded until he opens it
+    var dayOpen = false             // ... and the Day Page is open: only what is wrong is shown
 
+    @State private var open = false                 // a phone: he opened all of the strip
     @State private var resetArmed = false
     @State private var resetArmedAt: Date?
 
@@ -98,7 +101,78 @@ struct UnitStrip: View {
 
     var body: some View {
         let plan = UnitStrip.plan(facts)
+        if phone && dayOpen {
+            // The Day Page has the screen. The strip says only what a person has to deal with.
+            if !plan.status.isEmpty && (plan.kind == .bad || plan.kind == .warn || plan.kind == .busy) {
+                statusLine(plan)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(FieldLook.back.ignoresSafeArea(edges: .bottom))
+                    .accessibilityIdentifier("unit-strip")
+            }
+        } else if phone && !open {
+            folded(plan)
+        } else {
+            whole(plan)
+        }
+    }
+
+    /// A PHONE'S STRIP, FOLDED (App 34): where things stand, the one thing to do next, and the unit with its flow
+    /// estimate on one line. A tap on that line opens all of the strip. Nothing he must know is left off it.
+    private func folded(_ plan: StripPlan) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !plan.status.isEmpty { statusLine(plan) }
+            if let words = plan.answer {
+                nextButton(words, id: "strip-answer", tap: answer)
+                if !truckNote.isEmpty { Text(truckNote).font(.system(size: 14)).foregroundColor(FieldLook.quiet).accessibilityIdentifier("strip-note-1") }
+            } else if !dotWork.isEmpty && !dotCheck.isEmpty {
+                nextButton(dotCheck, id: "dot-check", tap: checkDot)
+            } else if let words = plan.send, plan.sendBright {
+                nextButton(words, id: "strip-send", tap: { Task { await units.takeLog() } }).disabled(!plan.sendWorks)
+            }
+            if !dotWork.isEmpty {
+                Text(dotWork).font(.system(size: 14)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("dot-work")
+            }
+            Button(action: { open = true }) {
+                HStack(spacing: 8) {
+                    Text(Phone.stripLine(name: units.unit?.name, totals: units.totals)).font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(units.unit == nil ? FieldLook.quiet : FieldLook.text).lineLimit(2).multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up").font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.go)
+                }
+                .frame(minHeight: 36).contentShape(Rectangle())
+            }
+            .accessibilityLabel(Phone.stripOpenWords)
+            .accessibilityIdentifier("strip-open")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FieldLook.back.ignoresSafeArea(edges: .bottom))
+        .accessibilityIdentifier("unit-strip")
+    }
+
+    private func nextButton(_ words: String, id: String, tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            Text(words).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo).lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 48).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .accessibilityIdentifier(id)
+    }
+
+    /// All of the strip: an iPad's, and a phone's once he has opened it (with a line to fold it again).
+    private func whole(_ plan: StripPlan) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            if phone {
+                Button(action: { open = false }) {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Image(systemName: "chevron.down").font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.go)
+                    }
+                    .frame(minHeight: 28).contentShape(Rectangle())
+                }
+                .accessibilityLabel(Phone.stripFoldWords)
+                .accessibilityIdentifier("strip-fold")
+            }
             if !plan.status.isEmpty { statusLine(plan) }
             if plan.answer != nil || plan.answeredLine != nil { answerRow(plan) }
             unitRow(plan)

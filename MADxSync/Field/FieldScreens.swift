@@ -177,6 +177,12 @@ struct FieldMapScreen: View {
     @State private var addStep: AddStep?             // he is adding a source (Field/AddScreens.swift)
     @State private var addDraft = AddDraft()         // ... what he has put on the map of it so far
     @State private var pendingOpen: String?          // the waiting source whose card is open
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @State private var dayFolded = false             // on a phone: the Day Page's panel is folded to one line and Save (Field/Phone.swift)
+    @State private var signOutAsk = false            // on a phone: "Sign out of the Hub?" is being asked
+
+    /// Is this screen laid out as a phone's (Field/Phone.swift)? An iPad at its full width is not.
+    private var phone: Bool { Phone.isPhone(idiom: UIDevice.current.userInterfaceIdiom, compact: widthClass == .compact) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -227,48 +233,19 @@ struct FieldMapScreen: View {
                                 .accessibilityIdentifier("hint")
                         }
                         Spacer()
-                        if overTaps == nil && !placing && flagStep == nil && addStep == nil && !store.showUnits && store.dotDay == nil && store.dayResult == nil {       // (not on the day page: it is his day, not a place to add things)
-                            toolButton(Adds.buttonWords, id: "add") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; addDraft = AddDraft(); addStep = .place }
-                            toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; flagAt = nil; flagStep = .place }
-                            // He found larvae or pupae and has no DOT in his hand: a mark, anywhere on the map.
-                            Button(action: { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; placeSaid = ""; placing = true }) {
-                                Text(Spots.buttonWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
-                                    .padding(.horizontal, 16).frame(height: 54)
-                                    .background(FieldLook.back.opacity(0.95)).clipShape(Capsule())
-                                    .overlay(Capsule().stroke(FieldLook.line, lineWidth: 1))
+                        // The map's tools, and the way back to where he is. On a phone they stand one over the other.
+                        if phone {
+                            VStack(alignment: .trailing, spacing: 8) {
+                                if toolsShown { toolButtons }
+                                meButton
                             }
-                            .accessibilityIdentifier("mark")
+                        } else {
+                            if toolsShown { toolButtons }
+                            meButton
                         }
-                        Button(action: { following = true; toMe += 1 }) {
-                            // Filled: the map is following him. Hollow: he dragged it away, and one tap brings it back.
-                            Image(systemName: following ? "location.fill" : "location").font(.system(size: 22, weight: .bold))
-                                .foregroundColor(following ? FieldLook.onGo : FieldLook.go)
-                                .frame(width: 54, height: 54).background(following ? FieldLook.go : FieldLook.back.opacity(0.95)).clipShape(Circle())
-                                .overlay(Circle().stroke(FieldLook.go, lineWidth: following ? 0 : 2))
-                        }
-                        .accessibilityLabel(following ? Follow.onWords : Follow.offWords)
-                        .accessibilityIdentifier("to-me")
                     }
                     .padding(.horizontal, 12)
-                    if let drains = overTaps {
-                        overStrip(drains)
-                    } else if placing {
-                        placeStrip
-                    } else if toolOpen {
-                        toolPanel
-                    } else if let spot = store.spots.first(where: { $0.id == spotOpen }) {
-                        spotCard(spot)
-                    } else if store.showUnits {
-                        FieldUnitsSheet(store: store)
-                    } else if sheet == .answered && !store.answers.isEmpty {
-                        AnsweredSheet(store: store, close: { sheet = nil })
-                    } else if !store.card.isEmpty {
-                        SourceCard(lines: store.card, history: store.history, tap: store.pickedTap, who: store.tapWho,
-                                   mark: { what in store.mark(what) }, back: { tap in store.takeBack(tap) },
-                                   chat: store.chatCard, say: { words in store.say(chat: words) }, clear: { line in await store.clear(chat: line) },
-                                   close: { store.picked = nil })
-                            .id(store.picked)          // another source: its card starts closed to marking
-                    }
+                    bottomPanel
                 }
                 .padding(.bottom, 10)
             }
@@ -281,7 +258,22 @@ struct FieldMapScreen: View {
                       // (App 31c) A truck's sprays are checked on its day page: the only way since the list review came out.
                       answer: { if store.openTruckDay() { store.picked = nil; sheet = nil } },
                       change: { store.picked = nil; sheet = (sheet == .answered ? nil : .answered) },
-                      openPage: { units.pageOpen = true })
+                      openPage: { units.pageOpen = true },
+                      phone: phone, dayOpen: store.dotDay != nil || store.dayResult != nil)
+        }
+        // A phone: the Day Page's panel opens when he taps a number, and a day opened afresh is not folded.
+        .onChange(of: store.dotDayPicked) { _, now in if !now.isEmpty { dayFolded = false } }
+        .onChange(of: store.dotDay == nil) { _, closed in if closed { dayFolded = false } }
+        // A phone: his name and his units are a screen of their own (it scrolls, and the keyboard cannot shut him out).
+        // The first time, before he has said who he is, it cannot be put away unanswered.
+        .sheet(isPresented: Binding(get: { phone && store.showUnits }, set: { if !$0 { store.showUnits = false } })) {
+            FieldUnitsSheet(store: store, phone: true)
+                .presentationDetents([.large])
+                .interactiveDismissDisabled(store.myUnits == nil || store.myName.isEmpty)
+        }
+        .alert(Phone.signOutAsk, isPresented: $signOutAsk) {
+            Button(Phone.signOutWords, role: .destructive) { store.signOut() }
+            Button(Phone.signOutNo, role: .cancel) { }
         }
         .onAppear { units.start(); count() }
         .onDisappear { units.stop() }
@@ -368,6 +360,69 @@ struct FieldMapScreen: View {
 
     // MARK: - Larvae and pupae marks, and a day's drains on the map (kept out of `body`, which is long enough)
 
+    /// What stands at the foot of the map: a strip, a card or a panel, one at a time. (A piece of its own, out of
+    /// `body`: see dayOpen.)
+    @ViewBuilder private var bottomPanel: some View {
+        if let drains = overTaps {
+            overStrip(drains)
+        } else if placing {
+            placeStrip
+        } else if toolOpen {
+            toolPanel
+        } else if let spot = store.spots.first(where: { $0.id == spotOpen }) {
+            spotCard(spot)
+        } else if store.showUnits && !phone {
+            FieldUnitsSheet(store: store)
+        } else if sheet == .answered && !store.answers.isEmpty {
+            AnsweredSheet(store: store, close: { sheet = nil })
+        } else if !store.card.isEmpty {
+            if phone {
+                // (A phone: the card is as tall as what is on it, up to half the screen. Past that it scrolls.)
+                ScrollView { sourceCard }
+                    .frame(maxHeight: UIScreen.main.bounds.height * Phone.cardShare)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                sourceCard
+            }
+        }
+    }
+
+    /// A source's card.
+    private var sourceCard: some View {
+        SourceCard(lines: store.card, history: store.history, tap: store.pickedTap, who: store.tapWho,
+                   mark: { what in store.mark(what) }, back: { tap in store.takeBack(tap) },
+                   chat: store.chatCard, say: { words in store.say(chat: words) }, clear: { line in await store.clear(chat: line) },
+                   close: { store.picked = nil })
+            .id(store.picked)          // another source: its card starts closed to marking
+    }
+
+    /// Are the map's tools shown? Not on the day page (it is his day, not the map's tools), and not while he is
+    /// using one of them. On a phone they also step aside while any card is open, so the map keeps its room.
+    private var toolsShown: Bool {
+        guard overTaps == nil && !placing && flagStep == nil && addStep == nil && !store.showUnits && store.dotDay == nil && store.dayResult == nil else { return false }
+        if phone && (store.picked != nil || spotOpen != nil || sheet != nil || toolOpen) { return false }
+        return true
+    }
+
+    @ViewBuilder private var toolButtons: some View {
+        toolButton(Adds.buttonWords, id: "add") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; addDraft = AddDraft(); addStep = .place }
+        toolButton(Flags.buttonWords, id: "flag") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; flagAt = nil; flagStep = .place }
+        // He found larvae or pupae and has no DOT in his hand: a mark, anywhere on the map.
+        toolButton(Spots.buttonWords, id: "mark") { store.picked = nil; sheet = nil; spotOpen = nil; flagOpen = nil; pendingOpen = nil; placeSaid = ""; placing = true }
+    }
+
+    private var meButton: some View {
+        Button(action: { following = true; toMe += 1 }) {
+            // Filled: the map is following him. Hollow: he dragged it away, and one tap brings it back.
+            Image(systemName: following ? "location.fill" : "location").font(.system(size: 22, weight: .bold))
+                .foregroundColor(following ? FieldLook.onGo : FieldLook.go)
+                .frame(width: 54, height: 54).background(following ? FieldLook.go : FieldLook.back.opacity(0.95)).clipShape(Circle())
+                .overlay(Circle().stroke(FieldLook.go, lineWidth: following ? 0 : 2))
+        }
+        .accessibilityLabel(following ? Follow.onWords : Follow.offWords)
+        .accessibilityIdentifier("to-me")
+    }
+
     /// The map does not follow the truck while he is placing something on it (the pin is the middle of the map),
     /// while a card is open on a thing he tapped, or while the map is showing him what a question is about.
     /// It follows again by itself when that is over (Field/Follow.swift).
@@ -421,94 +476,188 @@ struct FieldMapScreen: View {
 
     /// THE DAY PAGE's panel (Apps 26 and 27): the day and its counts in one line, and the card of the piece of work
     /// he tapped: what it was, where it stands, and what he can do with it. Kept short: the map is the page.
+    /// ON A PHONE (App 34) the panel has a handle: a tap or a pull folds it to one line and Save, so the map is nearly
+    /// the whole screen, and opens it again. It never folds by itself; it opens when he taps a number.
     @ViewBuilder private func dayPanel(_ page: DotDayPage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if phone { dayHandle }
+            if phone && dayFolded { dayFoldedRow(page) } else { dayOpen(page) }
+        }
+        .padding(.horizontal, 12).padding(.bottom, 12).padding(.top, phone ? 4 : 12).frame(maxWidth: 860, alignment: .leading)
+        .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+        .padding(.horizontal, phone ? 6 : 12)
+    }
+
+    private var dayHandle: some View {
+        Button(action: { dayFolded.toggle() }) {
+            HStack(spacing: 8) {
+                Capsule().fill(FieldLook.quiet).frame(width: 44, height: 5)
+                Image(systemName: dayFolded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .bold)).foregroundColor(FieldLook.quiet)
+            }
+            .frame(maxWidth: .infinity, minHeight: 26).contentShape(Rectangle())
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { pull in
+            if pull.translation.height > 12 { dayFolded = true } else if pull.translation.height < -12 { dayFolded = false }
+        })
+        .accessibilityLabel(dayFolded ? Phone.openWords : Phone.foldWords)
+        .accessibilityIdentifier("day-handle")
+    }
+
+    /// The panel folded: the day, what is still his to sort, Save and Close.
+    private func dayFoldedRow(_ page: DotDayPage) -> some View {
+        let counts = store.dayCounts ?? page.counts
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(DotWork.dayTitle(page)).font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
+                if !Phone.sortWords(counts).isEmpty {
+                    Text(Phone.sortWords(counts)).font(.system(size: 14, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Button(action: { store.daySaveOpen() }) {
+                Text(store.dotSaving ? DotWork.savingWords : Phone.saveWords).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo)
+                    .padding(.horizontal, 18).frame(minHeight: 50).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .disabled(store.dotSaving)
+            .accessibilityIdentifier("day-save")
+            Button(action: { store.dotHideMap() }) {
+                Text(DotWork.dayCloseWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+                    .padding(.horizontal, 14).frame(minHeight: 50).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+            }
+            .accessibilityIdentifier("day-close")
+        }
+        .accessibilityIdentifier("day-folded")
+    }
+
+    /// The panel, open. EACH PART IS A PIECE OF ITS OWN (App 34c), and the card is handed over with its kind put away
+    /// (AnyView). As one piece, the kind of this screen was nested so deep that working it out ran the phone out
+    /// of room and the app stopped dead when the Day Page opened. Keep the pieces small: do not join them again.
+    private func dayOpen(_ page: DotDayPage) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             // (App 29h) THE PANEL IS WIDE AND LOW, so the map keeps its room: the title and the counts share a row, the days
             // share a row, and a card's buttons sit side by side.
             // (App 29i) Every row here WRAPS (FlowRow): side by side on an iPad, and on a phone what does not fit goes
             // to the next line at its full size.
-            FlowRow(spacing: 14, lineSpacing: 4) {
-                Text(DotWork.dayTitle(page)).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
-                ForEach(DotWork.dayCounts(store.dayCounts ?? page.counts)) { count in
-                    HStack(spacing: 6) {
-                        Circle().fill(Color(uiColor: HubColor.ui(count.state.color))).frame(width: 14, height: 14)
-                        Text(count.words).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                }
-            }
-            .accessibilityIdentifier("day-counts")
-            if page.days.count > 1 {
-                FlowRow(spacing: 8, lineSpacing: 6) {
-                    Text(DotWork.dayManyWords(page)).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(2).minimumScaleFactor(0.8)
-                        .frame(minHeight: 40).accessibilityIdentifier("day-many")
-                    ForEach(page.days) { day in
-                        Button(action: { store.openDayTab(day.key) }) {
-                            Text(day.label + " \u{00B7} \(day.count)").font(.system(size: 15, weight: .bold))
-                                .foregroundColor(day.key == page.key ? FieldLook.onGo : FieldLook.text).lineLimit(1)
-                                .padding(.horizontal, 12).frame(minHeight: 40)
-                                .background(day.key == page.key ? FieldLook.go : Color.clear).clipShape(Capsule())
-                                .overlay(Capsule().stroke(FieldLook.line, lineWidth: day.key == page.key ? 0 : 1))
-                        }
-                        .accessibilityIdentifier("day-tab-" + day.key)
-                    }
-                }
-            }
-            // A slot the DOT used that day with no product yet: he names it here, once, for all the work in it.
-            ForEach(page.unnamed ?? []) { slot in
-                Menu {
-                    ForEach(page.products ?? []) { product in Button(product.name) { store.dayName(slot: slot.key, product: product.id) } }
-                } label: {
-                    Text(DotWork.daySlotWords(slot)).font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.bad)
-                        .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.bad, lineWidth: 1.5))
-                }
-                .accessibilityIdentifier("day-slot-" + slot.key)
-            }
-            if !DotWork.dayMissing(page).isEmpty {
-                Text(DotWork.dayMissing(page)).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("day-missing")
-            }
-            if !store.dotAllSaid.isEmpty {
-                Text(store.dotAllSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
-            } else if let item = store.dayItem {
-                dayCard(item)
-            } else {
-                Text(DotWork.dayHint).font(.system(size: 15)).foregroundColor(FieldLook.quiet)
-            }
-            HStack(spacing: 10) {
-                // THE SAVE BUTTON SAYS WHAT HE IS SIGNING: "Save: 20 on a source, 9 not on a source".
-                // (App 29f) It opens the save screen: the day's totals, and a loud warning for a treatment with no amount.
-                Button(action: { store.daySaveOpen() }) {
-                    Text(store.dotSaving ? DotWork.savingWords : DotWork.daySaveWords(store.dayCounts ?? page.counts))
-                        .font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo).lineLimit(2).minimumScaleFactor(0.75).multilineTextAlignment(.center)
-                        .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-                .disabled(store.dotSaving)
-                .accessibilityIdentifier("day-save")
-                Button(action: { store.dotHideMap() }) {
-                    Text(DotWork.dayCloseWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
-                        .padding(.horizontal, 20).frame(minHeight: 52).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
-                }
-                .accessibilityIdentifier("day-close")
-            }
-            FlowRow(spacing: 24, lineSpacing: 0) {
-                // "START THIS DAY OVER" (App 29g): only when something of his is on this day. It asks first.
-                if store.dayHasMine {
-                    Button(action: { dayOverAsk = true }) {
-                        Text(DotWork.dayOverWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.bad).underline().frame(minHeight: 32)
-                    }
-                    .accessibilityIdentifier("day-over")
-                    .alert(DotWork.dayOverTitle(page), isPresented: $dayOverAsk) {
-                        Button(DotWork.dayOverYes, role: .destructive) { store.dayStartOver() }
-                        Button(DotWork.dayOverNo, role: .cancel) { }
-                    } message: { Text(DotWork.dayOverText) }
+            dayHead(page)
+            dayDays(page)
+            daySlots(page)
+            dayMiddle
+            daySaveRow(page)
+            dayOverRow(page)
+        }
+    }
+
+    /// The day and its counts.
+    private func dayHead(_ page: DotDayPage) -> some View {
+        FlowRow(spacing: 14, lineSpacing: 4) {
+            Text(DotWork.dayTitle(page)).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
+            ForEach(DotWork.dayCounts(store.dayCounts ?? page.counts)) { count in
+                HStack(spacing: 6) {
+                    Circle().fill(Color(uiColor: HubColor.ui(count.state.color))).frame(width: 14, height: 14)
+                    Text(count.words).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
         }
-        .padding(12).frame(maxWidth: 860, alignment: .leading)
-        .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
-        .padding(.horizontal, 12)
+        .accessibilityIdentifier("day-counts")
+    }
+
+    /// The days he can open, when there is more than one.
+    @ViewBuilder private func dayDays(_ page: DotDayPage) -> some View {
+        if page.days.count > 1 {
+            if phone {
+                // (A phone: the days are ONE row he slides sideways, however many there are.)
+                Text(DotWork.dayManyWords(page)).font(.system(size: 14, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("day-many")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) { ForEach(page.days) { day in dayTab(day, on: day.key == page.key) } }
+                }
+            } else {
+                FlowRow(spacing: 8, lineSpacing: 6) {
+                    Text(DotWork.dayManyWords(page)).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(2).minimumScaleFactor(0.8)
+                        .frame(minHeight: 40).accessibilityIdentifier("day-many")
+                    ForEach(page.days) { day in dayTab(day, on: day.key == page.key) }
+                }
+            }
+        }
+    }
+
+    /// What is missing before the day can be saved: a slot with no product named, and what the page says of it.
+    @ViewBuilder private func daySlots(_ page: DotDayPage) -> some View {
+        // A slot the DOT used that day with no product yet: he names it here, once, for all the work in it.
+        ForEach(page.unnamed ?? []) { slot in
+            Menu {
+                ForEach(page.products ?? []) { product in Button(product.name) { store.dayName(slot: slot.key, product: product.id) } }
+            } label: {
+                Text(DotWork.daySlotWords(slot)).font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.bad)
+                    .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.bad, lineWidth: 1.5))
+            }
+            .accessibilityIdentifier("day-slot-" + slot.key)
+        }
+        if !DotWork.dayMissing(page).isEmpty {
+            Text(DotWork.dayMissing(page)).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("day-missing")
+        }
+    }
+
+    /// The card of the piece of work he tapped, or what to do to get one.
+    @ViewBuilder private var dayMiddle: some View {
+        if !store.dotAllSaid.isEmpty {
+            Text(store.dotAllSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
+        } else if let item = store.dayItem {
+            AnyView(dayCard(item))
+        } else {
+            Text(DotWork.dayHint).font(.system(size: 15)).foregroundColor(FieldLook.quiet)
+        }
+    }
+
+    /// Save and Close.
+    private func daySaveRow(_ page: DotDayPage) -> some View {
+        HStack(spacing: 10) {
+            // THE SAVE BUTTON SAYS WHAT HE IS SIGNING: "Save: 20 on a source, 9 not on a source".
+            // (App 29f) It opens the save screen: the day's totals, and a loud warning for a treatment with no amount.
+            Button(action: { store.daySaveOpen() }) {
+                Text(store.dotSaving ? DotWork.savingWords : DotWork.daySaveWords(store.dayCounts ?? page.counts))
+                    .font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo).lineLimit(2).minimumScaleFactor(0.75).multilineTextAlignment(.center)
+                    .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .disabled(store.dotSaving)
+            .accessibilityIdentifier("day-save")
+            Button(action: { store.dotHideMap() }) {
+                Text(DotWork.dayCloseWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
+                    .padding(.horizontal, 20).frame(minHeight: 52).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+            }
+            .accessibilityIdentifier("day-close")
+        }
+    }
+
+    private func dayOverRow(_ page: DotDayPage) -> some View {
+        FlowRow(spacing: 24, lineSpacing: 0) {
+            // "START THIS DAY OVER" (App 29g): only when something of his is on this day. It asks first.
+            if store.dayHasMine {
+                Button(action: { dayOverAsk = true }) {
+                    Text(DotWork.dayOverWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.bad).underline().frame(minHeight: 32)
+                }
+                .accessibilityIdentifier("day-over")
+                .alert(DotWork.dayOverTitle(page), isPresented: $dayOverAsk) {
+                    Button(DotWork.dayOverYes, role: .destructive) { store.dayStartOver() }
+                    Button(DotWork.dayOverNo, role: .cancel) { }
+                } message: { Text(DotWork.dayOverText) }
+            }
+        }
+    }
+
+    /// One day of the page's days: the one open is bright.
+    private func dayTab(_ day: DotDayTab, on: Bool) -> some View {
+        Button(action: { store.openDayTab(day.key) }) {
+            Text(day.label + " \u{00B7} \(day.count)").font(.system(size: 15, weight: .bold))
+                .foregroundColor(on ? FieldLook.onGo : FieldLook.text).lineLimit(1)
+                .padding(.horizontal, 12).frame(minHeight: 40)
+                .background(on ? FieldLook.go : Color.clear).clipShape(Capsule())
+                .overlay(Capsule().stroke(FieldLook.line, lineWidth: on ? 0 : 1))
+        }
+        .accessibilityIdentifier("day-tab-" + day.key)
     }
 
     /// The piece of work he tapped: what it was, where it stands, and what he can do with it.
@@ -622,10 +771,11 @@ struct FieldMapScreen: View {
     }
 
     @ViewBuilder private var toolPanel: some View {
+        // (Each with its kind put away: see dayOpen.)
         if let result = store.dayResult {
-            dayResultPanel(result)
+            AnyView(dayResultPanel(result))
         } else if let page = store.dotDay {
-            dayPanel(page)
+            AnyView(dayPanel(page))
         } else if addStep != nil {
             AddFlow(store: store, step: $addStep, draft: $addDraft)
         } else if flagStep != nil {
@@ -650,8 +800,8 @@ struct FieldMapScreen: View {
 
     private func toolButton(_ words: String, id: String, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) {
-            Text(words).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
-                .padding(.horizontal, 16).frame(height: 54)
+            Text(words).font(.system(size: phone ? 15 : 16, weight: .bold)).foregroundColor(FieldLook.text)
+                .padding(.horizontal, phone ? 14 : 16).frame(height: phone ? 46 : 54)
                 .background(FieldLook.back.opacity(0.95)).clipShape(Capsule())
                 .overlay(Capsule().stroke(FieldLook.line, lineWidth: 1))
         }
@@ -806,7 +956,35 @@ struct FieldMapScreen: View {
         store.dotDay != nil && !store.dotDayPicked.isEmpty ? [store.dotDayPicked] : []
     }
 
-    private var top: some View {
+    @ViewBuilder private var top: some View { if phone { phoneTop } else { wideTop } }
+
+    /// A phone's top bar: one line. His units and Sign out are in the menu at its end; signing out asks first.
+    private var phoneTop: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(store.picture?.district ?? "").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1)
+                    .accessibilityIdentifier("district")
+                Text(store.statusWords).font(.system(size: 13)).foregroundColor(store.reach == .ok || store.reach == .loading ? FieldLook.quiet : FieldLook.bad).lineLimit(1)
+                    .accessibilityIdentifier("status")
+            }
+            Spacer(minLength: 4)
+            Menu {
+                if store.myUnits != nil {
+                    Button(Phone.unitsWords(store.myUnitsWords)) { store.picked = nil; store.showUnits = true }
+                }
+                Button(Phone.signOutWords, role: .destructive) { signOutAsk = true }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.text)
+                    .frame(width: 44, height: 36).overlay(RoundedRectangle(cornerRadius: 8).stroke(FieldLook.line, lineWidth: 1))
+            }
+            .accessibilityLabel(Phone.menuWords)
+            .accessibilityIdentifier("phone-menu")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .background(FieldLook.back)
+    }
+
+    private var wideTop: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(store.picture?.district ?? "").font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text)
@@ -867,13 +1045,63 @@ struct FieldUnitsSheet: View {
     @State private var picked: Set<String> = []
     @State private var none = false
     @State private var said = ""
+    var phone = false                     // a phone: this is a screen of its own that scrolls (Field/Phone.swift)
+    @FocusState private var typing: Bool  // the keyboard is up for his name
 
+    /// ON A PHONE (App 34b) this is a screen of its own, and it scrolls: with the keyboard up for his name, the list
+    /// of units used to be squeezed to nothing, and Done could not be reached. The keyboard goes away when he taps
+    /// its "done" key, a unit, or Done, or pulls the screen down.
     var body: some View {
+        if phone {
+            ScrollView { form.padding(16) }
+                .scrollDismissesKeyboard(.interactively)
+                .background(FieldLook.back.ignoresSafeArea())
+                .onAppear(perform: fill)
+        } else {
+            form
+                .padding(16)
+                .frame(maxWidth: 520)
+                .background(FieldLook.back)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
+                .padding(.horizontal, 12)
+                .onAppear(perform: fill)
+        }
+    }
+
+    /// What he chose before, if anything.
+    private func fill() {
+        name = store.myName
+        picked = Set(store.myUnits ?? [])
+        none = store.myUnits != nil && (store.myUnits ?? []).isEmpty
+    }
+
+    /// The units to pick from, and "No unit today".
+    private var unitRows: some View {
+        VStack(spacing: 6) {
+            ForEach(store.units) { unit in
+                row(unit.name, unit.kindWord, on: picked.contains(unit.serial)) {
+                    if picked.contains(unit.serial) { picked.remove(unit.serial) } else { picked.insert(unit.serial) }
+                    none = false; said = ""; typing = false
+                }
+            }
+            row(FieldStore.noUnit, "", on: none) {
+                none.toggle()
+                if none { picked.removeAll() }
+                said = ""; typing = false
+            }
+        }
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Your name").font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
             TextField("First and last name", text: $name)
                 .textContentType(.name)
                 .autocorrectionDisabled(true)
+                .focused($typing)
+                .submitLabel(.done)
+                .onSubmit { typing = false }
                 .modifier(FieldBox())
                 .accessibilityIdentifier("units-name")
             Text("Typed once. It goes with what you mark, so the office and your own list know it is yours.")
@@ -883,23 +1111,10 @@ struct FieldUnitsSheet: View {
                 Text(store.unitsAnswered ? "The office has not added any units yet." : "The list of units has not loaded. Get signal and open this again.")
                     .font(.system(size: 15)).foregroundColor(FieldLook.quiet)
             }
-            ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(store.units) { unit in
-                        row(unit.name, unit.kindWord, on: picked.contains(unit.serial)) {
-                            if picked.contains(unit.serial) { picked.remove(unit.serial) } else { picked.insert(unit.serial) }
-                            none = false; said = ""
-                        }
-                    }
-                    row(FieldStore.noUnit, "", on: none) {
-                        none.toggle()
-                        if none { picked.removeAll() }
-                        said = ""
-                    }
-                }
-            }
-            .frame(maxHeight: 260)
-            Text("Kept on this iPad until you change it.").font(.system(size: 13)).foregroundColor(FieldLook.quiet)
+            // (A phone's screen scrolls as a whole. An iPad's panel is over the map: its list scrolls, and is never
+            //  squeezed to nothing by the keyboard.)
+            if phone { unitRows } else { ScrollView { unitRows }.frame(minHeight: 110, maxHeight: 260) }
+            Text(phone ? Phone.unitsKeptWords : "Kept on this iPad until you change it.").font(.system(size: 13)).foregroundColor(FieldLook.quiet)
             if !said.isEmpty {
                 Text(said).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).accessibilityIdentifier("units-said")
             }
@@ -910,17 +1125,6 @@ struct FieldUnitsSheet: View {
                 }
                 .accessibilityIdentifier("units-cancel")
             }
-        }
-        .padding(16)
-        .frame(maxWidth: 520)
-        .background(FieldLook.back)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
-        .padding(.horizontal, 12)
-        .onAppear {
-            name = store.myName
-            picked = Set(store.myUnits ?? [])
-            none = store.myUnits != nil && (store.myUnits ?? []).isEmpty
         }
     }
 
@@ -939,6 +1143,7 @@ struct FieldUnitsSheet: View {
     }
 
     private func done() {
+        typing = false
         said = store.saveUnits(name: name, serials: picked, none: none) ?? ""
     }
 }
