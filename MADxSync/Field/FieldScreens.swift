@@ -263,7 +263,7 @@ struct FieldMapScreen: View {
                     } else if sheet == .answered && !store.answers.isEmpty {
                         AnsweredSheet(store: store, close: { sheet = nil })
                     } else if !store.card.isEmpty {
-                        SourceCard(lines: store.card, tap: store.pickedTap, who: store.tapWho,
+                        SourceCard(lines: store.card, history: store.history, tap: store.pickedTap, who: store.tapWho,
                                    mark: { what in store.mark(what) }, back: { tap in store.takeBack(tap) },
                                    chat: store.chatCard, say: { words in store.say(chat: words) }, clear: { line in await store.clear(chat: line) },
                                    close: { store.picked = nil })
@@ -947,6 +947,7 @@ struct FieldUnitsSheet: View {
 
 struct SourceCard: View {
     let lines: [CardLine]
+    let history: HistoryCard              // its treatments, a day at a time: the Hub's own card (Field/History.swift)
     let tap: FieldTap?                    // the mark standing on this source, if he made one
     let who: String                       // who is marking: his name and his units
     let mark: (String) -> Bool            // he said Treated or Observed. False: it was not kept
@@ -961,8 +962,11 @@ struct SourceCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
+                // Its treatments stand straight under "Last" (under the state, for a source never treated), as on the field page.
+                let after = lines.contains { $0.cls == "last" } ? "last" : "state"
                 ForEach(lines) { line in
                     row(line)
+                    if line.cls == after && !history.isEmpty { HistoryPanel(card: history) }
                 }
                 markBox
                 // LAST on the card: what the techs wrote to one another about it.
@@ -1044,14 +1048,102 @@ struct SourceCard: View {
                 RoundedRectangle(cornerRadius: 2).fill(Color(uiColor: HubColor.ui(line.color))).frame(width: 6, height: 22)
                 Text(line.text).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
             }
-        } else if line.cls == "total" {
-            // The total put on it at its last treatment (the Hub adds it up): the line he came back to read.
-            Text(line.text).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("card-total")
         } else if !line.label.isEmpty {
             Text(SourceCard.labelled(line)).foregroundColor(FieldLook.text)
         } else {
-            Text(line.text).font(.system(size: 15)).foregroundColor(line.cls == "sub" || line.cls == "facts" || line.cls == "shared" ? FieldLook.quiet : FieldLook.text)
+            Text(line.text).font(.system(size: 15)).foregroundColor(line.cls == "sub" || line.cls == "facts" ? FieldLook.quiet : FieldLook.text)
         }
+    }
+}
+
+// MARK: - The source's treatments, a day at a time (Field/History.swift)
+
+/// The Hub's own card, drawn from the model the Hub's own file made: the app chooses no word and no order here, only
+/// how each kind of part looks. Every amount is bright green, every problem amber and bold, the rest quiet.
+/// Every day starts shut, with its amounts in its heading; a tap on a day opens it.
+struct HistoryPanel: View {
+    let card: HistoryCard
+    @State private var open: Set<String> = []
+
+    static let amount = Color(red: 0x39 / 255, green: 1, blue: 0x14 / 255)
+    static let warn = Color(red: 1, green: 0xa7 / 255, blue: 0x26 / 255)
+    static let treatment = Color(red: 0x4c / 255, green: 0xaf / 255, blue: 0x50 / 255)
+
+    /// One row's parts, side by side with one space between them, each in its own look.
+    static func words(_ spans: [HistorySpan], kind: String) -> AttributedString {
+        var out = AttributedString()
+        for (i, span) in spans.enumerated() {
+            var part = AttributedString((i == 0 ? "" : " ") + span.t)
+            switch span.r {
+            case "amount": part.font = .system(size: 18, weight: .bold); part.foregroundColor = amount
+            case "warn": part.font = .system(size: 15, weight: .bold); part.foregroundColor = warn
+            case "strong": part.font = .system(size: 15, weight: .bold); part.foregroundColor = FieldLook.text
+            case "kind": part.font = .system(size: 15, weight: .bold); part.foregroundColor = kind == "observed" ? warn : treatment
+            case "quiet": part.font = .system(size: 14); part.foregroundColor = FieldLook.quiet
+            default: part.font = .system(size: 15); part.foregroundColor = FieldLook.text
+            }
+            out.append(part)
+        }
+        return out
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !card.note.isEmpty {
+                Text(card.note).font(.system(size: 14)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("history-note")
+            }
+            ForEach(card.days) { day in
+                dayView(day)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FieldLook.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityIdentifier("history")
+    }
+
+    @ViewBuilder
+    private func rows(_ rows: [HistoryRow], kind: String) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            Text(HistoryPanel.words(row.spans, kind: kind)).fixedSize(horizontal: false, vertical: true)
+                .shadow(color: row.spans.contains { $0.r == "amount" } ? HistoryPanel.amount.opacity(0.45) : .clear, radius: 4)
+                .padding(.leading, row.inset ? 10 : 0)
+        }
+    }
+
+    private func quiet(_ text: String, inset: Bool) -> some View {
+        Text(text).font(.system(size: 14)).foregroundColor(FieldLook.quiet).fixedSize(horizontal: false, vertical: true).padding(.leading, inset ? 10 : 0)
+    }
+
+    private func dayView(_ day: HistoryDay) -> some View {
+        let isOpen = open.contains(day.day)
+        return VStack(alignment: .leading, spacing: 3) {
+            Button(action: { if isOpen { open.remove(day.day) } else { open.insert(day.day) } }) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.system(size: 12, weight: .bold)).foregroundColor(FieldLook.quiet).padding(.top, 4)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(HistoryPanel.words(day.head, kind: day.kind)).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                        rows(day.total, kind: day.kind)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("history-day-" + day.day)
+            if isOpen {
+                ForEach(Array(day.units.enumerated()), id: \.offset) { _, unit in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(HistoryPanel.words(unit.head, kind: day.kind)).fixedSize(horizontal: false, vertical: true)
+                        rows(unit.rows, kind: day.kind)
+                        ForEach(Array(unit.each.enumerated()), id: \.offset) { _, line in quiet(line, inset: true) }
+                        ForEach(Array((unit.more + unit.notes).enumerated()), id: \.offset) { _, line in quiet(line, inset: false) }
+                    }
+                    .padding(.leading, 18).padding(.top, 3)
+                }
+            }
+        }
+        .padding(.vertical, 3)
     }
 }

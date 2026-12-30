@@ -5,6 +5,8 @@
 // cycle is, or what shape it is drawn as. The Hub's own files decide, the same five files
 // the field page loads, run here inside the iPad:
 //     config.js  utils.js  sourceWords.js  sourceNotes.js  fieldMap.js
+// and, for a source's treatments on its card (App 32), the two the Hub and the field page draw that card with:
+//     reportNumbers.js  sourceHistory.js
 // This file only carries the question in and the answer out. It is the app's own file.
 //
 // IN:   what the Hub's doors answered, as text: field_status(), and field_sources() for
@@ -12,8 +14,8 @@
 // OUT:  text the app can read: every source with its shape and its colour, and the lines
 //       of the card for one source.
 //
-// TWIN (the Hub's BUILD_RULES.md, "Code that exists twice"): cardLines, stateLine, lastLine,
-// sizeText, amountText, totalLine and sharedLine below say the same words, in the same order,
+// TWIN (the Hub's BUILD_RULES.md, "Code that exists twice"): cardLines, stateLine, lastLine
+// and sizeText below say the same words, in the same order,
 // as the functions of the same names in the Hub's js/fieldPage.js. The field page's file is not carried here (it is the
 // whole page: buttons, taps, chat). MADxSyncTests/FieldBookTests.swift holds these words to
 // what the field page said on the day this was written.
@@ -46,23 +48,6 @@ var MADxField = (function () {
         var day = new Date(item.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
         return 'Last: ' + day + (how ? ', ' + how : '') + (item.observed ? ' (observed)' : '');
     }
-    // THE TOTAL PUT ON THE SOURCE AT ITS LAST TREATMENT (Hub 429): one line, however many sprays it took.
-    // The Hub adds it up (field_status().last[].sum) from what the unit measured and a tech said Yes to.
-    // Nothing is worked out here.
-    function amountText(n) { var v = Number(n); return isFinite(v) && v > 0 ? v.toFixed(2) : ''; }
-    function totalLine(item) {
-        var t = item.sum; if (!t || !(Number(t.n) > 0)) return '';
-        var gal = amountText(t.gal), oz = amountText(t.oz), name = function (v) { return v != null && String(v).trim() !== '' ? String(v).trim() : ''; };
-        var parts = [gal ? gal + ' gal' : '', oz ? (name(t.chem) ? name(t.chem) + ' ' : '') + oz + ' oz' : name(t.chem), name(t.oil) ? 'oil line: ' + name(t.oil) : ''].filter(function (x) { return x; });
-        if (parts.length === 0) return '';
-        return 'Total (' + (Number(t.n) === 1 ? '1 spray' : Number(t.n) + ' sprays') + '): ' + parts.join(' \u00b7 ');
-    }
-    // A spray a tech put on two sources is counted whole on each (nobody measured the split): the card says so.
-    function sharedLine(item) {
-        var t = item.sum, k = t ? Number(t.shared) : 0; if (!(k > 0) || !totalLine(item)) return '';
-        if (Number(t.n) === 1) return 'This spray was also put on another source.';
-        return k === 1 ? '1 of them was also put on another source.' : k + ' of them were also put on another source.';
-    }
     function sizeText(kind, s) {
         var acres = Number(s.acres), feet = Number(s.length_ft);
         if (kind === 'polyline' && feet > 0) return Math.round(feet).toLocaleString('en-US') + ' ft';
@@ -76,8 +61,6 @@ var MADxField = (function () {
             { cls: 'sub', text: join([SourceWords.one(kind), sizeText(kind, s)]) },
             { cls: 'state', text: stateLine(item), color: item.color },
             { cls: 'last', text: lastLine(item) },
-            { cls: 'total', text: totalLine(item) },
-            { cls: 'shared', text: sharedLine(item) },
             { cls: 'facts', text: kind === 'sd' ? join([s.type, s.jurisdiction]) : join([s.habitat, s.priority, s.use_type]) },
             { cls: 'text', label: 'Location', text: has(s.description) ? String(s.description).trim() : '' },
             { cls: 'text', label: 'Access', text: has(s.access_desc) ? String(s.access_desc).trim() : '' },
@@ -173,6 +156,24 @@ var MADxField = (function () {
             var item = items[n];
             if (!item) return '';
             return JSON.stringify({ lines: cardLines(FieldMap.describe(item)) });
+        },
+        // THE SOURCE'S TREATMENTS, A DAY AT A TIME: THE HUB'S OWN CARD (App 32; the Hub's BUILD_RULES.md, "A treatment is
+        // one source, one day"). The Hub's own file makes it (sourceHistory.js), from the lines the Hub's door handed
+        // over for this source (field_source_history), as text. A typed amount is read through the district's product
+        // list by the Operations Report's own code (reportNumbers.js), as on the Hub and the field page.
+        //   linesText: the door's lines.   productsText: the district's products, [{ id, label, unit }], or '' when not known.
+        // OUT: the card as a model (SourceHistory.model): what is said, its order and its emphasis. The app only draws it.
+        history: function (linesText, productsText) {
+            var lines = JSON.parse(linesText), products = productsText ? JSON.parse(productsText) : null, look = {};
+            if (Array.isArray(products) && products.length) {
+                Utils._productsCache = products.map(function (p) { return { id: p.id, name: p.label, code: null, aka: [], active: true, unit: p.unit || null }; });
+                var index = ReportNumbers._productIndex();
+                look.listed = function (name, amount, unit) {
+                    var got = ReportNumbers._clean([{ chemical: name, dose_value: amount, dose_unit: unit }], index)[0];
+                    return got ? { name: got.name, amount: got.amount, unit: got.unit, converted: got.converted } : null;
+                };
+            }
+            return JSON.stringify(SourceHistory.model(SourceHistory.days(Array.isArray(lines) ? lines : [], look)));
         },
         count: function () { return items.length; },
         // The sources as they were taken in, for the review's bridge (reviewBridge.js.txt). Not for the app.

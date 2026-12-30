@@ -182,7 +182,7 @@ struct CardLine: Identifiable, Equatable {
 final class FieldBook {
 
     /// The files, in the order they are run.
-    static let fileNames = ["config.js", "utils.js", "sourceWords.js", "sourceNotes.js", "fieldMap.js", "fieldBridge.js",
+    static let fileNames = ["config.js", "utils.js", "sourceWords.js", "sourceNotes.js", "fieldMap.js", "reportNumbers.js", "sourceHistory.js", "fieldBridge.js",
                             "unitLines.js", "truckBand.js", "dotReach.js", "sprayReview.js", "reviewBridge.js",
                             "dotReview.js", "dotBridge.js"]
 
@@ -197,7 +197,10 @@ final class FieldBook {
         "fieldMap.js": "c31a35d87eebc1e5e3a0d24230968eab7068533d526b0ea44fd25d5bd56e3dbe",
         "dotReach.js": "03c9711300f4e6cee248754cbc3c2191bf0da7947333f7b06201c2052cb482e5",
         "sprayReview.js": "b70ce4d0092c3e0e9e97c13214e02000dbd1e72c373e86496f450bc4834d4f12",
-        "dotReview.js": "94ed7e146500eaf9bfbb9da8c925cb97094abfbd12c27ec7ac69a8b95f70f0f9"
+        "dotReview.js": "94ed7e146500eaf9bfbb9da8c925cb97094abfbd12c27ec7ac69a8b95f70f0f9",
+        // (App 32, as of Hub 437) The card of a source: the file that draws it, and the report's, for typed amounts.
+        "sourceHistory.js": "33ef25df806610edd222a86f21eb7b233a9d279acb7d43bed83ee500eeb215e7",
+        "reportNumbers.js": "1975506edc96d8e7d0811e37dd3d484a0b5ce3f19475663184402c8369168b4c"
     ]
 
     private let context: JSContext
@@ -317,6 +320,21 @@ final class FieldBook {
                                 text: (raw["text"] as? String) ?? "", color: (raw["color"] as? String) ?? ""))
         }
         return out
+    }
+
+    /// The source's treatments, a day at a time: the Hub's own card, as a model the app draws (Field/History.swift).
+    /// lines: the lines the Hub's door handed over for the source, as text. products: the district's, when known.
+    func history(lines: String, products: [HubProduct]?) throws -> [HistoryDay] {
+        var list = ""
+        if let products = products, !products.isEmpty,
+           let data = try? JSONSerialization.data(withJSONObject: products.map { ["id": $0.id, "label": $0.label, "unit": $0.unit] }) {
+            list = String(data: data, encoding: .utf8) ?? ""
+        }
+        let text = try call("history", [lines, list], doing: "writing the source's treatments")
+        guard let data = text.data(using: .utf8), let days = try? JSONDecoder().decode([HistoryDay].self, from: data) else {
+            throw RuleBook.Failure(words: "The source's treatments could not be read.")
+        }
+        return days
     }
 
     /// Count a truck's sprays from the unit's day files as the iPad read them (oldest first): which touched one

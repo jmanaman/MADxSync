@@ -1,0 +1,890 @@
+// ============================================================================
+// MADx Hub - the numbers for the Operations Report   (written Nov 19 2026)
+// ============================================================================
+//
+// Works out every number the report prints. It draws nothing and reads nothing
+// from the network: it is handed the Hub's rows and gives back plain lists.
+//
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 29 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad for ONE thing: reading a typed amount through the
+// district's product list (_productIndex, _clean), so a source's card says the amount as this report does.
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - It must still LOAD in a bare engine: no window, document or network at the top of the file.
+// The page (the PDF) is a separate file and only prints what this hands it.
+//
+// WHO THE REPORT IS FOR
+//   The district manager or board: what was applied, by whom, on which sources.
+//
+// THE FOUR SECTIONS
+//   1. products   What was applied. One line per product and unit.
+//   2. workers    Who did the work. One line per truck unit, or per
+//                 equipment + operator.
+//   3. sources    Sources treated. One line per source.
+//   4. untied     Applied, but not tied to a source, with the reason; and the
+//                 same again as one line for each piece of work (untied.jobs).
+//
+// THE RULE THAT HOLDS IT TOGETHER
+//   For every product:   applied  =  tied to a source  +  not tied.
+//   Every amount that left a nozzle or a hand is in section 1, and is in
+//   section 3 or section 4, never both and never neither. build() checks this
+//   on its own output every time (see .check) and the tests hold it in place.
+//
+// WHAT MAKES A SOURCE "TREATED"
+//   Only a person. The same rule the map uses to turn a source green:
+//     * a treatment entered in the app ON that source
+//     * a tech's Yes for that source in the review after a truck upload
+//     * a tech's Yes for that source in the review after a DOT upload
+//   NOTHING IS GUESSED. A treatment with no source on it is not given to the
+//   field its GPS point happens to fall in, or to a source with a matching
+//   name code. It is counted in section 1 and listed in section 4.
+//
+// HOW EACH KIND OF WORK IS COUNTED
+//   A "job" is one piece of work: one truck spray (valve open to valve closed),
+//   or one treatment entered in the app, or one DOT record.
+//   * Truck spray: its amounts are the unit's own rows (js/unitLines.js), under
+//     the product the office named for that line on that day. It belongs to the
+//     period its END falls in, whole. If the tech said Yes to N sources, each
+//     gets an equal 1/N share. All No, no answer yet, or nothing touched: not tied.
+//   * App treatment: the dose the tech entered. A Truck tap the Hub has already
+//     counted with the truck's own spray (js/truckBand.js section 5) adds nothing.
+//   * DOT (older records, from before the DOT used the upload page): the dose on
+//     the record. With no source on it, it is not tied.
+//   * DOT work from the upload page (Nov 26 2026): one job per spot and per
+//     breadcrumb, counted from the DOT's OWN rows, never from the records the map
+//     makes to turn a source green (those would count it twice).
+//       - the amount is the one the tech typed in the review, or else the DOT's own
+//       - the product is the one he named for that work, or else the one he named
+//         for its slot that day. Not named: it says so in its own name
+//         ("DOT button P2 (not named)"). Amount not said: the job is counted, with
+//         no amount, and the page is told. Neither is ever guessed.
+//       - if he said Yes to N sources, each gets an equal 1/N share, like a truck
+//         spray. No Yes: not tied, with the reason (not answered yet, No to every
+//         source, touched no source, a Fog / WALS route, or time not known).
+//       - a breadcrumb belongs to the period its END falls in, whole
+//       - work marked a mistake (on the DOT or in the review) is not work
+//       - an OBSERVED press with a Yes is a visit with no product: counted with the
+//         app's observed visits, not as an application
+//       - larvae and pupae dips are inspections
+//     A DOT rides on no truck: with one truck or one operator picked, DOT work is
+//     not in the report.
+//   * Truck rows with no GPS position (sprays made before the first fix) cannot
+//     be drawn or reviewed. Their amounts are counted and listed as not placed.
+//
+// ONE HOME FOR PRODUCTS: THE HUB'S PRODUCT LIST   (Nov 20 2026)
+//   The app, a DOT and a truck unit each say what was applied in their own way:
+//   the app sends a name and whatever unit the tech picked, a DOT sends the
+//   product's short code, a truck unit sends a line the office named. The
+//   report reads all of them through the district's product list in the Hub:
+//     * a name or a code on the list becomes that product, under the list's name
+//     * its amount is turned into the product's own unit when that is plain
+//       arithmetic (fl oz and oz are the same word; gal, mL and L to ounces;
+//       lb and grams to ounces), so one product is ONE line, printed in the
+//       unit the way the office wrote it on the list ("fl oz", "lb")
+//     * an amount that cannot be turned into the product's unit (a count
+//       against ounces, gallons against pounds, minutes of oil pump) keeps its
+//       own line, marked
+//     * a name that is not on the list is shown as entered, marked
+//   Nothing stored is changed. This is only how the report adds up.
+//
+// UNITS ARE NEVER MIXED
+//   Two amounts are added only when they are in the same unit, or have been
+//   turned into the same unit by the rule above.
+//
+// Depends on: Utils (parseProducts, normalizeChemical, isGarbageChemical,
+// buildCanonicalChemicalMap), UnitLines, TruckBand, and DotBand when it is handed
+// DOT work. Changes none of them, and changes none of the rows it is handed.
+
+const ReportNumbers = {
+
+    // Two amounts closer than this are the same amount (arithmetic dust).
+    TOLERANCE: 1e-6,
+
+    // Why an amount is not tied to a source, in plain words for the page.
+    REASONS: {
+        truck_waiting:        'Truck sprays the tech has not answered for yet',
+        truck_no:             'Truck sprays where the tech answered No for every source',
+        truck_nothing_near:   'Truck sprays that touched no source on the map',
+        truck_no_position:    'Truck sprays made before the unit had a GPS position',
+        truck_no_time:        'Truck sprays whose time is not known (dated by the day their file was uploaded)',
+        truck_other:          'Truck amounts recorded outside a complete spray',
+        old_truck_record:     'Older truck records (from before the upload page)',
+        entered_no_source:    'Treatments entered with no source on them',
+        dot_no_source:        'DOT work with no source on it',
+        dot_waiting:          'DOT work the tech has not answered for yet',
+        dot_no:               'DOT work where the tech answered No for every source',
+        dot_nothing_near:     'DOT work that touched no source on the map',
+        dot_route:            'DOT Fog / WALS routes (a route treats no source)',
+        dot_no_time:          'DOT work whose time is not known (dated by the day its file was uploaded)',
+        source_removed:       'Work on a source that is no longer on the map'
+    },
+    REASON_ORDER: ['truck_waiting', 'truck_no', 'truck_nothing_near', 'truck_no_position', 'truck_no_time', 'truck_other', 'old_truck_record',
+        'entered_no_source', 'dot_no_source', 'dot_waiting', 'dot_no', 'dot_nothing_near', 'dot_route', 'dot_no_time', 'source_removed'],
+
+    // How we know a source was treated, in plain words for the page.
+    HOW: {
+        app:    'Entered in the app',
+        review: 'Tech confirmed after upload',
+        dot:    'DOT record'
+    },
+
+    // What a kind of source is called: the district's own word (js/sourceWords.js). No word is typed here.
+    typeLabel: function(type) { return SourceWords.one(type); },
+
+    // ------------------------------------------------------------------
+    // SMALL HELPERS
+    // ------------------------------------------------------------------
+
+    // "T3-JM" -> truck T3, operator JM. The same reading as Filters.parseIdentifier
+    // (a test holds the two together).
+    idParts: function(truckId) {
+        if (!truckId) return { equipment: null, operator: null };
+        const id = String(truckId);
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return { equipment: null, operator: null, isLegacyUUID: true };
+        const parts = id.split('-');
+        return { equipment: parts[0] || null, operator: parts.length > 1 ? parts.slice(1).join('-') : null };
+    },
+
+    _titleCase: function(s) { return String(s).trim().replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()); },
+
+    // Every source on the map, by id (small letters), with the words the page needs.
+    //   name  : its name, or "Field with no name" (never a raw ID code)
+    //   tag   : a short tag to tell two no-name sources apart, e.g. "#6b9c"
+    //   kind  : its habitat when it has one (Wetland, Retention...), else what it is
+    _sourceIndex: function(map) {
+        const index = new Map();
+        const add = (list, type, habitatOf) => {
+            for (const f of (list || [])) {
+                if (!f || f.id == null) continue;
+                const id = String(f.id), key = id.toLowerCase();
+                if (index.has(key)) continue;
+                const typeLabel = this.typeLabel(type), named = SourceWords.hasName(f.name, id);
+                const habitat = habitatOf(f);
+                index.set(key, {
+                    id: f.id, type, typeLabel, named,
+                    name: named ? String(f.name).trim() : `${typeLabel} with no name`,
+                    tag: named ? '' : SourceWords.tag(id),
+                    kind: (habitat && String(habitat).trim() && String(habitat).trim() !== '-') ? this._titleCase(habitat) : typeLabel
+                });
+            }
+        };
+        map = map || {};
+        add(map.fields, 'polygon', (f) => f.habitat);
+        add(map.polylines, 'polyline', (f) => f.habitat);
+        add(map.pointSites, 'ps', (f) => f.habitat);
+        add(map.stormDrains, 'sd', (f) => f.type);
+        return index;
+    },
+
+    // ------------------------------------------------------------------
+    // PRODUCTS AND UNITS
+    // ------------------------------------------------------------------
+
+    // How many ounces one of each unit is. Ounces sit in both families (a fluid
+    // ounce of a liquid, an ounce of a granule): the product decides which.
+    UNIT: {
+        oz:  { toOz: 1, family: 'both' },
+        gal: { toOz: 128, family: 'volume' },
+        ml:  { toOz: 1 / 29.5735295625, family: 'volume' },
+        l:   { toOz: 33.8140227018, family: 'volume' },
+        lb:  { toOz: 16, family: 'weight' },
+        g:   { toOz: 1 / 28.349523125, family: 'weight' }
+    },
+    UNIT_WORDS: { 'fl oz': 'oz', 'floz': 'oz', 'fl. oz': 'oz', 'fl. oz.': 'oz', 'oz': 'oz', 'ounce': 'oz', 'ounces': 'oz',
+        'gal': 'gal', 'gallon': 'gal', 'gallons': 'gal', 'ml': 'ml', 'l': 'l', 'liter': 'l', 'liters': 'l',
+        'lb': 'lb', 'lbs': 'lb', 'pound': 'lb', 'pounds': 'lb', 'g': 'g', 'gram': 'g', 'grams': 'g' },
+    UNIT_SHOWN: { oz: 'oz', gal: 'gal', ml: 'mL', l: 'L', lb: 'lb', g: 'grams' },
+
+    // 'Fl Oz' -> 'oz'. A unit this does not know is given back as written ('each', 'briq', 'min pump on').
+    unitKey: function(unit) {
+        const u = String(unit == null ? '' : unit).trim().toLowerCase().replace(/\s+/g, ' ');
+        return this.UNIT_WORDS[u] || u;
+    },
+    // An amount in one unit, in another. null when that is not plain arithmetic.
+    convert: function(amount, from, to) {
+        const a = this.unitKey(from), b = this.unitKey(to);
+        if (a === b) return amount;
+        const A = this.UNIT[a], B = this.UNIT[b];
+        if (!A || !B) return null;
+        if (A.family !== 'both' && B.family !== 'both' && A.family !== B.family) return null;      // gallons to pounds needs a density
+        return amount * A.toOz / B.toOz;
+    },
+
+    // The district's product list, findable by name, by code, or by any of a product's other names
+    // (the Products screen keeps those), spelling differences folded.
+    _productIndex: function() {
+        const index = new Map();
+        const list = (typeof Utils !== 'undefined' && Utils._productsCache) || [];
+        for (const p of list) {
+            if (!p || !p.name) continue;
+            // unit: for adding up ('fl oz' and 'oz' are one unit).  shown: the unit as the office wrote it on the list, for the page.
+            const product = { name: String(p.name).trim(), unit: (p.unit && String(p.unit).trim()) ? this.unitKey(p.unit) : null, shown: (p.unit && String(p.unit).trim()) || null };
+            for (const word of [p.name, p.code, ...(Array.isArray(p.aka) ? p.aka : [])]) {
+                const key = word ? Utils.normalizeChemical(word) : '';
+                if (key && !index.has(key)) index.set(key, product);       // first wins on duplicates
+            }
+        }
+        return index;
+    },
+
+    // One row's products with a real amount, read through the product list:
+    //   [{ key, name, unit, amount, carried, truckGallons, estimate, onList, converted, oddUnit }]
+    //   key        : the product and unit this adds to
+    //   carried    : gallons through a truck's nozzle that carried it (0 when the amount was itself gallons)
+    //   onList     : the name or code is on the district's product list
+    //   converted  : the amount was entered in another unit and turned into the product's own
+    //   oddUnit    : the amount could NOT be turned into the product's own unit, so it has a line of its own
+    _clean: function(products, index) {
+        const out = [];
+        for (const p of (products || [])) {
+            if (!p || Utils.isGarbageChemical(p.chemical)) continue;
+            let amount = (p.dose_value != null && p.dose_value !== '') ? parseFloat(p.dose_value) : 0;
+            if (!(amount > 0)) continue;
+            const normalized = Utils.normalizeChemical(p.chemical);
+            if (!normalized) continue;
+            const product = index.get(normalized) || null;
+            const entered = this.unitKey(p.dose_unit);
+            const sprayed = parseFloat(p.sprayed_gal) > 0 ? parseFloat(p.sprayed_gal) : 0;
+            let unit = entered, converted = false, oddUnit = false;
+            if (product && product.unit && product.unit !== entered) {
+                const inOwnUnit = this.convert(amount, entered, product.unit);
+                if (inOwnUnit != null) { amount = inOwnUnit; unit = product.unit; converted = true; }
+                else oddUnit = !/^min\b/.test(entered);       // minutes of oil pump are a time by design, not a mistake
+            }
+            out.push({
+                key: (product ? Utils.normalizeChemical(product.name) : normalized) + '|||' + unit,
+                name: product ? product.name : (p.display || String(p.chemical).trim()),
+                unit: (product && product.unit === unit) ? product.shown : (this.UNIT_SHOWN[unit] || unit), amount,
+                carried: entered === 'gal' ? 0 : sprayed,
+                truckGallons: sprayed,                    // gallons through a truck's nozzle, whatever the unit of the amount
+                enteredGallons: entered === 'gal' ? parseFloat(p.dose_value) : 0,
+                estimate: p.estimate === true,
+                onList: !!product, converted, oddUnit,
+                ownUnit: product && product.unit ? product.shown : null
+            });
+        }
+        return out;
+    },
+
+    // Add products (times a share) into a running table: Map key -> { key, name, unit, amount, carried, estimate }.
+    _addInto: function(table, products, share) {
+        for (const p of products) {
+            let line = table.get(p.key);
+            if (!line) { line = { key: p.key, name: p.name, unit: p.unit, amount: 0, carried: 0, estimate: false }; table.set(p.key, line); }
+            line.amount += p.amount * share;
+            line.carried += p.carried * share;
+            if (p.estimate) line.estimate = true;
+        }
+    },
+    _list: function(table) { return [...table.values()].sort((a, b) => a.name.localeCompare(b.name) || a.unit.localeCompare(b.unit)); },
+
+    // A record a DOT made (the DOT's own spot-treatment row).
+    _isDot: function(log) { return !!log && log._markerType === 'SPOT_TREAT'; },
+
+    _methodLabel: function(log) {
+        const m = String(log.application_method || '').trim().toLowerCase();
+        if (this._isDot(log)) return (m && m !== 'dot') ? this._titleCase(m) + ' (DOT)' : 'DOT';
+        if (!m) return 'Method not recorded';
+        if (m === 'truck') return 'Truck, entered in the app';
+        return this._titleCase(m);
+    },
+
+    // ------------------------------------------------------------------
+    // THE WHOLE REPORT
+    // ------------------------------------------------------------------
+    // The kinds of source on the map, with how many of each: what the report panel offers
+    // as "Habitat". Every source has exactly one kind (its habitat, or what it is when it
+    // has none), the same word the report prints beside it.
+    kindsOnMap: function(map) {
+        const count = new Map();
+        for (const s of this._sourceIndex(map).values()) count.set(s.kind, (count.get(s.kind) || 0) + 1);
+        return [...count.entries()].map(([kind, sources]) => ({ kind, sources })).sort((a, b) => a.kind.localeCompare(b.kind));
+    },
+
+    //
+    // input:
+    //   range           { start: Date, end: Date }   both ends included
+    //   equipmentCode   'all' or an equipment code     operatorCode  'all' or an operator code
+    //   logs            the Hub's app / DOT rows as the Hub holds them after its own
+    //                   attribution (App.allViewerLogs)
+    //   truckRows       the Hub's truck rows (App.allSprayLogs), ALL loaded days, so a
+    //                   spray is never cut in half; rows with no position may be included
+    //   answers         the review's answers (App.allSprayAnswers)
+    //   map             { fields, polylines, pointSites, stormDrains }
+    //   equipmentNames  { code: name }        operatorNames  { code: name }
+    //   reachFeet       the swath reach used when a row logged none
+    //   habitat         optional: one kind of source, as kindsOnMap() names it. The report is then
+    //                   ONLY the work on sources of that kind. See ONE HABITAT below.
+    //
+    // Returns { range, filter, leftOut, headline, products, workers, sources, groups,
+    //           sourcesByKind, untied, check, notes }. See the end of this function.
+    // Every number, from everything handed in at once.
+    build: function(input) {
+        const report = this.start(input);
+        report.add(input);
+        return report.finish();
+    },
+
+    // THE SAME, IN PIECES   (Dec 9 2026)
+    // A long span of dates holds more rows than a browser can carry at once: a spraying truck writes
+    // a row every 5 seconds. So the report can be handed its rows a piece at a time, and each piece's
+    // rows are let go once its work is counted.
+    //   const report = ReportNumbers.start(settings);   settings: { range, equipmentCode, operatorCode, habitat, map,
+    //                                                                equipmentNames, operatorNames, reachFeet }
+    //   report.add(piece);     piece: { truckRows, answers, logs, dot, phone }, any of them left out. As often as needed.
+    //   report.finish();       the finished report: the same thing build() gives.
+    // A piece must be WHOLE for what it holds, because work is matched to its answers inside one piece:
+    //   - ONE unit's truck rows with ALL of that unit's answers (a spray is one unit's rows, and never
+    //     depends on another unit's)
+    //   - ONE DOT's work with ALL of its answers, its slot names and its drains answers
+    //   - the app's records and the older tables' records, each record once, in any pieces
+    //   - the phone-only marks, each once, in any pieces
+    // Every piece of work is still added in the one place (post), so the sections cannot drift apart,
+    // and the check at the end is made on the whole. build() is start, one add, finish: the same code.
+    start: function(input) {
+        input = input || {};
+        const start = +new Date(input.range && input.range.start), end = +new Date(input.range && input.range.end);
+        const inRange = (iso) => { const t = Date.parse(iso); return isFinite(t) && t >= start && t <= end; };
+        const eqCode = (input.equipmentCode && input.equipmentCode !== 'all') ? input.equipmentCode : null;
+        const opCode = (input.operatorCode && input.operatorCode !== 'all') ? input.operatorCode : null;
+        const passes = (truckId) => {
+            if (!eqCode && !opCode) return true;
+            const p = this.idParts(truckId);
+            return !(eqCode && p.equipment !== eqCode) && !(opCode && p.operator !== opCode);
+        };
+        const eqNames = input.equipmentNames || {}, opNames = input.operatorNames || {};
+        const canonical = this._productIndex();        // the district's product list: the one home for names and units
+        const sourceIndex = this._sourceIndex(input.map);
+        const findSource = (id) => (id == null || id === '') ? null : (sourceIndex.get(String(id).toLowerCase()) || null);
+
+        // ---- ONE HABITAT ----
+        // With a habitat picked, the report is only the work ON SOURCES OF THAT KIND:
+        //   - a job on one such source is in, whole
+        //   - a job shared between sources (a spray a tech said Yes to for three sources) is in
+        //     for the share that is on sources of that kind
+        //   - a job on other sources, or on no source, is left out, and counted in leftOut so
+        //     the page can say how many
+        // "Not on a source" is therefore always empty, and applied = on sources.
+        // The filter is applied in post(), the one place amounts are added, so every
+        // section is filtered the same way and the check still holds.
+        const habitat = (input.habitat && input.habitat !== 'all') ? String(input.habitat) : null;
+        const ofHabitat = (source) => !habitat || (!!source && source.kind === habitat);
+
+        // ==============================================================
+        // PHONE ONLY (BUILD_RULES.md, "What the field map is")
+        // ==============================================================
+        // input.phone: the taps techs finished on the field map with "I treated it" / "I observed it", with NO unit's
+        // record behind them. The Hub is a record of what the hardware saw, so this work has no product and no amount
+        // and is in NONE of the report's numbers. It is told in one place, as SOURCES: how many a tech said he treated,
+        // how many he said he observed, and by whom.
+        //   - a source marked twice in the dates is one source
+        //   - a mark that a unit's review LATER confirmed (used_by) is not counted here: the unit's record is in the
+        //     report already, and counting the visit in both places would be a double
+        //   - a source no longer on the map, or not of the habitat picked, is left out
+        //   - with one piece of equipment or one operator picked the report is that unit's work: no phone-only mark is its
+        // WHAT A TECH SAID WENT IN (the storm drain tool, sql/2027-01-03_drain_tool.sql: said_what). For a day's storm
+        // drains he typed a product and an amount for EACH one. That is his word: no unit measured it. So it is told
+        // in the SAME box, as its own short list, and is added into NONE of the report's numbers (said: below).
+        //   - one line for each product, amount and unit he gave: how many drains, and what that comes to
+        //     (comes to = the amount in each one x the drains: arithmetic on his word, not a measurement)
+        //   - a drain answered twice on the same day (two techs working as a pair both tapped it) is counted ONCE,
+        //     the first answer: holes are accepted, doubles are not. A drain done on two days is two treatments.
+        // LARVAE AND PUPAE MARKED ON THE FIELD MAP (input.phoneMarks; sql/2027-01-05_field_marks.sql). What a DOT's dip is,
+        // with no unit: so each is counted in the SAME box (larvae, pupae), and is NOT an inspection. On no source, so
+        // one habitat picked leaves them out, as it leaves a dip out; one unit or one operator picked: none of them.
+        const phoneOnly = { treated: 0, observed: 0, by: [], said: [], larvae: 0, pupae: 0 };
+        const marksSeen = new Set();
+        const addPhoneMarks = (marks) => {
+            if (eqCode || opCode || habitat) return;
+            for (const m of (marks || [])) {
+                if (!m || (m.kind !== 'larvae' && m.kind !== 'pupae') || !inRange(m.marked_at) || marksSeen.has(m.id)) continue;
+                marksSeen.add(m.id); phoneOnly[m.kind]++;
+            }
+        };
+        const phoneSeen = new Set(), phoneWho = new Map(), saidSeen = new Set(), saidLines = new Map();
+        const localDay = (iso) => { const d = new Date(iso); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
+        const addSaid = (t) => {
+            if (t.tap !== 'treated' || !Array.isArray(t.said_what)) return;
+            const once = String(t.source_id).toLowerCase() + '|' + localDay(t.tapped_at);
+            if (saidSeen.has(once)) return;
+            saidSeen.add(once);
+            for (const w of t.said_what) {
+                const amount = Number(w && w.amount);
+                if (!(amount > 0) || typeof w.product !== 'string' || !w.product.trim() || typeof w.unit !== 'string' || !w.unit.trim()) continue;
+                const key = w.product.trim().toLowerCase() + '|' + amount + '|' + w.unit.trim();      // by its NAME as he said it that day
+                const line = saidLines.get(key) || { product: w.product.trim(), amount, unit: w.unit.trim(), drains: 0 };
+                line.drains++; saidLines.set(key, line);
+            }
+        };
+        const addPhone = (marks) => {
+            if (eqCode || opCode) return;
+            for (const t of (marks || [])) {
+                if (!t || !inRange(t.tapped_at) || (Array.isArray(t.used_by) && t.used_by.length > 0)) continue;
+                const source = findSource(t.source_id);
+                if (!source || !ofHabitat(source)) continue;
+                addSaid(t);
+                const word = t.tap === 'observed' ? 'observed' : 'treated', key = String(t.source_id).toLowerCase() + '|' + word;
+                if (phoneSeen.has(key)) continue;
+                phoneSeen.add(key); phoneOnly[word]++;
+                const label = (typeof t.tapped_by === 'string' && t.tapped_by.trim()) ? t.tapped_by.trim() : 'No name';
+                phoneWho.set(label, (phoneWho.get(label) || 0) + 1);
+            }
+        };
+        let leftOut = 0;
+
+        // ---- the running tables ----
+        const products = new Map();     // key -> section 1 line
+        const workers = new Map();      // key -> section 2 line
+        const sources = new Map();      // source id -> section 3 line
+        const groups = new Map();       // worker key -> Map(source id -> back-page line)
+        const untied = new Map();       // reason -> section 4 line
+        const untiedJobs = [];          // every piece of work (or part of one) not on a source, for the detailed part
+        const notes = { tapsCountedWithTheirSpray: 0, observedNoProduct: 0, yesWithoutRows: 0, truckRowsWithNoPosition: 0,
+            amountsConverted: 0, amountsInAnOddUnit: 0, notOnProductList: [], dotAmountNotSaid: 0 };
+        const offList = new Set();
+        let inspections = 0, truckGallons = 0, jobsCounted = 0;
+
+        const worker = (truckId, serial) => {
+            const p = this.idParts(truckId);
+            const isTruckUnit = serial != null && serial !== '';
+            const key = isTruckUnit ? `${p.equipment || ''}|unit:${String(serial).toUpperCase()}` : `${p.equipment || (p.isLegacyUUID ? String(truckId).toLowerCase() : '')}|${p.operator || ''}`;
+            let w = workers.get(key);
+            if (!w) {
+                const unitName = isTruckUnit ? ((typeof UnitLines !== 'undefined' && UnitLines._unitName && UnitLines._unitName[String(serial).toUpperCase()]) || ('Unit ' + serial)) : '';
+                w = {
+                    key, isTruckUnit, unitName,
+                    equipmentCode: p.equipment || '',
+                    equipment: p.equipment ? (eqNames[p.equipment] || p.equipment) : (isTruckUnit ? 'No truck picked for this unit' : (p.isLegacyUUID ? 'Older equipment record' : 'Equipment not recorded')),
+                    operatorCode: p.operator || '',
+                    operator: isTruckUnit ? 'Truck unit' : (p.operator ? (opNames[p.operator] || p.operator) : 'Operator not recorded'),
+                    sprays: 0, treatments: 0, inspections: 0,
+                    _amounts: new Map(), _sources: new Set()
+                };
+                workers.set(key, w);
+            }
+            return w;
+        };
+        const workerName = (w) => w.isTruckUnit ? w.equipment : (w.operatorCode ? w.operator : w.equipment);
+        // A DOT is its own line: under the name the office gave it on the Units screen.
+        const dotWorker = (serial) => {
+            const key = 'dot:' + String(serial).toUpperCase();
+            let w = workers.get(key);
+            if (!w) {
+                const named = (typeof UnitLines !== 'undefined' && UnitLines.unitName) ? UnitLines.unitName(serial) : '';
+                w = { key, isTruckUnit: false, isDot: true, unitName: named, equipmentCode: '', equipment: named || ('DOT ' + serial), operatorCode: '', operator: 'DOT',
+                    sprays: 0, treatments: 0, inspections: 0, _amounts: new Map(), _sources: new Set() };
+                workers.set(key, w);
+            }
+            return w;
+        };
+
+        // One piece of work goes into every table at once. This is the only place amounts
+        // are added, so the sections cannot drift apart.
+        //   job: { when, worker, isSpray, methodLabel, products, ties: [{ source, share, how }], loose: [{ share, reason }], amountMissing }
+        //   The shares of ties and loose together make 1.
+        // Returns true when the job (or a share of it) went into the report.
+        const post = (job) => {
+            const onSeveral = job.ties.length > 1;      // put on more than one source (asked before a habitat is picked out of them)
+            if (habitat) {
+                const kept = job.ties.filter((t) => ofHabitat(t.source));
+                const share = kept.reduce((sum, t) => sum + t.share, 0);
+                if (!(share > 0)) { leftOut++; return false; }
+                job = Object.assign({}, job, {
+                    products: job.products.map((p) => Object.assign({}, p, { amount: p.amount * share, carried: p.carried * share, truckGallons: p.truckGallons * share, enteredGallons: p.enteredGallons * share })),
+                    ties: kept.map((t) => Object.assign({}, t, { share: t.share / share })),
+                    loose: []
+                });
+            }
+            jobsCounted++;
+            // The same product twice in one job (two rows of one spray) is one line of that job.
+            const merged = new Map();
+            for (const p of job.products) {
+                const m = merged.get(p.key);
+                if (p.converted) notes.amountsConverted++;
+                if (p.oddUnit) notes.amountsInAnOddUnit++;
+                if (!p.onList && !/\(not named\)$/.test(p.name)) offList.add(p.name);      // a truck line nobody named says so in its own name
+                if (!m) merged.set(p.key, Object.assign({}, p));
+                else { m.amount += p.amount; m.carried += p.carried; m.truckGallons += p.truckGallons; m.estimate = m.estimate || p.estimate; }
+            }
+            job.products = [...merged.values()];
+            const w = job.worker;
+            if (job.isSpray) w.sprays++; else w.treatments++;
+            this._addInto(w._amounts, job.products, 1);
+            for (const p of job.products) {
+                let line = products.get(p.key);
+                if (!line) { line = { key: p.key, name: p.name, unit: p.unit, amount: 0, carried: 0, times: 0, estimate: false, onList: p.onList, oddUnit: p.oddUnit, ownUnit: p.ownUnit, _how: new Map() }; products.set(p.key, line); }
+                line.amount += p.amount; line.carried += p.carried; line.times++;
+                if (p.estimate) line.estimate = true;
+                line._how.set(job.methodLabel, (line._how.get(job.methodLabel) || 0) + 1);
+                truckGallons += job.isSpray ? p.truckGallons : 0;
+            }
+            for (const tie of job.ties) {
+                const s = tie.source, id = String(s.id).toLowerCase();
+                let line = sources.get(id);
+                if (!line) { line = { id: s.id, type: s.type, typeLabel: s.typeLabel, kind: s.kind, name: s.name, named: s.named, tag: s.tag, times: 0, lastTreated: null, amountMissing: false, shared: 0, _amounts: new Map(), _by: new Map(), _how: new Set(), _days: new Set() }; sources.set(id, line); }
+                let g = groups.get(w.key);
+                if (!g) { g = new Map(); groups.set(w.key, g); }
+                let gl = g.get(id);
+                if (!gl) { gl = { id: s.id, type: s.type, typeLabel: s.typeLabel, kind: s.kind, name: s.name, named: s.named, tag: s.tag, times: 0, lastTreated: null, amountMissing: false, shared: 0, _amounts: new Map(), _how: new Set(), _days: new Set() }; g.set(id, gl); }
+                for (const l of [line, gl]) {
+                    l.times++;
+                    if (onSeveral) l.shared++;      // this piece of work was put on more than one source: the line's amount holds an equal share of it, and says so
+                    l._days.add(localDay(job.when));      // A TREATMENT IS ONE SOURCE, ONE DAY (Hub 433): days, beside the pieces of work
+                    if (!l.lastTreated || Date.parse(job.when) > Date.parse(l.lastTreated)) l.lastTreated = job.when;
+                    this._addInto(l._amounts, job.products, tie.share);
+                    l._how.add(tie.how);
+                    if (job.amountMissing) l.amountMissing = true;
+                }
+                line._by.set(w.key, workerName(w));
+                w._sources.add(id);
+            }
+            for (const part of job.loose) {
+                let line = untied.get(part.reason);
+                if (!line) { line = { reason: part.reason, words: this.REASONS[part.reason] || part.reason, jobs: 0, _amounts: new Map() }; untied.set(part.reason, line); }
+                line.jobs++;
+                this._addInto(line._amounts, job.products, part.share);
+                const mine = new Map();
+                this._addInto(mine, job.products, part.share);
+                untiedJobs.push({ when: job.when, reason: part.reason, words: line.words, workerKey: w.key, equipment: w.equipment, operator: w.operator, isTruckUnit: w.isTruckUnit, unitName: w.unitName,
+                    isSpray: job.isSpray, methodLabel: job.methodLabel, share: part.share, amounts: this._list(mine) });
+            }
+            return true;
+        };
+
+        // Counted across every piece: the work still waiting for a tech's answer, and whose it is.
+        const waitingBy = new Map(), dotWaitingBy = new Map();
+        let spraysWaiting = 0, dotWaiting = 0;
+
+        // ONE PIECE of the rows (see "THE SAME, IN PIECES" above).
+        const add = (piece) => {
+            piece = piece || {};
+            addPhone(piece.phone);
+            addPhoneMarks(piece.phoneMarks);
+
+            // ==============================================================
+            // A. TRUCK UNITS (upload-page rows)
+            // ==============================================================
+            const allTruckRows = (piece.truckRows || []).filter(Boolean);
+            const unitRows = allTruckRows.filter((r) => r._sourceTable === 'unit_rows');
+            const rowProducts = (row) => this._clean(UnitLines.rowProducts(row), canonical);
+
+            // The Yeses and Nos, by spray: one unit, one start time.
+            const answersBySpray = new Map();
+            for (const a of (piece.answers || [])) {
+                if (!a || a.source_id == null) continue;
+                const t = Date.parse(a.spray_start);
+                if (!isFinite(t)) continue;
+                const key = String(a.serial != null ? a.serial : a.truck_id).toLowerCase() + '|' + t;
+                if (!answersBySpray.has(key)) answersBySpray.set(key, { yes: new Map(), any: 0, used: false, first: a });
+                const entry = answersBySpray.get(key);
+                entry.any++;
+                if (a.treated === true) entry.yes.set(String(a.source_id).toLowerCase(), a);      // the same source answered twice counts once
+            }
+            // Who gets a spray: each Yes an equal share. A Yes for a source no longer on the map keeps its share, not tied.
+            const sharesFor = (entry) => {
+                const ties = [], loose = [], n = entry.yes.size;
+                for (const [id, a] of entry.yes) {
+                    const s = findSource(id);
+                    if (s && (s.type === 'polygon' || s.type === 'polyline' || s.type === 'ps' || s.type === 'sd')) ties.push({ source: s, share: 1 / n, how: 'review' });      // 'sd': only a DOT's review ever answers for one
+                    else loose.push({ share: 1 / n, reason: 'source_removed' });
+                }
+                return { ties, loose };
+            };
+
+            // Rows with a position make sprays, exactly as the map and the review build them.
+            const placed = unitRows.filter((r) => TruckBand._hasPosition(r) && !r._noTime);
+            const bySerial = new Map();
+            for (const r of placed) { const k = String(r.serial || '').toUpperCase(); if (!bySerial.has(k)) bySerial.set(k, []); bySerial.get(k).push(r); }
+            const rowById = new Map();
+            for (const r of placed) if (r.id != null) rowById.set(r.id, r);
+            const inASpray = new Set();
+            const bandMap = { fields: (input.map || {}).fields, polylines: (input.map || {}).polylines, pointSites: (input.map || {}).pointSites };
+
+            // TruckBand reads rows in the order the unit wrote them (its own row numbers), the same as the
+            // review on the tech's phone, so a Yes always finds its spray here.
+            for (const [serial, rows] of bySerial) {
+                for (const spray of TruckBand.buildSpraysForOneTruck(rows)) {
+                    const mine = (spray.rowIds || []).map((id) => rowById.get(id)).filter(Boolean);
+                    mine.forEach((r) => inASpray.add(r));
+                    const when = spray.endTime || spray.startTime;
+                    if (!inRange(when) || !passes(spray.truckId)) continue;
+                    const prods = [];
+                    for (const r of mine) prods.push(...rowProducts(r));
+                    const key = serial.toLowerCase() + '|' + Date.parse(spray.startTime);
+                    const entry = answersBySpray.get(key);
+                    if (entry) entry.used = true;
+                    const real = TruckBand.isRealSpray(spray);
+                    if (prods.length === 0 && !(entry && entry.yes.size > 0)) continue;       // a dry click of the switch: not work
+                    let ties = [], loose = [];
+                    if (entry && entry.yes.size > 0) ({ ties, loose } = sharesFor(entry));
+                    else if (entry && entry.any > 0) loose = [{ share: 1, reason: 'truck_no' }];
+                    else if (!real) loose = [{ share: 1, reason: 'truck_other' }];
+                    else {
+                        // The same test the review on the tech's phone uses: is there anything to ask him?
+                        const toAsk = TruckBand.askAbout(spray, bandMap, input.reachFeet).parts;
+                        loose = [{ share: 1, reason: toAsk.length > 0 ? 'truck_waiting' : 'truck_nothing_near' }];
+                    }
+                    post({ when, worker: worker(spray.truckId, serial), isSpray: true, methodLabel: 'Truck spray', products: prods, ties, loose, amountMissing: false });
+                }
+            }
+
+            // The sprays still waiting for the tech's answer in these dates, and whose they are
+            // (BUILD_RULES.md rule 5). Counted by the same code as the count at the top of the Hub.
+            for (const w of TruckBand.waitingSprays(unitRows, piece.answers, bandMap, input.reachFeet)) {
+                if (!inRange(w.end) || !passes(w.truckId)) continue;
+                if (habitat && !w.sourceIds.some((id) => ofHabitat(findSource(id)))) continue;      // one habitat: only sprays that lie on a source of that kind
+                spraysWaiting++;
+                const p = this.idParts(w.truckId);
+                const truck = p.equipment ? (eqNames[p.equipment] || p.equipment) : 'No truck picked';
+                const unit = (typeof UnitLines !== 'undefined' && UnitLines._unitName && UnitLines._unitName[w.serial]) || ('Unit ' + w.serial);
+                const label = truck + ' (' + unit + ')';
+                if (!waitingBy.has(label)) waitingBy.set(label, { label, sprays: 0, oldest: w.end });
+                const line = waitingBy.get(label);
+                line.sprays++;
+                if (String(w.end) < String(line.oldest)) line.oldest = w.end;
+            }
+
+            // A Yes whose spray rows are not among the rows handed in. The source WAS treated
+            // (the map shows it green from the answer alone), but its amount cannot be known here.
+            for (const entry of answersBySpray.values()) {
+                if (entry.used || entry.yes.size === 0) continue;
+                const a = entry.first, when = a.spray_end || a.spray_start;
+                if (!inRange(when) || !passes(a.truck_id)) continue;
+                const { ties, loose } = sharesFor(entry);
+                if (post({ when, worker: worker(a.truck_id, a.serial != null ? a.serial : 'unknown'), isSpray: true, methodLabel: 'Truck spray', products: [], ties, loose, amountMissing: true })) notes.yesWithoutRows++;
+            }
+
+            // Unit rows that carry an amount but are in no spray: positioned strays, and rows with no GPS position.
+            for (const r of unitRows) {
+                if (inASpray.has(r)) continue;
+                if (!inRange(r.timestamp_iso) || !passes(r.truck_id)) continue;
+                const prods = rowProducts(r);
+                if (prods.length === 0) continue;
+                const noPosition = !TruckBand._hasPosition(r);
+                if (post({ when: r.timestamp_iso, worker: worker(r.truck_id, r.serial), isSpray: true, methodLabel: 'Truck spray', products: prods, ties: [], loose: [{ share: 1, reason: r._noTime ? 'truck_no_time' : (noPosition ? 'truck_no_position' : 'truck_other') }], amountMissing: false }) && (noPosition || r._noTime)) notes.truckRowsWithNoPosition++;
+            }
+
+            // Truck records from the old tables (before the upload page). They name their own product.
+            for (const r of allTruckRows) {
+                if (r._sourceTable === 'unit_rows') continue;
+                if (!inRange(r.timestamp_iso) || !passes(r.truck_id)) continue;
+                const prods = this._clean(Utils.parseProducts(r), canonical);
+                if (prods.length === 0) continue;
+                post({ when: r.timestamp_iso, worker: worker(r.truck_id, null), isSpray: true, methodLabel: 'Truck spray (older record)', products: prods.map((p) => Object.assign({}, p, { truckGallons: p.enteredGallons })), ties: [], loose: [{ share: 1, reason: 'old_truck_record' }], amountMissing: false });
+            }
+
+            // ==============================================================
+            // B. THE APP AND THE DOT
+            // ==============================================================
+            for (const log of (piece.logs || [])) {
+                if (!log || log._syntheticTruck) continue;                  // a tech's Yes record: handled above, from the answers themselves
+                if (!inRange(log.timestamp_iso) || !passes(log.truck_id)) continue;
+                const action = String(log.action || '');
+                if (typeof TruckBand !== 'undefined' && action === TruckBand.FOLDED_ACTION) { if (ofHabitat(findSource(log.feature_id))) notes.tapsCountedWithTheirSpray++; continue; }
+                if (action.startsWith('FIELD_LARVA') || action.startsWith('DIP')) { if (ofHabitat(findSource(log.feature_id))) { inspections++; worker(log.truck_id, null).inspections++; } continue; }
+                if (!action.startsWith('FIELD_TREAT')) continue;
+                if (action.includes('status=OBSERVED')) { if (ofHabitat(findSource(log.feature_id))) notes.observedNoProduct++; continue; }     // a visit with no product: not an application
+
+                const prods = this._clean(Utils.parseProducts(log), canonical);
+                const isDot = this._isDot(log);
+                let ties = [], loose = [];
+                const direct = findSource(log.feature_id);
+                if (log.feature_id != null && log.feature_id !== '') {
+                    if (direct) ties = [{ source: direct, share: 1, how: isDot ? 'dot' : 'app' }];
+                    else loose = [{ share: 1, reason: 'source_removed' }];
+                } else {
+                    loose = [{ share: 1, reason: isDot ? 'dot_no_source' : 'entered_no_source' }];
+                }
+                post({ when: log.timestamp_iso, worker: worker(log.truck_id, null), isSpray: false, methodLabel: this._methodLabel(log), products: prods, ties, loose, amountMissing: false });
+            }
+
+            // ==============================================================
+            // B2. THE DOT (upload-page rows)
+            // ==============================================================
+            // piece.dot: { presses, breadcrumbs, lines, slots, drains } as API.getDotForReport reads them.
+            //   drains: each breadcrumb's one answer to "did you treat drains on it?" (rows of dot_drain_answers).
+            // (See HOW EACH KIND OF WORK IS COUNTED at the top of this file.)
+            const dot = piece.dot || {};
+            const dotPresses = (dot.presses || []).filter(Boolean), dotCrumbs = (dot.breadcrumbs || []).filter(Boolean);
+            // The DOT work still waiting for the tech's answer in these dates, and whose it is (BUILD_RULES.md
+            // rule 5): work no tech has been through in a review, the same test the Hub's count uses
+            // (DotBand.waiting). Counted whatever habitat is picked: until he answers, nobody knows its source.
+            // TWIN: DotBand.waiting in js/dotBand.js (BUILD_RULES.md, "Code that exists twice").
+            if ((dotPresses.length > 0 || dotCrumbs.length > 0 || (dot.lines || []).length > 0) && !eqCode && !opCode) {
+                if (typeof DotBand === 'undefined') throw new Error('the DOT part of the report is not loaded');
+                const slotIndex = DotBand.slotIndex(dot.slots);
+                const number = (v) => { const x = Number(v); return (v === null || v === undefined || v === '' || !isFinite(x)) ? null : x; };
+                // Every Yes and No, by the piece of work it is for.
+                const linesByWork = new Map();
+                for (const a of (dot.lines || [])) {
+                    if (!a || a.row_id == null || a.source_id == null || a.mistake === true) continue;
+                    const key = String(a.row_id).toLowerCase();
+                    if (!linesByWork.has(key)) linesByWork.set(key, { yes: new Map(), any: 0, used: false, first: a });
+                    const entry = linesByWork.get(key);
+                    entry.any++;
+                    if (a.treated === true) entry.yes.set(String(a.source_id).toLowerCase(), a);      // the same source answered twice counts once
+                }
+                // Breadcrumbs whose tech said "No, I treated no drains on it": one answer, with no line per drain.
+                const saidNoDrains = new Set((dot.drains || []).filter((d) => d && d.row_id != null && d.drains === false).map((d) => String(d.row_id).toLowerCase()));
+                // Work marked a mistake is not work, and neither is any answer given for it.
+                const notWork = (id) => { const entry = linesByWork.get(String(id).toLowerCase()); if (entry) entry.used = true; };
+                // One piece of work. w: { id, serial, kind, when, timeKnown, at, slot, amount, unit, method, techProduct, reviewed, added }
+                // added: the products the tech added to it in the review (DotBand.addedOf). Each is counted as its own product,
+                // tied to the same sources in the same shares as the DOT's own.
+                const postDot = (w) => {
+                    if (!inRange(w.when)) return;
+                    const entry = linesByWork.get(String(w.id).toLowerCase());
+                    if (entry) entry.used = true;
+                    if (w.timeKnown && !w.reviewed) {
+                        dotWaiting++;
+                        const named = (typeof UnitLines !== 'undefined' && UnitLines.unitName) ? UnitLines.unitName(w.serial) : '';
+                        const label = named || ('DOT ' + w.serial);
+                        if (!dotWaitingBy.has(label)) dotWaitingBy.set(label, { label, work: 0, oldest: w.when });
+                        const line = dotWaitingBy.get(label);
+                        line.work++;
+                        if (String(w.when) < String(line.oldest)) line.oldest = w.when;
+                    }
+                    if (w.kind === 'observed') {
+                        // A visit with no product: not an application. Each source he said Yes to was looked at.
+                        for (const id of (entry ? entry.yes.keys() : [])) { const s = findSource(id); if (s && ofHabitat(s)) notes.observedNoProduct++; }
+                        return;
+                    }
+                    const named = DotBand.productOf({ serial: w.serial, slot: w.slot, techProduct: w.techProduct }, w.timeKnown ? w.at : null, slotIndex);
+                    const name = named || DotBand.unnamedProduct(w.slot);
+                    const own = (w.amount !== null && w.amount > 0) ? [{ chemical: name, display: name, dose_value: w.amount, dose_unit: w.unit }] : [];
+                    const prods = this._clean(own.concat((w.added || []).map((x) => ({ chemical: x.product, display: x.product, dose_value: x.amount, dose_unit: x.unit }))), canonical);
+                    let ties = [], loose = [];
+                    if (entry && entry.yes.size > 0) ({ ties, loose } = sharesFor(entry));
+                    else if (!w.timeKnown) loose = [{ share: 1, reason: 'dot_no_time' }];
+                    else if (!w.reviewed) loose = [{ share: 1, reason: 'dot_waiting' }];         // nobody has been through it: even its kind is not confirmed
+                    else if (w.kind === 'route') loose = [{ share: 1, reason: 'dot_route' }];
+                    else if ((entry && entry.any > 0) || saidNoDrains.has(String(w.id).toLowerCase())) loose = [{ share: 1, reason: 'dot_no' }];   // "No" to every source, or one "No" for all the drains on its path
+                    else loose = [{ share: 1, reason: 'dot_nothing_near' }];
+                    const method = String(w.method || '').trim();
+                    if (post({ when: w.when, worker: dotWorker(w.serial), isSpray: false, methodLabel: method ? 'DOT by ' + this._titleCase(method).toLowerCase() : 'DOT', products: prods, ties, loose, amountMissing: own.length === 0 })
+                        && own.length === 0) notes.dotAmountNotSaid++;
+                };
+                for (const p of dotPresses) {
+                    const timeKnown = !p._noTime, when = timeKnown ? p.event_time : p.created_at;
+                    if (p.kind === 'LARVAE' || p.kind === 'PUPAE') {
+                        if (inRange(when) && !habitat) { inspections++; dotWorker(p.serial).inspections++; }       // a dip is on no source, so one habitat leaves it out
+                        continue;
+                    }
+                    if (p.kind !== 'SPOT' && p.kind !== 'OBSERVED') continue;
+                    if (p.tech_mistake === true) { notWork(p.id); continue; }
+                    const fixed = number(p.tech_amount);
+                    postDot({ id: p.id, serial: p.serial, kind: p.kind === 'SPOT' ? 'spot' : 'observed', when, timeKnown, at: p.event_time, slot: p.slot,
+                        amount: fixed !== null ? fixed : number(p.amount), unit: fixed !== null ? p.tech_unit : p.unit, method: p.tech_method || p.method, techProduct: p.tech_product || null, reviewed: p.reviewed === true, added: DotBand.addedOf(p.added_products) });
+                }
+                for (const b of dotCrumbs) {
+                    if (b.mistake === true || b.tech_mistake === true) { notWork(b.id); continue; }
+                    const timeKnown = !b._noTime, said = b.tech_kind || b.kind, fixed = number(b.tech_amount);
+                    postDot({ id: b.id, serial: b.serial, kind: said === 'route' ? 'route' : 'source', when: timeKnown ? (b.ended_at || b.started_at) : b.created_at, timeKnown, at: b.started_at, slot: b.slot,
+                        amount: fixed !== null ? fixed : number(b.amount), unit: fixed !== null ? b.tech_unit : b.unit, method: b.tech_method || b.method, techProduct: b.tech_product || null, reviewed: b.reviewed === true, added: DotBand.addedOf(b.added_products) });
+                }
+                // A Yes whose piece of work is not among the rows handed in. Each line carries what it needs
+                // (the view dot_answer_lines), so the work is counted from the line itself: never dropped.
+                for (const [id, entry] of linesByWork) {
+                    if (entry.used || entry.yes.size === 0) continue;
+                    const a = entry.first;
+                    postDot({ id, serial: a.serial, kind: a.what === 'observed' ? 'observed' : 'source', when: a.work_end || a.work_time, timeKnown: true, at: a.work_time, slot: a.slot,
+                        amount: number(a.amount), unit: a.unit, method: a.method, techProduct: a.tech_product || null, reviewed: true, added: DotBand.addedOf(a.added_products) });
+                }
+            }
+        };
+
+        // Every piece is in. Make the lists the page prints, and check them.
+        const finish = () => {
+            phoneOnly.by = Array.from(phoneWho, ([label, sources]) => ({ label, sources })).sort((a, b) => b.sources - a.sources || a.label.localeCompare(b.label));
+            // (comes to: rounded to 4 places so 0.1 x 3 reads 0.3)
+            phoneOnly.said = Array.from(saidLines.values(), (l) => ({ ...l, total: Math.round(l.amount * l.drains * 10000) / 10000 }))
+                .sort((a, b) => a.product.localeCompare(b.product) || a.unit.localeCompare(b.unit) || a.amount - b.amount);
+
+            // ==============================================================
+            // C. THE LISTS THE PAGE PRINTS
+            // ==============================================================
+            const productList = [...products.values()].map((p) => ({
+                key: p.key, name: p.name, unit: p.unit, amount: p.amount, carriedGallons: p.carried, times: p.times, estimate: p.estimate,
+                onList: p.onList, oddUnit: p.oddUnit, ownUnit: p.ownUnit,
+                how: [...p._how.entries()].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+            })).sort((a, b) => b.times - a.times || a.name.localeCompare(b.name) || a.unit.localeCompare(b.unit));
+
+            const workerList = [...workers.values()].filter((w) => w.sprays + w.treatments + w.inspections > 0).map((w) => ({
+                key: w.key, isTruckUnit: w.isTruckUnit, isDot: w.isDot === true, unitName: w.unitName, equipmentCode: w.equipmentCode, equipment: w.equipment,
+                operatorCode: w.operatorCode, operator: w.operator, sprays: w.sprays, treatments: w.treatments, inspections: w.inspections,
+                products: this._list(w._amounts), sourcesTreated: w._sources.size
+            })).sort((a, b) => a.equipment.localeCompare(b.equipment, undefined, { numeric: true }) || a.operator.localeCompare(b.operator, undefined, { numeric: true }) || a.key.localeCompare(b.key));
+
+            const finishLine = (l) => ({ id: l.id, type: l.type, typeLabel: l.typeLabel, kind: l.kind, name: l.name, named: l.named, tag: l.tag, times: l.times, days: l._days.size, shared: l.shared, lastTreated: l.lastTreated,
+                amounts: this._list(l._amounts), amountMissing: l.amountMissing, how: [...l._how].map((h) => this.HOW[h] || h).sort() });
+            const newestFirst = (a, b) => Date.parse(b.lastTreated) - Date.parse(a.lastTreated) || a.name.localeCompare(b.name) || String(a.id).localeCompare(String(b.id));
+            const sourceList = [...sources.values()].map((l) => Object.assign(finishLine(l), { by: [...l._by.values()].sort() })).sort(newestFirst);
+
+            // The back pages: by equipment or tech, then by date (oldest first), with a subtotal for each.
+            const groupList = workerList.filter((w) => groups.has(w.key)).map((w) => {
+                const lines = [...groups.get(w.key).values()].map(finishLine).sort((a, b) => -newestFirst(a, b));
+                const subtotal = new Map();
+                for (const l of lines) this._addInto(subtotal, l.amounts.map((a) => ({ key: a.key, name: a.name, unit: a.unit, amount: a.amount, carried: a.carried, estimate: a.estimate })), 1);
+                return { workerKey: w.key, equipment: w.equipment, operator: w.operator, isTruckUnit: w.isTruckUnit, isDot: w.isDot, unitName: w.unitName, lines, treatments: lines.reduce((s, l) => s + l.times, 0), days: lines.reduce((s, l) => s + l.days, 0), subtotal: this._list(subtotal) };
+            });
+
+            const kinds = new Map();
+            for (const s of sourceList) kinds.set(s.kind, (kinds.get(s.kind) || 0) + 1);
+            const sourcesByKind = [...kinds.entries()].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind));
+
+            const untiedList = this.REASON_ORDER.filter((r) => untied.has(r)).concat([...untied.keys()].filter((r) => !this.REASON_ORDER.includes(r)))
+                .map((r) => { const u = untied.get(r); return { reason: u.reason, words: u.words, jobs: u.jobs, amounts: this._list(u._amounts) }; });
+            const untiedTotal = new Map();
+            for (const u of untiedList) this._addInto(untiedTotal, u.amounts, 1);
+            // The same, one line for each piece of work: by reason (in the order above), then oldest first.
+            const reasonRank = (r) => { const i = this.REASON_ORDER.indexOf(r); return i < 0 ? 999 : i; };
+            untiedJobs.sort((a, b) => reasonRank(a.reason) - reasonRank(b.reason) || Date.parse(a.when) - Date.parse(b.when) || a.workerKey.localeCompare(b.workerKey) || JSON.stringify(a.amounts).localeCompare(JSON.stringify(b.amounts)));
+            const untiedDetailTotal = new Map();
+            for (const j of untiedJobs) this._addInto(untiedDetailTotal, j.amounts, 1);
+
+            // ---- THE CHECK: applied = tied to a source + not tied, for every product ----
+            // Worked out from the finished lists above (what the page will print), not from
+            // the running tables, so a fault in building a list shows up here.
+            const tiedTotal = new Map();
+            for (const s of sourceList) this._addInto(tiedTotal, s.amounts, 1);
+            const backPageTotal = new Map();
+            for (const g of groupList) this._addInto(backPageTotal, g.subtotal, 1);
+            const amountOf = (table, key) => (table.get(key) ? table.get(key).amount : 0);
+            const everyKey = new Set([...productList.map((p) => p.key), ...tiedTotal.keys(), ...untiedTotal.keys(), ...backPageTotal.keys()]);
+            const checkLines = [...everyKey].map((key) => {
+                const p = productList.find((x) => x.key === key) || tiedTotal.get(key) || untiedTotal.get(key) || backPageTotal.get(key);
+                const applied = productList.find((x) => x.key === key) ? productList.find((x) => x.key === key).amount : 0;
+                const tied = amountOf(tiedTotal, key), loose = amountOf(untiedTotal, key), backPages = amountOf(backPageTotal, key), looseDetail = amountOf(untiedDetailTotal, key);
+                const tol = this.TOLERANCE * Math.max(1, Math.abs(applied));
+                return { key, name: p.name, unit: p.unit, applied, tied, untied: loose, backPages, untiedDetail: looseDetail,
+                    ok: Math.abs(applied - tied - loose) <= tol && Math.abs(backPages - tied) <= tol && Math.abs(looseDetail - loose) <= tol };
+            }).sort((a, b) => a.name.localeCompare(b.name) || a.unit.localeCompare(b.unit));
+
+            notes.notOnProductList = [...offList].sort();
+            const filterWords = [eqCode ? 'Equipment: ' + (eqNames[eqCode] || eqCode) : 'All equipment', opCode ? 'Operator: ' + (opNames[opCode] || opCode) : 'all operators'];
+            if (habitat) filterWords.push('Habitat: ' + habitat);
+            return {
+                range: { start: new Date(start), end: new Date(end) },
+                filter: { equipmentCode: eqCode || 'all', operatorCode: opCode || 'all', habitat: habitat || 'all', words: filterWords.join(' · ') },
+                leftOut,                        // with a habitat picked: truck sprays and treatments in these dates that are not in this report
+                headline: { sourcesTreated: sourceList.length, productsApplied: new Set(productList.map((p) => p.name)).size, truckGallons, inspections, jobs: jobsCounted },
+                products: productList,          // section 1
+                workers: workerList,            // section 2
+                sources: sourceList,            // section 3: one line per source, newest first
+                groups: groupList,              // section 3 for the back pages: by equipment or tech, then by date
+                sourcesByKind,                  // section 3 for page 1: counts by kind
+                untied: {                       // section 4
+                    lines: untiedList, total: this._list(untiedTotal),
+                    jobs: untiedJobs,           // the same amounts, one line for each piece of work
+                    spraysWaiting,               // truck sprays the tech has not answered for yet, in these dates
+                    waitingBy: Array.from(waitingBy.values()).sort((a, b) => b.sprays - a.sprays || a.label.localeCompare(b.label)),
+                    dotWaiting,                  // pieces of DOT work no tech has been through in a review yet, in these dates
+                    dotWaitingBy: Array.from(dotWaitingBy.values()).sort((a, b) => b.work - a.work || a.label.localeCompare(b.label))
+                },
+                phoneOnly,                      // sources a tech marked on the field map with no unit behind it: in none of the numbers above
+                check: { ok: checkLines.every((l) => l.ok), lines: checkLines },
+                notes
+            };
+        };
+        return { add, finish };
+    },
+};

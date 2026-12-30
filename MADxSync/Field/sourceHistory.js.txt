@@ -1,0 +1,408 @@
+// ============================================
+// A SOURCE'S TREATMENT HISTORY, FOR ITS CARD        (Hub 431, Dec 29 2026)
+// ============================================
+//
+// THE RULE (Justin, Dec 29 2026):
+//   "A treatment is the total of what happened to that source in one day by however many pieces of
+//    equipment does it. If 3 techs are treating one source it's one treatment in the history with the sum
+//    total and break downs of each unit for that day."
+//
+// So the card lists DAYS, newest first, and each day is ONE entry:
+//   TREATMENT   any product went on the source that day, from any unit. The day's total, one line per
+//               product, and under it each unit with all it recorded.
+//   OBSERVED    nothing but the Observed button that day (a DOT's or the app's): someone looked and it
+//               needed no product. Shown as its own kind of entry, with the unit that pressed it.
+// NOTHING ELSE IS ON THE CARD. A larvae or pupae mark is not (Justin, Dec 29 2026, Hub 433): a mark is a
+// place on the map, and most stand outside any source, so a card that showed some would read as "none
+// found" where it showed none. The marks are on the map, in the Operations Report and in the feed.
+// Ten sprays by one truck are one treatment. Two units on one day are one treatment by two units.
+//
+// WHICH DAY: the calendar day on this computer's clock (the office's own day, as everywhere in the
+// Hub), and a piece of work belongs to the day it ENDED, whole: the Operations Report's own rule
+// (js/reportNumbers.js), so the card and the report never put one spray on two different days.
+// A truck spraying from 11:50 PM to 12:10 AM is on the second day.
+//
+// WHAT IS ADDED UP, AND WHAT IS NOT
+//   - Only like with like: one line per product and unit of measure. Gallons are never added to ounces.
+//     Two units that name one product differently give two lines: nothing here guesses they are the same.
+//   - Work the tech put on several sources is SPLIT EQUALLY between them, and the card says so: "1.20 gal, an
+//     equal share of 2.40 gal put on 2 sources". This is the Operations Report's rule (js/reportNumbers.js),
+//     so a source's card and its line in the report say the same number, and the cards of two sources that
+//     shared a spray add up to the spray and not to twice it. (Hub 431 to 433 carried the whole on each. Justin,
+//     Dec 29 2026: "The report has to split the total. That is correct... the totals match and it gives the
+//     details necessary to equate to those conclusions.") Nobody measured how much went on each source: an
+//     equal share is the Hub's arithmetic, and is always said to be a share.
+//   - Work with no amount is never hidden: the day says how many pieces have none.
+//
+// THIS FILE WORKS NOTHING OUT ABOUT WHAT COUNTS. Which work is on a source is decided before it gets here: on the
+// Hub by the gate the source's colour goes through (findTreatmentHistory in js/utils.js), in the database by the
+// same rule (field_source_history). A truck's or a DOT's line exists only because a tech said Yes in a review.
+//
+// It draws nothing on the map, reads nothing from the database and writes nowhere. It is handed the source's LINES
+// (section 1) and one thing it may ask:
+//   look.listed(name, amount, unit)   a typed amount as the Operations Report reads it through the district's product
+//                                 list: { name, amount, unit, converted }, or null (shown as typed). Left out: as typed.
+//
+// Depends on: nothing.
+//
+// THE iPAD APP CARRIES A COPY OF THIS FILE (Dec 29 2026; BUILD_RULES.md, "Code that exists twice").
+// The app (repo MADxSync) runs this same file on the iPad, with no page, to draw the same card from the same lines.
+//   - Change this file and tests/static/check_repo.mjs goes red until the new file is in the app too.
+//   - Use nothing a bare engine lacks: no window, no document, no network, and no ?. or ??.
+
+const SourceHistory = {
+
+    MOST_DAYS: 10,          // days listed on a card (the newest)
+    MOST_RECORDS: 2000,     // records read for one source before they are put into days
+
+    KIND_WORDS: { truck: 'truck', dot: 'hand work', phone: 'field map', app: 'app' },
+    METHOD_WORDS: { backpack: 'backpack', hand_can: 'hand can', truck: 'truck', atv: 'ATV', drone: 'drone', hand: 'by hand' },
+    SIDE_WORDS: { L: 'left side', R: 'right side', B: 'both sides', around: 'standing still' },
+
+    // The calendar day of a moment on this computer's clock: 'YYYY-MM-DD'. (The same day js/truckBand.js and js/dotBand.js count by.)
+    localDay: function(iso) {
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    },
+
+    _num: function(v) { const n = Number(v); return (v === null || v === undefined || v === '' || !isFinite(n)) ? null : n; },
+    _text: function(v) { return (v === null || v === undefined) ? '' : String(v).trim(); },
+    method: function(m) { const k = this._text(m).toLowerCase(); return k ? (this.METHOD_WORDS[k] || k.replace(/_/g, ' ')) : ''; },
+
+    // An amount as it is printed: always to two places, so a column of them reads at a glance.
+    amountText: function(amount, unit) {
+        const n = this._num(amount);
+        if (n === null) return '';
+        return (n.toFixed(2) + ' ' + this._text(unit)).trim();
+    },
+
+    // ------------------------------------------------------------------
+    // 1. ONE LINE -> ONE PIECE OF WORK
+    // ------------------------------------------------------------------
+    // THE CARD IS DRAWN FROM LINES (Hub 436), one for each piece of confirmed work on the source, so that ONE file
+    // draws the card wherever it is read: the Hub's map makes its lines from the records it holds (js/layers.js
+    // sourceLines); the field page and the iPad app are handed theirs by the database (field_source_history,
+    // sql/2027-01-15_source_history.sql). This file does not know which of the two it was given.
+    // A line, by how the work was done:
+    //   every line   { how, id, unit, unit_key, operator, start, end, shared }
+    //                unit: the unit's name as the office named it.  shared: how many sources the tech put this work on.
+    //   'truck'      gallons (the WHOLE spray's), valves ('1' | '2' | '12'), estimate,
+    //                chem1, chem2, chem3, oil: the name each line is counted under that day (a line nobody named says so in
+    //                its own name, as the Operations Report names it)
+    //                ounces, oz2, oz3: the WHOLE spray's, when the unit's own rows are held; side, reach: of the spray, when known
+    //                also: [who] also marked it in the app (counted once)
+    //   'dot'        what ('spot' | 'breadcrumb' | 'observed'), product (named, or its "(not named)" name),
+    //                amount, amount_unit (what he used IN ALL on that work), method, added: [{ product, amount, unit, method }]
+    //   'phone'      observed, by, said: [{ product, amount, unit }]      a tap finished on the field page
+    //   'app'        observed, products: [{ chemical, dose_value, dose_unit }], method, note      a record written onto the source
+    //
+    // A piece: { id, start, end, unitKey, unitName, unitKind, operator, what, observed, products, notes }
+    //   what      'spray' | 'spot' | 'path' | 'observed' | 'tap'
+    //   products  [{ name, amount, unit, whole, sharedBy, estimate, said, added, pump, oz, method, entered }]
+    //             amount null: none was recorded.   sharedBy: how many sources the tech put this work on (1: this one alone).
+    //             The amount is THIS SOURCE'S equal share. whole: the whole of the work, when it was put on more than one.
+    //             said: the tech's word on his phone, measured by no unit.   added: he added it in the review.
+    //             pump: an oil pump that was on (counted in pump minutes, not here).   oz: ounces of product in a truck's gallons.
+    //             entered: the amount as the tech typed it, when the product list turned it into the product's own unit.
+    //   notes     plain lines for the card, about this piece alone
+
+    // A TYPED AMOUNT IS READ AS THE OPERATIONS REPORT READS IT (Hub 435). A DOT's amount, the app's, a tech's word on his
+    // phone: each goes through the district's product list, so the card and the report name the product alike and give
+    // the amount in the same unit. What he typed is kept beside it (entered). A truck's gallons and ounces are the unit's
+    // own measurements and are not touched.
+    _listed: function(p, look) {
+        if (p.pump || p.amount === null || !look.listed) return p;
+        const read = look.listed(p.name, p.amount, p.unit);
+        if (!read) return p;
+        const out = Object.assign({}, p, { name: read.name, amount: read.amount, unit: read.unit });
+        if (read.converted) {
+            out.entered = this.amountText(p.amount, p.unit);
+            if (p.whole !== null && p.whole !== undefined) { const w = look.listed(p.name, p.whole, p.unit); if (w) out.whole = w.amount; }
+        }
+        return out;
+    },
+
+    piece: function(line, look) {
+        if (!line || !line.how) return null;
+        if (line.how === 'truck') return this._truckPiece(line);
+        const piece = line.how === 'dot' ? this._dotPiece(line) : line.how === 'phone' ? this._phonePiece(line) : line.how === 'app' ? this._appPiece(line) : null;
+        if (piece) piece.products = piece.products.map((p) => this._listed(p, look));
+        return piece;
+    },
+
+    _sharedBy: function(line) { return Number(line.shared) > 1 ? Number(line.shared) : 1; },
+
+    _truckPiece: function(line) {
+        const sharedBy = this._sharedBy(line), valves = this._text(line.valves) || '1', estimate = line.estimate === true;
+        // This source's equal share of what the unit measured for the whole spray.
+        const part = (v) => { const n = this._num(v); return n !== null && n > 0 ? n / sharedBy : null; };
+        const whole = (v) => sharedBy > 1 ? this._num(v) : null;
+        const products = [];
+        if (valves.includes('1') || !valves.includes('2')) {
+            products.push({ name: this._text(line.chem1) || 'Chem 1 (not named)', amount: (this._num(line.gallons) || 0) / sharedBy, unit: 'gal', whole: whole(line.gallons), sharedBy, estimate, oz: part(line.ounces) });
+            for (const [name, oz] of [[line.chem2, line.oz2], [line.chem3, line.oz3]]) {
+                if (part(oz) !== null) products.push({ name: this._text(name), amount: part(oz), unit: 'oz', whole: whole(oz), sharedBy, estimate });
+            }
+        }
+        if (valves.includes('2')) products.push({ name: this._text(line.oil) || 'Oil pump (not named)', amount: null, unit: '', pump: true, sharedBy });
+        const notes = [];
+        if (line.side && this.SIDE_WORDS[line.side]) notes.push('Sprayed ' + this.SIDE_WORDS[line.side] + (line.reach > 0 ? ', reach ' + Math.round(line.reach) + ' ft' : ''));
+        for (const who of (Array.isArray(line.also) ? line.also : [])) notes.push('Also marked in the app by ' + (this._text(who) || 'a tech') + '; counted once');
+        return { id: line.id, start: line.start, end: line.end || line.start, unitKey: this._text(line.unit_key) || 'truck', unitName: this._text(line.unit) || 'Truck unit', unitKind: 'truck',
+            operator: this._text(line.operator), what: 'spray', observed: false, products, notes };
+    },
+
+    _dotPiece: function(line) {
+        const observed = line.what === 'observed', sharedBy = this._sharedBy(line), method = this.method(line.method);
+        // An amount of the DOT's is what he used IN ALL on that work: this source's part is an equal share of it, as in the report.
+        const part = (v) => { const n = this._num(v); return n === null ? null : n / sharedBy; };
+        const whole = (v) => sharedBy > 1 ? this._num(v) : null;
+        const products = [];
+        if (!observed) {
+            products.push({ name: this._text(line.product) || 'DOT product (not named)', amount: part(line.amount), unit: this._text(line.amount_unit), whole: whole(line.amount), sharedBy, method });
+            for (const x of (Array.isArray(line.added) ? line.added : [])) {
+                if (!x || !this._text(x.product) || !(this._num(x.amount) > 0)) continue;
+                products.push({ name: this._text(x.product), amount: part(x.amount), unit: this._text(x.unit), whole: whole(x.amount), sharedBy, added: true, method: this.method(x.method) });
+            }
+        }
+        return { id: line.id, start: line.start, end: line.end || line.start, unitKey: this._text(line.unit_key) || 'dot', unitName: this._text(line.unit) || 'DOT', unitKind: 'dot', operator: '',
+            what: observed ? 'observed' : line.what === 'breadcrumb' ? 'path' : 'spot', observed, products, notes: [] };
+    },
+
+    // A tap he finished on the field page: no unit recorded it. What a storm drain's carries is what he SAID went in.
+    _phonePiece: function(line) {
+        const observed = line.observed === true, by = this._text(line.by);
+        const said = (Array.isArray(line.said) ? line.said : []).filter((w) => w && this._text(w.product) && this._num(w.amount) > 0);
+        const products = observed ? [] : (said.length
+            ? said.map((w) => ({ name: this._text(w.product), amount: this._num(w.amount), unit: this._text(w.unit), sharedBy: 1, said: true }))
+            : [{ name: '', amount: null, unit: '', sharedBy: 1 }]);
+        return { id: line.id, start: line.start, end: line.start, unitKey: 'phone:' + by.toLowerCase(), unitName: by ? 'Field map, ' + by : 'Field map', unitKind: 'phone', operator: '',
+            what: observed ? 'observed' : 'tap', observed, products,
+            notes: [observed ? 'Marked observed on the field map. No unit recorded it.' : 'Marked treated on the field map. No unit recorded it.'] };
+    },
+
+    // A record written straight onto the source (the office's "Drop Treatment Pin", and the app's of old).
+    _appPiece: function(line) {
+        const observed = line.observed === true, method = this.method(line.method);
+        const list = observed ? [] : (Array.isArray(line.products) ? line.products : []).filter((p) => p && this._text(p.chemical));
+        const products = observed ? [] : (list.length
+            ? list.map((p) => ({ name: this._text(p.chemical), amount: this._num(p.dose_value) > 0 ? this._num(p.dose_value) : null, unit: this._text(p.dose_unit), sharedBy: 1, method }))
+            : [{ name: '', amount: null, unit: '', sharedBy: 1, method }]);
+        return { id: line.id, start: line.start, end: line.start, unitKey: this._text(line.unit_key) || 'app', unitName: this._text(line.unit) || 'App', unitKind: 'app', operator: this._text(line.operator),
+            what: observed ? 'observed' : 'tap', observed, products, notes: this._text(line.note) ? ['Note: ' + this._text(line.note)] : [] };
+    },
+
+    // ------------------------------------------------------------------
+    // 2. THE PIECES -> DAYS
+    // ------------------------------------------------------------------
+
+    // Add a list of products up, like with like. Gives { lines, pumps, missing }:
+    //   lines   [{ name, unit, amount, oz, ozOf, shared, estimate, said }]  one per product and unit, in the order first met
+    //           shared: how much of the amount is an equal share of work put on more than one source
+    //   pumps   [name]                               oil pumps that were on
+    //   missing how many products carry no amount
+    sum: function(products) {
+        const lines = [], by = new Map(), pumps = [];
+        let missing = 0;
+        for (const p of (products || [])) {
+            if (p.pump) { if (!pumps.includes(p.name)) pumps.push(p.name); continue; }
+            if (p.amount === null) { missing++; continue; }
+            const key = p.name.toLowerCase() + '|' + p.unit.toLowerCase();
+            let line = by.get(key);
+            if (!line) { line = { name: p.name, unit: p.unit, amount: 0, oz: 0, ozOf: 0, shared: 0, estimate: 0, said: 0 }; by.set(key, line); lines.push(line); }
+            line.amount += p.amount;
+            if (p.oz > 0) { line.oz += p.oz; line.ozOf += p.amount; }      // ozOf: how much of the amount those ounces are known for
+            if (p.sharedBy > 1) line.shared += p.amount;
+            if (p.estimate) line.estimate += p.amount;
+            if (p.said) line.said += p.amount;
+        }
+        return { lines, pumps, missing };
+    },
+
+    // The days of a source, newest first. Each: { day, kind, start, end, units, total }
+    //   kind   'treatment' | 'observed'
+    //   units  [{ key, name, kind, operator, pieces, start, end, total }]   in the order they first worked
+    //   total  the day's sum (see sum)
+    days: function(lines, look) {
+        const seen = new Set(), byDay = new Map();
+        look = look || {};
+        for (const line of (lines || [])) {
+            const piece = this.piece(line, look);
+            if (!piece || !isFinite(Date.parse(piece.start)) || !isFinite(Date.parse(piece.end))) continue;
+            if (piece.id != null) { if (seen.has(piece.id)) continue; seen.add(piece.id); }      // the same record held twice counts once
+            const day = this.localDay(piece.end);
+            if (!day) continue;
+            if (!byDay.has(day)) byDay.set(day, []);
+            byDay.get(day).push(piece);
+        }
+        const out = [];
+        for (const [day, pieces] of byDay) {
+            pieces.sort((p, q) => Date.parse(p.start) - Date.parse(q.start));
+            const units = [], byKey = new Map();
+            for (const p of pieces) {
+                let u = byKey.get(p.unitKey);
+                if (!u) { u = { key: p.unitKey, name: p.unitName, kind: p.unitKind, operator: p.operator, pieces: [], start: p.start, end: p.end }; byKey.set(p.unitKey, u); units.push(u); }
+                u.pieces.push(p);
+                if (Date.parse(p.end) > Date.parse(u.end)) u.end = p.end;
+                if (!u.operator && p.operator) u.operator = p.operator;
+            }
+            for (const u of units) u.total = this.sum(u.pieces.reduce((all, p) => all.concat(p.products), []));
+            out.push({ day, kind: pieces.some((p) => !p.observed) ? 'treatment' : 'observed',
+                start: pieces[0].start, end: pieces.reduce((e, p) => Date.parse(p.end) > Date.parse(e) ? p.end : e, pieces[0].end),
+                units, total: this.sum(pieces.reduce((all, p) => all.concat(p.products), [])) });
+        }
+        out.sort((a, b) => b.day.localeCompare(a.day));
+        return out.slice(0, this.MOST_DAYS);
+    },
+
+    // ------------------------------------------------------------------
+    // 3. THE WORDS
+    // ------------------------------------------------------------------
+
+    // A day ('YYYY-MM-DD', as localDay gives it) as it is printed. From the day itself, not from a moment in it: work that
+    // began the evening before is still on this day's entry.
+    dayText: function(day) { const p = String(day).split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); },
+    timeText: function(iso) { return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); },
+    spanText: function(start, end) {
+        const a = this.timeText(start), b = this.timeText(end);
+        return a === b ? a : a + ' to ' + b;
+    },
+    count: function(n, one, many) { return n + ' ' + (n === 1 ? one : many); },
+
+    // "2 sprays", "2 spots, 1 path", "Observed"
+    workWords: function(pieces) {
+        const n = (what) => pieces.filter((p) => p.what === what).length;
+        const parts = [];
+        if (n('spray')) parts.push(this.count(n('spray'), 'spray', 'sprays'));
+        if (n('spot')) parts.push(this.count(n('spot'), 'spot', 'spots'));
+        if (n('path')) parts.push(this.count(n('path'), 'path', 'paths'));
+        if (n('tap')) parts.push(this.count(n('tap'), 'treatment marked', 'treatments marked'));
+        if (n('observed')) parts.push(n('observed') === 1 ? 'Observed' : 'Observed ' + n('observed') + ' times');
+        return parts.join(', ');
+    },
+
+    // One product of one piece, for the list under a unit.
+    productWords: function(p) {
+        if (p.pump) return (p.name || 'Oil pump') + ': pump on';
+        const name = p.name || 'no product named';
+        if (p.amount === null) return name + ': no amount';
+        let text = name + ': ' + this.amountText(p.amount, p.unit);
+        if (p.oz > 0) text += ' (' + this.amountText(p.oz, 'oz') + ' of product in it)';
+        if (p.sharedBy > 1 && p.whole !== null && p.whole !== undefined) text += ', an equal share of ' + this.amountText(p.whole, p.unit) + ' put on ' + p.sharedBy + ' sources';
+        if (p.estimate) text += ' (estimate, power was lost)';
+        if (p.said) text += ' (the tech said so; no unit measured it)';
+        if (p.entered) text += ' (entered as ' + p.entered + ')';
+        if (p.added) text += ' (added in the review)';
+        if (p.method) text += ' · ' + p.method;
+        return text;
+    },
+    pieceWords: function(p) {
+        const head = this.spanText(p.start, p.end) + ' · ';
+        if (p.observed) return head + 'Observed, no product';
+        return head + p.products.map((x) => this.productWords(x)).join('; ');
+    },
+
+    // ------------------------------------------------------------------
+    // 4. THE CARD
+    // ------------------------------------------------------------------
+    // The history as page code, for a source's pop-up. '' when the source has none.
+    // esc: makes text safe to put in a page (Utils.escapeHtml).
+    //
+    // AT A GLANCE (Justin, Dec 29 2026): "Those quantity numbers should be fluorescent green almost illuminated.
+    // So that total gallons and chem oz etc. are known immediately... The visual has to be very quick with all
+    // the details explorable... If there is a problem, the management shouldnt have to search for the data."
+    //   - A day's line and its amounts are in its heading, so they are read whether the day is open or shut.
+    //   - Every amount is bright green. Every problem is amber and bold: no amount, an estimate, a product nobody
+    //     named, a tech's word no unit measured.
+    //   - Everything else is quiet, and under the heading: who, when, each piece of work.
+    //   - Nothing is said twice: a day with one unit has no separate total, because the unit's amounts ARE the total.
+
+    KIND_TITLES: { treatment: 'Treatment', observed: 'Observed, no product' },
+
+    // THE CARD AS A MODEL (Hub 437): what is said, in what order, and how each part is to read. A web page draws it as
+    // page code (html, below); the iPad app draws the same model with its own drawing code. So the words, their order
+    // and their emphasis are decided HERE, once, for every screen.
+    //   [{ day, kind, head: [span], total: [row], units: [{ head: [span], rows: [row], each: [text], more: [text], notes: [text] }] }]
+    //   a span: { t: the words, r: how they read }      r: 'strong' | 'kind' | 'quiet' | 'amount' | 'warn' | 'name'
+    //   a row:  { spans: [span], inset: true when it is said OF the line above it }
+    //   Spans of one row or heading are set side by side with one space between them.
+    //   head   the day's heading (or the unit's)       total  the day's amounts, read with the day shut
+    //   rows   a unit's own amounts, when the day has more than one unit (with one unit they ARE the day's)
+    //   each   each piece of work, when the unit did more than one     more  one piece's own detail (how, as typed)
+    _name: function(name) { return (!name || /\(not named\)$/.test(name)) ? { t: name || 'Product not named', r: 'warn' } : { t: name, r: 'name' }; },
+    // The amounts of a day or of a unit: one row per product, the amount first.
+    _totalRows: function(total) {
+        const rows = [], quiet = (t) => ({ t, r: 'quiet' }), said = (t, r) => rows.push({ spans: [{ t, r }], inset: true });
+        for (const line of total.lines) {
+            const whole = line.oz > 0 && Math.abs(line.ozOf - line.amount) < 1e-9;      // the ounces are known for all of it
+            rows.push({ spans: [{ t: this.amountText(line.amount, line.unit), r: 'amount' }, this._name(line.name)]
+                .concat(whole ? [quiet('·'), { t: this.amountText(line.oz, 'oz'), r: 'amount' }, quiet('of product in it')] : []), inset: false });
+            if (line.estimate > 0) said(this.amountText(line.estimate, line.unit) + ' of it is an ESTIMATE (power was lost)', 'warn');
+            if (line.said > 0) said(this.amountText(line.said, line.unit) + ' of it is the tech\'s word on his phone; no unit measured it', 'warn');
+            if (line.shared > 0) said(this.amountText(line.shared, line.unit) + ' of it is an equal share of work put on more than one source', 'quiet');
+            if (line.oz > 0 && !whole) said(this.amountText(line.ozOf, line.unit) + ' of it held ' + this.amountText(line.oz, 'oz') + ' of product (the Hub is not holding the unit\'s own rows for the rest)', 'quiet');
+        }
+        for (const name of total.pumps) rows.push({ spans: [this._name(name), quiet('pump on')], inset: false });
+        if (total.missing > 0) rows.push({ spans: [{ t: total.missing === 1 ? '1 piece of work has NO AMOUNT' : total.missing + ' pieces of work have NO AMOUNT', r: 'warn' }], inset: false });
+        return rows;
+    },
+    model: function(days) {
+        return (days || []).map((day) => {
+            const n = day.units.length;
+            return { day: day.day, kind: day.kind,
+                head: [{ t: this.dayText(day.day), r: 'strong' }, { t: '·', r: 'quiet' }, { t: this.KIND_TITLES[day.kind], r: 'kind' }, { t: '· ' + (n === 1 ? day.units[0].name : n + ' units'), r: 'quiet' }],
+                total: day.kind === 'treatment' ? this._totalRows(day.total) : [],
+                units: day.units.map((unit) => {
+                    const one = unit.pieces.length === 1 ? unit.pieces[0] : null, notes = [];
+                    for (const p of unit.pieces) for (const note of p.notes) if (!notes.includes(note)) notes.push(note);
+                    return { head: [{ t: unit.name, r: 'strong' }, { t: '· ' + (this.KIND_WORDS[unit.kind] || unit.kind) + (unit.operator && unit.operator !== unit.name ? ' · ' + unit.operator : '')
+                            + ' · ' + this.workWords(unit.pieces) + ' · ' + this.spanText(unit.start, unit.end), r: 'quiet' }],
+                        rows: n === 1 ? [] : this._totalRows(unit.total),
+                        each: one ? [] : unit.pieces.map((p) => this.pieceWords(p)),
+                        more: one && one.products.some((x) => x.method || x.added || x.entered) ? [one.products.map((x) => this.productWords(x)).join('; ')] : [],
+                        notes };
+                }) };
+        });
+    },
+
+    // ---- the model as page code, for a source's pop-up on the Hub and its card on the field page ----
+    COLORS: { treatment: '#4CAF50', observed: '#FFA726', amount: '#39ff14', warn: '#FFA726', text: '#e8e8e8', quiet: '#9a9a9a' },
+    _amountHtml: function(text, esc) {
+        return `<span class="sh-amount" style="color:${this.COLORS.amount};font-weight:bold;font-size:1.2em;text-shadow:0 0 7px rgba(57,255,20,0.55);">${esc(text)}</span>`;
+    },
+    _warnHtml: function(text, esc) { return `<span class="sh-warn" style="color:${this.COLORS.warn};font-weight:bold;">${esc(text)}</span>`; },
+    _spanHtml: function(span, kind, esc) {
+        if (span.r === 'amount') return this._amountHtml(span.t, esc);
+        if (span.r === 'warn') return this._warnHtml(span.t, esc);
+        if (span.r === 'strong') return `<strong style="color:${this.COLORS.text};">${esc(span.t)}</strong>`;
+        if (span.r === 'kind') return `<span style="color:${this.COLORS[kind]};font-weight:bold;">${esc(span.t)}</span>`;
+        return `<span style="color:${span.r === 'quiet' ? this.COLORS.quiet : this.COLORS.text};">${esc(span.t)}</span>`;
+    },
+    _spansHtml: function(spans, kind, esc) { return spans.map((x) => this._spanHtml(x, kind, esc)).join(' '); },
+    _rowsHtml: function(rows, kind, esc) {
+        return rows.map((row) => `<div class="sh-line"${row.inset ? ' style="padding-left:10px;"' : ''}>${this._spansHtml(row.spans, kind, esc)}</div>`).join('');
+    },
+    _quietHtml: function(text, inset, esc) { return `<div style="color:${this.COLORS.quiet};${inset ? 'padding-left:10px;' : ''}">${esc(text)}</div>`; },
+    _dayHtml: function(day, open, esc) {
+        let html = `<details class="sh-day sh-${esc(day.kind)}"${open ? ' open' : ''} style="border-bottom:1px solid rgba(255,255,255,0.1);padding:5px 0;">`;
+        html += `<summary style="cursor:pointer;">${this._spansHtml(day.head, day.kind, esc)}`
+            + (day.total.length ? `<div class="sh-total" style="padding:2px 0 0 14px;">${this._rowsHtml(day.total, day.kind, esc)}</div>` : '') + `</summary>`;
+        for (const unit of day.units) {
+            html += `<div class="sh-unit" style="border-top:1px solid rgba(255,255,255,0.12);padding-top:4px;margin-top:4px;"><div>${this._spansHtml(unit.head, day.kind, esc)}</div>${this._rowsHtml(unit.rows, day.kind, esc)}`;
+            if (unit.each.length) html += `<details class="sh-each"><summary style="cursor:pointer;color:${this.COLORS.quiet};">Each one</summary>${unit.each.map((t) => this._quietHtml(t, true, esc)).join('')}</details>`;
+            html += unit.more.concat(unit.notes).map((t) => this._quietHtml(t, false, esc)).join('') + `</div>`;
+        }
+        return html + `</details>`;
+    },
+
+    // shut: every day shut, its amounts still read in its heading (a phone's card, where the room is short).
+    html: function(days, esc, shut) {
+        if (!days || days.length === 0) return '';
+        let html = `<br><strong>— MADx Data —</strong><div class="treatment-history" style="font-size:0.9em;line-height:1.45;color:${this.COLORS.text};">`;
+        this.model(days).forEach((day, i) => { html += this._dayHtml(day, i === 0 && shut !== true, esc); });
+        return html + `</div>`;
+    }
+};
+
+if (typeof module !== 'undefined') module.exports = SourceHistory;

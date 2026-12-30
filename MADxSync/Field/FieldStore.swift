@@ -99,6 +99,9 @@ final class FieldStore: ObservableObject {
     @Published var picked: Int? {
         didSet {
             guard picked != oldValue else { return }
+            // Another source (or none): its treatments are not read yet (Field/History.swift).
+            history = HistoryCard()
+            historyRead = nil
             writeCard()
             // Another source (or none): its chat is not read yet (Field/Chat.swift).
             chatHub = nil
@@ -159,6 +162,8 @@ final class FieldStore: ObservableObject {
     /// The Hub's lines for the source he has picked. nil: not read (yet). `chatFailed`: it was asked and did not answer.
     @Published private(set) var chatHub: [HubChatLine]?
     @Published private(set) var chatFailed = false
+    /// The treatments of the source he has picked, a day at a time: the Hub's own card (Field/History.swift).
+    @Published private(set) var history = HistoryCard()
     /// The bubbles on the map: where, and how many new lines.
     @Published private(set) var bubbles: [MapBubble] = []
     /// The larvae and pupae marks made on this iPad that still stand (Field/Spots.swift).
@@ -232,6 +237,9 @@ final class FieldStore: ObservableObject {
     private let addBook = AddBook(shelf: HubChoice.shelf)
     private var sendingAdds = false
     private let chatBook = ChatBook(shelf: HubChoice.shelf)
+    private let historyBook = HistoryBook(shelf: HubChoice.shelf)
+    /// The card whose treatments were read from the Hub: the source, and its "Last" line as it stood then.
+    private var historyRead: (key: String, last: String)?
     private var sendingChat = false
     private var chatDue = true                   // ask for every count at the next look (not only "anything since?")
     private var chatStamp: String?
@@ -267,7 +275,7 @@ final class FieldStore: ObservableObject {
         door.signOut()
         keep.forgetDistrict()
         ticker?.invalidate(); ticker = nil
-        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotData = nil; dotPass = nil; dotLook = nil; dotWaiting = 0; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
+        picture = nil; plain = nil; taps = []; spots = []; flags = nil; flagsWaiting = []; hubFlags = []; flagsDue = true; pending = nil; addsWaiting = []; hubPending = []; pendingDue = true; dotOffer = nil; dotName = ""; dotData = nil; dotPass = nil; dotLook = nil; dotWaiting = 0; flagsStamp = nil; chatCounts = nil; chatMine = []; chatHub = nil; chatFailed = false; history = HistoryCard(); historyRead = nil; bubbles = []; chatDue = true; chatStamp = nil; chatRead = nil; tapsWords = ""; tapsLate = false; left = nil; leftNames = [:]; products = nil; leftDue = true; over = nil; picked = nil; card = []; units = []; unitsAnswered = false; tally = SprayTally(); toAnswer = SprayTally(); answers = []; answersNeedLog = 0; answersHeld = 0; hubSaid = ""; counted = nil
         stamp = ""; got = nil; tried = nil; answered = false
         myName = ""; myUnits = nil; showUnits = false
         signInError = words
@@ -1409,6 +1417,35 @@ final class FieldStore: ObservableObject {
         }
     }
 
+    /// Read the picked source's confirmed work from the Hub (field_source_history) and have the Hub's own file make its
+    /// card of it (Field/History.swift). A source never treated has no "Last" line: nothing is shown and nothing asked.
+    /// No answer: the copy this iPad last saw of that source, and words that say so and how old it is.
+    func readHistory() async {
+        guard let source = pickedSource, let key = chatKey, let book = book else { return }
+        guard let last = card.first(where: { $0.cls == "last" })?.text else { history = HistoryCard(); return }
+        if let had = historyRead, had.key == key, had.last == last { return }
+        let asker = who
+        let kept = History.find(historyBook.load(), who: asker, key: key)
+        if history.days.isEmpty {
+            history = HistoryCard(days: kept.flatMap { try? book.history(lines: $0.lines, products: products) } ?? [], note: History.readingWords)
+        }
+        if products == nil { _ = await askProducts() }          // (the list the amounts are read through; without it they show as typed)
+        let answer = await door.ask("field_source_history", with: ["p_kind": source.kind, "p_id": source.id])
+        guard chatKey == key, who == asker else { return }      // he has picked another source since, or signed out
+        if case .ok(let data) = answer, let lines = History.lines(data), let days = try? book.history(lines: lines, products: products) {
+            history = HistoryCard(days: days, note: "")
+            historyRead = (key, last)
+            _ = historyBook.save(History.keep(historyBook.load(), who: asker, key: key, lines: lines, now: Date()))
+        } else {
+            let days = kept.flatMap { try? book.history(lines: $0.lines, products: products) } ?? []
+            if let kept = kept, !days.isEmpty {
+                history = HistoryCard(days: days, note: History.staleWords(read: kept.read, now: Date()))
+            } else {
+                history = HistoryCard(days: [], note: History.nothingWords)
+            }
+        }
+    }
+
     /// What the card of the picked source shows of its chat.
     var chatCard: (lines: [ShownChat], note: String) {
         guard let source = pickedSource else { return ([], "") }
@@ -1711,6 +1748,8 @@ final class FieldStore: ObservableObject {
     private func writeCard() {
         guard let n = picked, let book = book else { card = []; return }
         card = (try? book.card(n)) ?? []
+        // Its treatments: asked for when the card opens, and again only when its "Last" line is not the one asked about.
+        Task { await readHistory() }
     }
 
     private func readUnits(_ data: Data) {
