@@ -202,6 +202,22 @@ final class UnitLogTests: XCTestCase {
         XCTAssertFalse(UnitWeb.isNoTrouble(NSError(domain: "WebKitErrorDomain", code: 101)))
     }
 
+    func testTheFobsAndRelayModulesUpdatePagesAreKnownAndNothingElseIs() {
+        let unit = "http://192.168.4.1"
+        XCTAssertTrue(UnitWeb.isPartsUpdate(URL(string: "http://192.168.4.2/update"), unit: unit), "the relay module")
+        XCTAssertTrue(UnitWeb.isPartsUpdate(URL(string: "http://192.168.4.3/update"), unit: unit), "the fob")
+        XCTAssertFalse(UnitWeb.isUnits(URL(string: "http://192.168.4.2/update"), unit: unit), "known, and still never opened in the app")
+        XCTAssertFalse(UnitWeb.isPartsUpdate(URL(string: "http://192.168.4.1/update"), unit: unit), "the unit's own update page opens in the app")
+        XCTAssertFalse(UnitWeb.isPartsUpdate(URL(string: "http://192.168.4.4/update"), unit: unit))
+        XCTAssertFalse(UnitWeb.isPartsUpdate(URL(string: "http://192.168.5.2/update"), unit: unit), "another network")
+        XCTAssertFalse(UnitWeb.isPartsUpdate(URL(string: "http://192.168.4.2/"), unit: unit))
+        XCTAssertFalse(UnitWeb.isPartsUpdate(URL(string: "http://192.168.4.2/update?to=http://example.com"), unit: unit))
+        XCTAssertFalse(UnitWeb.isPartsUpdate(URL(string: "https://192.168.4.2/update"), unit: unit))
+        XCTAssertFalse(UnitWeb.isPartsUpdate(URL(string: "http://example.com/update"), unit: unit))
+        XCTAssertFalse(UnitWeb.isPartsUpdate(nil, unit: unit))
+        XCTAssertTrue(UnitWeb.partsWords.contains("Safari"))
+    }
+
     func testAFileIsSavedUnderTheUnitsNameAndNeverAsAPath() {
         XCTAssertEqual(UnitWeb.fileName("MADx-logs_HEN-0000_2026-12-29.csv"), "MADx-logs_HEN-0000_2026-12-29.csv")
         XCTAssertEqual(UnitWeb.fileName("../../Library/x.csv"), "Library-x.csv")

@@ -28,7 +28,9 @@
 //  instead of being drawn on the screen. The file is the unit's, byte for
 //  byte: the app does not read it or change it.
 //  STILL ONLY THE UNIT'S OWN ADDRESS. A file the page made itself ("blob:")
-//  is taken only as a download, and only when the unit's page made it.
+//  is taken only as a download, and only when the unit's page made it. The
+//  fob's and the relay module's update pages are at addresses of their own:
+//  the app says they are done in Safari and offers to open it there.
 //
 //  Added Dec 24 2026. Boxes and files Dec 29 2026.
 //
@@ -104,6 +106,19 @@ struct UnitWeb: UIViewRepresentable {
         return (e.domain == "WebKitErrorDomain" && e.code == 102) || (e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled)
     }
 
+    /// Is this the update page of the unit's own fob or relay module? The unit's page sends him there from
+    /// "Update relay module" and "Update fob": the same network as the unit, ending in .2 or .3, and "/update".
+    /// The app does not open it (only the unit's own address is ever opened here); it says so and offers Safari.
+    static func isPartsUpdate(_ url: URL?, unit: String) -> Bool {
+        guard let url = url, let home = URL(string: unit), let host = url.host, let base = home.host else { return false }
+        guard url.scheme == home.scheme, (url.port ?? 80) == (home.port ?? 80), url.path == "/update", url.query == nil else { return false }
+        let mine = base.split(separator: ".").map(String.init), theirs = host.split(separator: ".").map(String.init)
+        guard mine.count == 4, theirs.count == 4, Array(mine.prefix(3)) == Array(theirs.prefix(3)) else { return false }
+        return theirs[3] == "2" || theirs[3] == "3"
+    }
+
+    static let partsWords = "The fob and the relay module are updated in Safari, not in the app.\n\nStay on the unit's Wi-Fi and tap Open Safari."
+
     static let fileTroubleWords = "The file did not finish. Nothing was saved. Try again."
 
     @MainActor
@@ -130,7 +145,17 @@ struct UnitWeb: UIViewRepresentable {
                 // The page's own "save this" link: the unit's address, or a file the unit's page made itself.
                 return (UnitWeb.isUnits(url, unit: owner.address) || UnitWeb.isUnitsOwnFile(url, unit: owner.address)) ? .download : .cancel
             }
+            if let url = url, UnitWeb.isPartsUpdate(url, unit: owner.address) { sayParts(url) }
             return UnitWeb.isUnits(url, unit: owner.address) ? .allow : .cancel
+        }
+
+        /// "Update relay module" or "Update fob": not opened here. Say where it is done, and offer to go there.
+        private func sayParts(_ url: URL) {
+            guard let host = top() else { return }
+            let box = UIAlertController(title: nil, message: UnitWeb.partsWords, preferredStyle: .alert)
+            box.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            box.addAction(UIAlertAction(title: "Open Safari", style: .default) { _ in UIApplication.shared.open(url) })
+            host.present(box, animated: true)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
