@@ -168,6 +168,22 @@ final class TruckDayTests: XCTestCase {
         XCTAssertEqual(hubs?.pieces.first?.points.count, 4)
     }
 
+    func testTheMapGoesToThePieceOfWorkHeTappedInTheAmberBox() throws {
+        let made = try XCTUnwrap(page(day))
+        // The page as it opens: the whole day in view.
+        let whole = try XCTUnwrap(FieldBook.dayLook(made.page))
+        XCTAssertEqual(whole.fitKey, "day:2026-12-28")
+        XCTAssertTrue(whole.focus.isEmpty)
+        // He tapped number 2 in the save screen's amber box: the map goes to it. A second tap on it moves the map again.
+        let two = made.page.items[1]
+        let gone = try XCTUnwrap(FieldBook.dayLook(made.page, go: two.id, goCount: 1))
+        XCTAssertEqual(gone.focus, [[36.0, -119.0]])
+        XCTAssertEqual(gone.fitKey, "day:2026-12-28:go:" + two.id + ":1")
+        XCTAssertNotEqual(try XCTUnwrap(FieldBook.dayLook(made.page, go: two.id, goCount: 2)).fitKey, gone.fitKey)
+        // A piece of work that is not on this page: the whole day, as before.
+        XCTAssertEqual(try XCTUnwrap(FieldBook.dayLook(made.page, go: "not on the page", goCount: 3)).fitKey, "day:2026-12-28")
+    }
+
     func testEverySprayThePagesCanShowIsKeptFor() {
         XCTAssertEqual(TruckDay.workIds(open: day).count, 3)
     }

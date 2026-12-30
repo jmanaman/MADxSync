@@ -337,7 +337,7 @@ struct FieldMapScreen: View {
         // THE SAVE SCREEN (App 29f). A treatment with no amount he taps there: this screen closes, and then that piece
         // of work's card opens to type it (one sheet at a time: the second is opened when the first has gone).
         .sheet(isPresented: Binding(get: { store.daySave != nil }, set: { if !$0 { store.daySaveClose() } }),
-               onDismiss: { if let next = dayFixNext { dayFixNext = nil; store.dayTap(String(next.n)); dayEdit = store.dotDay?.items.first { $0.id == next.id && $0.truck != true } } }) {
+               onDismiss: { if let next = dayFixNext { dayFixNext = nil; store.dayGo(next.id); dayEdit = store.dotDay?.items.first { $0.id == next.id && $0.truck != true } } }) {
             if let day = store.daySave {
                 DaySaveSheet(day: day, name: !store.dayName.isEmpty ? store.dayName : store.dotOffer?.unit.isEmpty == false ? (store.dotOffer?.unit ?? "") : store.dotName, saving: store.dotSaving,
                              save: { Task { if await store.saveDay(truck: truckReach) { await units.takeLog() } } },       // (App 31b) Save sends: a truck's log goes with his answers

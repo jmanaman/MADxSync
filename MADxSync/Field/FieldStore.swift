@@ -198,6 +198,8 @@ final class FieldStore: ObservableObject {
     @Published private(set) var daySave: DaySave?                  // the save screen is open: what he is about to sign (App 29f)
     @Published private(set) var dayUnsaved = false                 // a day page he worked on has not been saved: the strip says so
     // A TRUCK'S DAY PAGE (App 31a, Field/TruckDay.swift): the same page, laid out from the count of the truck's sprays.
+    private var dayGoTo = ""                                       // the piece of work the map was last asked to go to
+    private var dayGoCount = 0
     private var dayTruck = ""                                      // the truck whose day is open ("": a DOT's, or none)
     private var truckSprays: [String: TallySpray] = [:]            // that page's sprays, by id: what Save writes answers from
     @Published private(set) var dayName = ""                       // whose day is open, for the save screen ("": the DOT's)
@@ -671,7 +673,7 @@ final class FieldStore: ObservableObject {
     }
 
 
-    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = ""; daySave = nil; dayAdding = false }
+    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = ""; daySave = nil; dayAdding = false; dayGoTo = "" }
     /// Whose work the open page's changes are kept under on this iPad: the truck's serial, or the DOT's.
     private var daySerial: String? { dayTruck.isEmpty ? dotPass?.serial : dayTruck }
 
@@ -715,7 +717,7 @@ final class FieldStore: ObservableObject {
         return true
     }
     /// A day tab was tapped: the truck's page or the DOT's, whichever is open.
-    func openDayTab(_ key: String) { _ = dotDay?.truck == true ? openTruckDay(key) : openDay(key) }
+    func openDayTab(_ key: String) { dayGoTo = ""; _ = dotDay?.truck == true ? openTruckDay(key) : openDay(key) }
 
     // THE DAY PAGE (App 26; the only way to check a DOT's work since App 30): one day of the DOT's work on one map.
     /// Opens the day page ("": the day he was last on, else the oldest still to check). False: there is no work to lay out.
@@ -786,8 +788,18 @@ final class FieldStore: ObservableObject {
     func daySaveClose() { daySave = nil }
     /// The page is drawn again as it stands (the map does not move: MapLook.fitKey).
     private func dayDraw() {
-        guard let page = dotDay, let look = FieldBook.dayLook(page, placed: dayPlaced, picked: dotDayPicked) else { return }
+        guard let page = dotDay, let look = FieldBook.dayLook(page, placed: dayPlaced, picked: dotDayPicked, go: dayGoTo, goCount: dayGoCount) else { return }
         dotLook = look
+    }
+    /// GO TO ONE NUMBER (App 31g). He tapped a piece of work in the save screen's amber box: it is the one he is
+    /// working on, and the map moves to it and its sources. (The only time the day page moves the map by itself after
+    /// it has opened: he asked to be taken there. The count makes a second tap on the same one move it again.)
+    func dayGo(_ id: String) {
+        guard let item = dotDay?.items.first(where: { $0.id == id }) else { return }
+        dayGoTo = id
+        dayGoCount += 1
+        dayTap(String(item.n))
+        if dotDayPicked != String(item.n) { dayDraw() }       // (the tap did not pick it: still take him there)
     }
     /// He tapped the day page: a number (it is the one he is working on), two numbers at once (nothing, and he is
     /// told why), or a lit source (the piece of work he is working on goes on it).
@@ -799,11 +811,9 @@ final class FieldStore: ObservableObject {
             let source = String(what.dropFirst(DotWork.daySourcePrefix.count))
             guard let item = dayItem, item.cands.contains(where: { $0.id == source }) else { return }
             let onNow = DotWork.daySources(item, dayPlaced)
-            if onNow.count > 1 && onNow.contains(source) && !dayAdding {
-                // ON SEVERAL, AND HE TAPPED ONE OF THEM: it comes off that one, and stays on the rest (App 31a).
-                let rest = onNow.filter { $0 != source }
-                dayPlaced[item.id] = DayPlaced(source: rest[0], more: Array(rest.dropFirst()))
-            } else if dayAdding {
+            // (A tap on a lit source means "THIS one": the work is on it and on no other, also when it was on several.
+            // For a while, App 31a to 31f, a tap on one of several took it OFF that one. That read backwards.)
+            if dayAdding {
                 // A truck's spray: on sources it touched, or on ones close by, never both (the Hub's own limit).
                 if item.truck == true && !TruckDay.mayAdd(item, source: source, to: onNow) { dotAllSaid = DotWork.dayNotBothWords; dayAdding = false; return }
                 // "Add another source": it stays on what it is on, and is on this one as well.

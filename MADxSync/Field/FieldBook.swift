@@ -479,7 +479,7 @@ final class FieldBook {
     /// as its number in its state's colour, a line from a number to the source it is on, and each path he walked.
     /// placed: what he did on the page. picked: the number he tapped ("" none): only the sources it may be put on
     /// stay lit, each of them a thing he can tap, and every other source fades.
-    static func dayLook(_ page: DotDayPage, placed: [String: DayPlaced] = [:], picked: String = "") -> MapLook? {
+    static func dayLook(_ page: DotDayPage, placed: [String: DayPlaced] = [:], picked: String = "", go: String = "", goCount: Int = 0) -> MapLook? {
         func place(_ p: [Double]) -> CLLocationCoordinate2D? {
             guard p.count >= 2 else { return nil }
             let at = CLLocationCoordinate2D(latitude: p[0], longitude: p[1])
@@ -528,8 +528,15 @@ final class FieldBook {
             }
         }
         guard pins > 0 else { return nil }
-        return MapLook(lat: lat / pins, lon: lon / pins, marks: marks, path: [], ties: ties,
-                       day: true, paths: page.items.filter { $0.path.count >= 2 }.map { $0.path }, fitKey: "day:" + page.key, swathsOver: page.truck == true)
+        var look = MapLook(lat: lat / pins, lon: lon / pins, marks: marks, path: [], ties: ties,
+                           day: true, paths: page.items.filter { $0.path.count >= 2 }.map { $0.path }, fitKey: "day:" + page.key, swathsOver: page.truck == true)
+        // (App 31g) He asked to be taken to one piece of work (the save screen's amber box): the map goes to it, the
+        // way it walked, and the sources lit for it. A new key each time he asks, so it moves again.
+        if let item = page.items.first(where: { $0.id == go }), place(item.at) != nil {
+            look.focus = [item.at] + item.path + DotWork.dayOffered(item, placed).map { $0.at }.filter { $0.count >= 2 }
+            look.fitKey = "day:" + page.key + ":go:" + go + ":\(goCount)"
+        }
+        return look
     }
 
     // MARK: - Inside

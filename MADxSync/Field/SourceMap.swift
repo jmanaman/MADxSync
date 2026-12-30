@@ -260,6 +260,8 @@ struct MapLook: Equatable {
     var fitKey = ""
     // (App 31a) A truck's day: the swaths of its sprays are drawn OVER the dark sheet (under the day's sources and numbers).
     var swathsOver = false
+    // (App 31g) Fit these places, not everything on the look: he asked to be taken to one piece of work.
+    var focus: [[Double]] = []
 }
 
 /// A letter standing on the map (or, with no letter, the spray itself).
@@ -748,6 +750,12 @@ struct SourceMap: UIViewRepresentable {
             var all = MKMapRect(origin: MKMapPoint(middle), size: MKMapSize(width: 0, height: 0))
             for pin in markPins { all = all.union(MKMapRect(origin: MKMapPoint(pin.coordinate), size: MKMapSize(width: 0, height: 0))) }
             for place in walked { all = all.union(MKMapRect(origin: MKMapPoint(place), size: MKMapSize(width: 0, height: 0))) }
+            // He asked for one piece of work: only it and its sources, close in.
+            let wanted = look.focus.filter { $0.count >= 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }.filter { CLLocationCoordinate2DIsValid($0) }
+            if let first = wanted.first {
+                all = MKMapRect(origin: MKMapPoint(first), size: MKMapSize(width: 0, height: 0))
+                for place in wanted { all = all.union(MKMapRect(origin: MKMapPoint(place), size: MKMapSize(width: 0, height: 0))) }
+            }
             let grow = max(0, least - all.size.width) / 2, growTall = max(0, least - all.size.height) / 2
             all = all.insetBy(dx: -grow, dy: -growTall)
             // (Under an answer screen, the lower part of the map is covered. The day page's panel takes less.)
