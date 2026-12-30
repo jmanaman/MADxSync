@@ -18,7 +18,19 @@
 //  are you, any new rows): the unit answers one thing at a time, and the page
 //  asks plenty. They start again when he goes back to the map.
 //
-//  Added Dec 24 2026.
+//  THE UNIT'S PAGE ASKS AND HANDS OVER FILES, AS IT DOES IN SAFARI (App 33).
+//  The page asks before it does anything that matters ("ERASE ALL log files?",
+//  "The valve will OPEN for 60 seconds"), warns ("Close the valve first.") and
+//  asks for a name. A bare web view shows none of that and answers "Cancel"
+//  for him, so those buttons did nothing. Now each one is a box on the iPad,
+//  with the page's own words. And a file the unit hands over (Download logs,
+//  the Job Sheet's picture and file) is saved by the iPad's own share sheet,
+//  instead of being drawn on the screen. The file is the unit's, byte for
+//  byte: the app does not read it or change it.
+//  STILL ONLY THE UNIT'S OWN ADDRESS. A file the page made itself ("blob:")
+//  is taken only as a download, and only when the unit's page made it.
+//
+//  Added Dec 24 2026. Boxes and files Dec 29 2026.
 //
 
 import Foundation
@@ -40,6 +52,7 @@ struct UnitWeb: UIViewRepresentable {
         setup.websiteDataStore = .nonPersistent()          // nothing of the unit's page is kept on the iPad
         let view = WKWebView(frame: .zero, configuration: setup)
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator            // the page's own boxes: OK, OK / Cancel, a name to type
         view.allowsBackForwardNavigationGestures = false
         view.isOpaque = false
         view.backgroundColor = .black
@@ -61,9 +74,44 @@ struct UnitWeb: UIViewRepresentable {
         return url.scheme == home.scheme && url.host == home.host && (url.port ?? 80) == (home.port ?? 80)
     }
 
-    final class Keeper: NSObject, WKNavigationDelegate {
+    /// Is this a file the unit's own page made in the browser (a Job Sheet picture, its map file)? Such a file
+    /// has no address on the unit: it is "blob:" and then the address of the page that made it.
+    static func isUnitsOwnFile(_ url: URL?, unit: String) -> Bool {
+        guard let text = url?.absoluteString, text.hasPrefix("blob:") else { return false }
+        return isUnits(URL(string: String(text.dropFirst(5))), unit: unit)
+    }
+
+    /// Does the unit mean this answer to be SAVED, not shown? It says so itself ("Content-Disposition:
+    /// attachment"), as it does for the log file. Anything the web view cannot show is saved too.
+    static func isFile(disposition: String?, canShow: Bool) -> Bool {
+        if !canShow { return true }
+        return (disposition ?? "").trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment")
+    }
+
+    /// The name to save a file under: the name the unit gave it, with nothing in it but letters, digits, dot,
+    /// dash and underscore (so it can never be a path), or a plain name if that leaves nothing.
+    static func fileName(_ given: String) -> String {
+        let ok = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+        let clean = String(given.map { ok.contains($0) ? $0 : "-" })
+        let name = clean.trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+        return name.isEmpty ? "MADx-file" : name
+    }
+
+    /// A page load that stopped because the answer was a FILE (it became a download), or because the app stopped
+    /// it, is not the unit's page failing to open: the page he was on is still there.
+    static func isNoTrouble(_ error: Error) -> Bool {
+        let e = error as NSError
+        return (e.domain == "WebKitErrorDomain" && e.code == 102) || (e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled)
+    }
+
+    static let fileTroubleWords = "The file did not finish. Nothing was saved. Try again."
+
+    @MainActor
+    final class Keeper: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         var owner: UnitWeb
         var again = 0
+        private weak var view: WKWebView?
+        private var files: [ObjectIdentifier: URL] = [:]      // each file on its way in, and where it is being put
 
         init(_ owner: UnitWeb) { self.owner = owner }
 
@@ -72,11 +120,105 @@ struct UnitWeb: UIViewRepresentable {
             var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             request.timeoutInterval = 10
+            self.view = view
             view.load(request)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            UnitWeb.isUnits(navigationAction.request.url, unit: owner.address) ? .allow : .cancel
+            let url = navigationAction.request.url
+            if navigationAction.shouldPerformDownload {
+                // The page's own "save this" link: the unit's address, or a file the unit's page made itself.
+                return (UnitWeb.isUnits(url, unit: owner.address) || UnitWeb.isUnitsOwnFile(url, unit: owner.address)) ? .download : .cancel
+            }
+            return UnitWeb.isUnits(url, unit: owner.address) ? .allow : .cancel
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            guard UnitWeb.isUnits(navigationResponse.response.url, unit: owner.address) else { return .cancel }
+            let said = (navigationResponse.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+            return UnitWeb.isFile(disposition: said, canShow: navigationResponse.canShowMIMEType) ? .download : .allow
+        }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        // MARK: A file from the unit
+
+        /// Where the file is put while it comes in: a folder of its own, made new each time, so it never lands on
+        /// an older file. Nothing is kept there: it is removed when the share sheet closes.
+        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("unit-file-" + UUID().uuidString, isDirectory: true)
+            guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
+            let at = folder.appendingPathComponent(UnitWeb.fileName(suggestedFilename))
+            files[ObjectIdentifier(download)] = at
+            return at
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            guard let at = files.removeValue(forKey: ObjectIdentifier(download)) else { return }
+            guard let host = top(), let view = view else { forget(at); return }
+            let sheet = UIActivityViewController(activityItems: [at], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = view
+            sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            sheet.popoverPresentationController?.permittedArrowDirections = []
+            sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in self?.forget(at) }
+            host.present(sheet, animated: true)
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            if let at = files.removeValue(forKey: ObjectIdentifier(download)) { forget(at) }
+            guard let host = top() else { return }
+            let box = UIAlertController(title: nil, message: UnitWeb.fileTroubleWords, preferredStyle: .alert)
+            box.addAction(UIAlertAction(title: "OK", style: .default))
+            host.present(box, animated: true)
+        }
+
+        private func forget(_ at: URL) {
+            try? FileManager.default.removeItem(at: at.deletingLastPathComponent())
+        }
+
+        // MARK: The page's own boxes
+
+        /// The screen a box can be put on now, or nothing (then the page is answered "Cancel", as before).
+        private func top() -> UIViewController? {
+            var host = view?.window?.rootViewController
+            while let next = host?.presentedViewController, !next.isBeingDismissed { host = next }
+            return host
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
+            guard let host = top() else { return }
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                let box = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                box.addAction(UIAlertAction(title: "OK", style: .default) { _ in done.resume() })
+                host.present(box, animated: true)
+            }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
+            guard let host = top() else { return false }
+            return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+                let box = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                box.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done.resume(returning: false) })
+                box.addAction(UIAlertAction(title: "OK", style: .default) { _ in done.resume(returning: true) })
+                host.present(box, animated: true)
+            }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+            guard let host = top() else { return nil }
+            return await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+                let box = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+                box.addTextField { $0.text = defaultText }
+                box.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done.resume(returning: nil) })
+                box.addAction(UIAlertAction(title: "OK", style: .default) { [weak box] _ in done.resume(returning: box?.textFields?.first?.text ?? "") })
+                host.present(box, animated: true)
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -84,6 +226,7 @@ struct UnitWeb: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if UnitWeb.isNoTrouble(error) { return }
             owner.trouble = UnitPage.troubleWords
         }
     }

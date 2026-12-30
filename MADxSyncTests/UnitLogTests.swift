@@ -175,6 +175,42 @@ final class UnitLogTests: XCTestCase {
         XCTAssertFalse(UnitWeb.isUnits(nil, unit: unit))
     }
 
+    func testAFileTheUnitsPageMadeIsTakenAndNobodyElses() {
+        let unit = "http://192.168.4.1"
+        XCTAssertTrue(UnitWeb.isUnitsOwnFile(URL(string: "blob:http://192.168.4.1/0f6a2c1e-1111-2222-3333-444455556666"), unit: unit), "the Job Sheet's picture")
+        XCTAssertFalse(UnitWeb.isUnitsOwnFile(URL(string: "blob:http://192.168.4.2/0f6a2c1e"), unit: unit))
+        XCTAssertFalse(UnitWeb.isUnitsOwnFile(URL(string: "blob:https://example.com/0f6a2c1e"), unit: unit))
+        XCTAssertFalse(UnitWeb.isUnitsOwnFile(URL(string: "http://192.168.4.1/logs/all"), unit: unit), "a plain address is not a made file")
+        XCTAssertFalse(UnitWeb.isUnitsOwnFile(URL(string: "data:text/plain,hello"), unit: unit))
+        XCTAssertFalse(UnitWeb.isUnitsOwnFile(nil, unit: unit))
+        XCTAssertFalse(UnitWeb.isUnits(URL(string: "blob:http://192.168.4.1/0f6a2c1e"), unit: unit), "and it is never OPENED as a page")
+    }
+
+    func testWhatTheUnitSaysToSaveIsSavedNotShown() {
+        XCTAssertTrue(UnitWeb.isFile(disposition: "attachment; filename=\"MADx-logs_HEN-0000.csv\"", canShow: true), "the log file: a web view can draw a csv, and must not")
+        XCTAssertTrue(UnitWeb.isFile(disposition: " Attachment", canShow: true))
+        XCTAssertFalse(UnitWeb.isFile(disposition: nil, canShow: true), "the unit's own pages are shown")
+        XCTAssertFalse(UnitWeb.isFile(disposition: "inline", canShow: true))
+        XCTAssertTrue(UnitWeb.isFile(disposition: nil, canShow: false), "what cannot be shown is saved")
+    }
+
+    func testAPageLoadThatBecameAFileIsNotThePageFailingToOpen() {
+        XCTAssertTrue(UnitWeb.isNoTrouble(NSError(domain: "WebKitErrorDomain", code: 102)), "the load stopped because the answer was a file")
+        XCTAssertTrue(UnitWeb.isNoTrouble(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)))
+        XCTAssertFalse(UnitWeb.isNoTrouble(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)), "the unit not answering IS trouble")
+        XCTAssertFalse(UnitWeb.isNoTrouble(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)))
+        XCTAssertFalse(UnitWeb.isNoTrouble(NSError(domain: "WebKitErrorDomain", code: 101)))
+    }
+
+    func testAFileIsSavedUnderTheUnitsNameAndNeverAsAPath() {
+        XCTAssertEqual(UnitWeb.fileName("MADx-logs_HEN-0000_2026-12-29.csv"), "MADx-logs_HEN-0000_2026-12-29.csv")
+        XCTAssertEqual(UnitWeb.fileName("../../Library/x.csv"), "Library-x.csv")
+        XCTAssertEqual(UnitWeb.fileName("job sheet.png"), "job-sheet.png")
+        XCTAssertEqual(UnitWeb.fileName(""), "MADx-file")
+        XCTAssertEqual(UnitWeb.fileName("..."), "MADx-file")
+        XCTAssertFalse(UnitWeb.fileName("a/b\\c").contains("/"))
+    }
+
     func testTheUnitSaysWhenAValveIsOpen() {
         XCTAssertTrue(UnitLink.valveOpen(from: Data(#"{"days":3,"busy":1,"last":0}"#.utf8)))
         XCTAssertFalse(UnitLink.valveOpen(from: Data(#"{"days":3,"busy":0,"last":0}"#.utf8)))
