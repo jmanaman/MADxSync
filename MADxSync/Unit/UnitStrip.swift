@@ -60,6 +60,8 @@ struct StripFacts {
     var hasNew = false              // the unit has sprayed since its log was last read
     var anySprays = false           // the app has seen at least one spray of this unit
     var hubSaid = ""                // what the Hub made of his answers
+    var sendWait = SendWait.none    // why answers kept here have not gone yet (HubRound.wait)
+    var sendAt = ""                 // ... and, when they go by themselves at a set time, that time: "1:36 PM"
     var trouble = ""                // something a person has to deal with
     var troubleIsBad = false        // ... red (not taken) rather than amber (held for the office)
     var troubleIsGood = false       // ... not trouble at all: good news he is to know ("DOT-0824 is at the Hub.")
@@ -365,6 +367,7 @@ struct UnitStrip: View {
     // iPad until it is pulled, so its button keeps its words.
     static let truckSendWords = "Send to the Hub"
     static let truckSendingWords = "Sending to the Hub\u{2026}"
+    static let notSentWords = "Saved, not sent yet."
     static let sendHintLit = "Not at the Hub yet. Tap to send."
     static let sendHintSave = "Save does this for you."
     static let sendHintNothing = "Nothing new to send."
@@ -411,7 +414,17 @@ struct UnitStrip: View {
         } else if f.waitingLogs > 0 {
             plan.status = f.waitingWhy.isEmpty ? savedWords : "Saved on this iPad. " + f.waitingWhy; plan.kind = .warn
         } else if f.toGo > 0 {
-            plan.status = truckSendingWords; plan.kind = .busy       // (a truck's answers on their way)
+            // A truck's answers on their way. IT NEVER JUST SPINS (App 35): when they are not going now, it says why
+            // and when they will.
+            switch f.sendWait {
+            case .needUnit:
+                // (He must be ON the unit's own Wi-Fi for the button to work: said, because it is the step that gets missed.)
+                plan.status = notSentWords + " Join " + (f.unitName.isEmpty ? "your unit" : f.unitName) + "'s Wi-Fi, then tap " + truckSendWords + "."; plan.kind = .warn
+            case .until(_, let hubAsked):
+                plan.status = notSentWords + (hubAsked ? " The Hub asked the app to wait." : "") + (f.sendAt.isEmpty ? " It sends by itself soon." : " It sends by itself at " + f.sendAt + "."); plan.kind = .warn
+            case .none, .soon:
+                plan.status = truckSendingWords; plan.kind = .busy
+            }
         } else if !f.hubSaid.isEmpty {
             plan.status = f.hubSaid; plan.kind = .good
         } else if f.needLog > 0 && !f.inReach {

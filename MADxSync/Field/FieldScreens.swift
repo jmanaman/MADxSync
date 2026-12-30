@@ -940,6 +940,8 @@ struct FieldMapScreen: View {
         // (A new day is a clean map and a clean strip: yesterday's finished sprays are not "All done" today.)
         facts.anySprays = store.tally.swaths.contains { Day.isToday($0.start, now: Date()) }
         facts.hubSaid = store.hubSaid
+        facts.sendWait = store.sendWait
+        facts.sendAt = { if case .until(let at, _) = store.sendWait { return FieldStore.timeText(at, now: Date()) }; return "" }()
         facts.trouble = units.said
         facts.troubleIsBad = units.saidColor == "red"
         facts.troubleIsGood = units.saidColor == "green"

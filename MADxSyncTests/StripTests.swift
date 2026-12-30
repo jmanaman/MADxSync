@@ -122,6 +122,30 @@ final class StripTests: XCTestCase {
         XCTAssertEqual(UnitStrip.plan(f).status, "Sending to the Hub\u{2026}")
     }
 
+    func testAnswersThatAreNotGoingNowNeverJustSpin() {
+        var f = working()
+        f.hasNew = false; f.waitingLogs = 0; f.sending = false; f.answered = 2; f.toGo = 2
+        // Going within seconds: the wheel, as before.
+        f.sendWait = .soon
+        XCTAssertEqual(UnitStrip.plan(f).kind, .busy)
+        // The app's own brake (many saves in an hour): no wheel, and the time it goes by itself.
+        f.sendWait = .until(Date(timeIntervalSince1970: 1_798_060_000), hubAsked: false); f.sendAt = "1:36 PM"
+        var plan = UnitStrip.plan(f)
+        XCTAssertEqual(plan.status, "Saved, not sent yet. It sends by itself at 1:36 PM.")
+        XCTAssertEqual(plan.kind, .warn, "no wheel turning: nothing is being sent now")
+        // The Hub's brake: said so.
+        f.sendWait = .until(Date(timeIntervalSince1970: 1_798_060_000), hubAsked: true); f.sendAt = "2:25 PM"
+        XCTAssertEqual(UnitStrip.plan(f).status, "Saved, not sent yet. The Hub asked the app to wait. It sends by itself at 2:25 PM.")
+        // The Hub will not take them until the unit's log is sent again: what to do, by the unit's name.
+        f.sendWait = .needUnit; f.sendAt = ""
+        plan = UnitStrip.plan(f)
+        XCTAssertEqual(plan.status, "Saved, not sent yet. Join HEN made up's Wi-Fi, then tap Send to the Hub.")
+        XCTAssertEqual(plan.kind, .warn)
+        // Nothing waiting to go: none of this is said.
+        f.toGo = 0; f.answered = 0
+        XCTAssertFalse(UnitStrip.plan(f).status.hasPrefix(UnitStrip.notSentWords))
+    }
+
     func testWithNoSignalItSaysItIsSavedAndWillSendByItself() {
         var f = working()
         f.hasNew = false; f.waitingLogs = 1

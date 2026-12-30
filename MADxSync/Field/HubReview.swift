@@ -62,6 +62,14 @@ struct KeptPass: Codable, Equatable {
     func open(now: Date) -> Bool { now.timeIntervalSince1970 - at < KeptPass.openFor }
 }
 
+/// Why answers kept on this device have not gone to the Hub yet (HubRound.wait).
+enum SendWait: Equatable {
+    case none                               // nothing is waiting
+    case soon                               // it goes within seconds, by itself
+    case needUnit                           // the Hub will not take them until the unit's log is sent again
+    case until(Date, hubAsked: Bool)        // it goes by itself at that time (hubAsked: the Hub told the app to wait)
+}
+
 /// What the Hub is still asking about for one unit, as of the last time the app asked.
 struct HubView: Codable, Equatable {
     let upload: String           // the pass this view was asked with
@@ -197,6 +205,25 @@ enum HubRound {
         let inHour = recent.filter { now.timeIntervalSince($0) < 3600 }.count
         return quiet && waited >= (inHour < quickRounds ? settle : between)
     }
+
+    /// WHY ANSWERS KEPT HERE HAVE NOT GONE YET (App 35), for the strip to say. It reads the same things `due` reads,
+    /// and must be kept in step with it: whenever `due` will not send for more than a moment, this says why and
+    /// until when. Before this, the strip showed "Sending to the Hub..." with a wheel turning for as long as it took,
+    /// which after six rounds in an hour is ten minutes, after the Hub's own brake an hour, and with no pass for ever.
+    static func wait(pass: KeptPass?, view: HubView?, answers: [SprayAnswer], recent: [Date] = [], lastTry: Date?, holdUntil: Date?, now: Date) -> SendWait {
+        guard let view = view else { return .none }
+        let toSend = within(answers, toMs: view.toMs)
+        guard let last = toSend.map({ $0.at }).max() else { return .none }
+        // No pass, or one the Hub has closed by now: nothing goes until the unit's log is sent again.
+        guard let pass = pass, pass.open(now: now) else { return .needUnit }
+        if let hold = holdUntil, now < hold { return .until(hold, hubAsked: true) }
+        guard view.upload == pass.upload else { return .soon }       // a new log: the view is asked for within a minute
+        guard let tried = lastTry else { return .soon }
+        let inHour = recent.filter { now.timeIntervalSince($0) < 3600 }.count
+        let next = max(tried.addingTimeInterval(inHour < quickRounds ? settle : between), Date(timeIntervalSince1970: last + settle))
+        return next.timeIntervalSince(now) > soonWithin ? .until(next, hubAsked: false) : .soon
+    }
+    static let soonWithin: TimeInterval = 45           // going within this long is "sending", not "waiting"
 
     /// The answers the Hub's view is to be asked about: every one for a spray that began at or before the
     /// moment that view reaches. Later sprays are not in a log the Hub holds yet: their answers wait.

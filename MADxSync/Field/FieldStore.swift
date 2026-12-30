@@ -123,6 +123,7 @@ final class FieldStore: ObservableObject {
     @Published private(set) var answersHeld = 0
     /// What the last round with the Hub came to, for the strip. Empty when there is nothing to tell.
     @Published private(set) var hubSaid = ""
+    @Published private(set) var sendWait = SendWait.none   // why his answers kept here have not gone yet (HubRound.wait)
     /// The sources he has marked Treated or Observed, kept on this iPad until the Hub holds them (Field/Taps.swift).
     @Published private(set) var taps: [FieldTap] = []
     /// "2 taps waiting to send." Empty when there is nothing to say. `tapsLate`: say it in red.
@@ -550,10 +551,15 @@ final class FieldStore: ObservableObject {
         if let at = hubSaidAt, now.timeIntervalSince(at) >= 120 { hubSaid = ""; hubSaidAt = nil }
         guard !rounding, picture != nil, let serial = counted?.serial else { return }
         let view = views.load(serial)
-        guard let pass = passes.load(serial) else { return }
-        if pass.upload != roundUpload { roundUpload = pass.upload; roundTimes = [] }       // a new log: a new upload, with a brake of its own
+        let kept = passes.load(serial)
+        if let kept = kept, kept.upload != roundUpload { roundUpload = kept.upload; roundTimes = [] }       // a new log: a new upload, with a brake of its own
         roundTimes = roundTimes.filter { now.timeIntervalSince($0) < 3600 }
-        guard HubRound.due(pass: pass, view: view, answers: ready(answerBook.load(serial), (view?.clean ?? []) + (view?.mixed ?? [])), recent: roundTimes,
+        let going = ready(answerBook.load(serial), (view?.clean ?? []) + (view?.mixed ?? []))
+        // (App 35) Why what is kept here has not gone yet, for the strip to say: never a wheel that turns for ever.
+        let wait = HubRound.wait(pass: kept, view: view, answers: going, recent: roundTimes, lastTry: roundTried, holdUntil: roundHold, now: now)
+        if wait != sendWait { sendWait = wait }
+        guard let pass = kept else { return }
+        guard HubRound.due(pass: pass, view: view, answers: going, recent: roundTimes,
                            lastTry: roundTried, holdUntil: roundHold, now: now) else { return }
         rounding = true; roundTried = now; roundTimes.append(now)
         defer { rounding = false }

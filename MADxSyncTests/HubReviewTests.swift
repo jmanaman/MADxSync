@@ -406,6 +406,31 @@ final class HubReviewTests: XCTestCase {
         XCTAssertTrue(HubRound.due(pass: pass(), view: made, answers: answered(60), lastTry: now.addingTimeInterval(-20), holdUntil: nil, now: now))
     }
 
+    func testWhyAnswersHaveNotGoneIsAlwaysKnown() throws {
+        // One answer, for a spray the Hub's view reaches, given a minute ago.
+        let one = SprayAnswer(start: "2026-12-23T18:05:00Z", end: "", gallons: 0, said: [SaidSource(id: "F", type: "polygon", name: "", treated: true)], at: now.timeIntervalSince1970 - 60)
+        let seen = try view(to: "2026-12-23T18:06:08+00:00")
+        // Nothing to send: nothing to say.
+        XCTAssertEqual(HubRound.wait(pass: pass(), view: seen, answers: [], lastTry: nil, holdUntil: nil, now: now), .none)
+        XCTAssertEqual(HubRound.wait(pass: pass(), view: nil, answers: [one], lastTry: nil, holdUntil: nil, now: now), .none, "no view: the strip asks for the unit's log in its own words")
+        // It goes now: "sending".
+        XCTAssertEqual(HubRound.wait(pass: pass(), view: seen, answers: [one], lastTry: nil, holdUntil: nil, now: now), .soon)
+        XCTAssertTrue(HubRound.due(pass: pass(), view: seen, answers: [one], lastTry: nil, holdUntil: nil, now: now), "and it is in fact due")
+        // No pass, or a closed one: it will NEVER go by itself. (This used to show a wheel turning for ever.)
+        XCTAssertEqual(HubRound.wait(pass: nil, view: seen, answers: [one], lastTry: nil, holdUntil: nil, now: now), .needUnit)
+        XCTAssertEqual(HubRound.wait(pass: pass(age: 13 * 86400 + 1), view: seen, answers: [one], lastTry: nil, holdUntil: nil, now: now), .needUnit)
+        // The Hub's own brake: until then, and said to be the Hub's.
+        let hold = now.addingTimeInterval(1800)
+        XCTAssertEqual(HubRound.wait(pass: pass(), view: seen, answers: [one], lastTry: now, holdUntil: hold, now: now), .until(hold, hubAsked: true))
+        // Six rounds in the hour: the next is ten minutes after the last try, and the strip is told when.
+        let tried = now.addingTimeInterval(-120)
+        let six = (0..<HubRound.quickRounds).map { now.addingTimeInterval(-Double($0) * 100 - 120) }
+        XCTAssertEqual(HubRound.wait(pass: pass(), view: seen, answers: [one], recent: six, lastTry: tried, holdUntil: nil, now: now), .until(tried.addingTimeInterval(HubRound.between), hubAsked: false))
+        XCTAssertFalse(HubRound.due(pass: pass(), view: seen, answers: [one], recent: six, lastTry: tried, holdUntil: nil, now: now), "and it is in fact not due")
+        // Fewer than six: twenty seconds after the last try is "sending".
+        XCTAssertEqual(HubRound.wait(pass: pass(), view: seen, answers: [one], recent: [tried], lastTry: now, holdUntil: nil, now: now), .soon)
+    }
+
     func testAfterSixRoundsInAnHourTheyAreTenMinutesApart() throws {
         // The Hub's brake is 300 an hour for one upload and a round costs about 22: six quick ones and then one every
         // ten minutes is at most twelve in any hour.
