@@ -180,7 +180,7 @@ struct FieldMapScreen: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     @State private var dayFolded = false             // on a phone: the Day Page's panel is folded to one line and Save (Field/Phone.swift)
     @State private var signOutAsk = false            // on a phone: "Sign out of the Hub?" is being asked
-    @State private var pictureFailed = false         // Apple's picture did not load where the map is now (Field/NoMap.swift)
+    @State private var pictureNoteGone = false       // he put away the line about the background picture; it is back the next time signal is lost (Field/NoMap.swift)
 
     /// Is this screen laid out as a phone's (Field/Phone.swift)? An iPad at its full width is not.
     private var phone: Bool { Phone.isPhone(idiom: UIDevice.current.userInterfaceIdiom, compact: widthClass == .compact) }
@@ -207,8 +207,7 @@ struct FieldMapScreen: View {
                    },
                    onMiddle: { at in store.middle = at },
                    held: mapHeld,
-                   onFollow: { now in if following != now { following = now } },
-                   onPicture: { failed in if pictureFailed != failed { pictureFailed = failed } })
+                   onFollow: { now in if following != now { following = now } })
                 .overlay { if placing || flagStep == .place || addStep == .place { placePin } }
                 .overlay(alignment: .top) { noMapNotice }
                 VStack(spacing: 8) {
@@ -274,6 +273,8 @@ struct FieldMapScreen: View {
                 .presentationDetents([.large])
                 .interactiveDismissDisabled(store.myUnits == nil || store.myName.isEmpty)
         }
+        // Signal is back: the line about the background picture is shown again the next time it is lost.
+        .onChange(of: store.reach == .ok) { _, ok in if ok { pictureNoteGone = false } }
         .alert(Phone.signOutAsk, isPresented: $signOutAsk) {
             Button(Phone.signOutWords, role: .destructive) { store.signOut() }
             Button(Phone.signOutNo, role: .cancel) { }
@@ -367,7 +368,7 @@ struct FieldMapScreen: View {
     /// (Not while he is placing something: the pin has the map then.)
     @ViewBuilder private var noMapNotice: some View {
         if !(placing || flagStep != nil || addStep != nil) {
-            switch NoMap.state(sources: store.picture?.sources.count, reach: store.reach, pictureFailed: pictureFailed) {
+            switch NoMap.state(sources: store.picture?.sources.count, reach: store.reach, noteGone: pictureNoteGone) {
             case .none:
                 EmptyView()
             case .noSources(let hubDown):
@@ -388,25 +389,37 @@ struct FieldMapScreen: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(noMapAmber, lineWidth: 2))
                 .padding(.horizontal, 12).padding(.top, 24)
                 .accessibilityIdentifier("no-map-sources")
-            case .noPicture:
-                noMapLine(Text(NoMap.noPictureLead).font(.system(size: 14, weight: .bold)).foregroundColor(noMapAmber)
-                          + Text(NoMap.noPictureRest).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.text))
+            case .pictureAsSeen:
+                // (It can be put away: he has read it. It is back the next time signal is lost.)
+                noMapLine(Text(NoMap.asSeenLead).font(.system(size: 14, weight: .bold)).foregroundColor(noMapAmber)
+                          + Text(NoMap.asSeenRest).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.text),
+                          close: { pictureNoteGone = true })
                     .accessibilityIdentifier("no-map-picture")
             case .emptyDistrict:
-                noMapLine(Text(NoMap.emptyWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.text))
+                noMapLine(Text(NoMap.emptyWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.text), close: nil)
                     .accessibilityIdentifier("no-map-empty")
             }
         }
     }
     private var noMapAmber: Color { Color(red: 0xf5 / 255, green: 0x9e / 255, blue: 0x0b / 255) }
-    /// One quiet line over the top of the map. It takes no taps: the map under it is still his.
-    private func noMapLine(_ words: Text) -> some View {
-        words.fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: 520, alignment: .leading)
-            .background(FieldLook.back.opacity(0.94)).clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(FieldLook.line, lineWidth: 1))
-            .padding(.horizontal, 10).padding(.top, 10)
-            .allowsHitTesting(false)
+    /// One quiet line over the top of the map. With no `close` it takes no taps: the map under it is still his.
+    private func noMapLine(_ words: Text, close: (() -> Void)?) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            words.fixedSize(horizontal: false, vertical: true)
+            if let close = close {
+                Spacer(minLength: 0)
+                Button(action: close) {
+                    Image(systemName: "xmark").font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.text).frame(width: 36, height: 36)
+                }
+                .accessibilityLabel(NoMap.putAwayWords)
+                .accessibilityIdentifier("no-map-close")
+            }
+        }
+        .padding(.leading, 12).padding(.trailing, close == nil ? 12 : 4).padding(.vertical, close == nil ? 9 : 4).frame(maxWidth: 560, alignment: .leading)
+        .background(FieldLook.back.opacity(0.94)).clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(FieldLook.line, lineWidth: 1))
+        .padding(.horizontal, 10).padding(.top, 10)
+        .allowsHitTesting(close != nil)
     }
 
     /// What stands at the foot of the map: a strip, a card or a panel, one at a time. (A piece of its own, out of

@@ -393,7 +393,6 @@ struct SourceMap: UIViewRepresentable {
     var onMiddle: (CLLocationCoordinate2D) -> Void = { _ in }      // tells the screen what place is in the middle of the map
     var held = false                // he is placing or being shown something: the map does not follow the truck meanwhile (Follow.swift)
     var onFollow: (Bool) -> Void = { _ in }                        // tells the screen whether the map is following the truck
-    var onPicture: (Bool) -> Void = { _ in }                       // tells the screen Apple's picture did not load here (true), or did (false): Field/NoMap.swift
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1025,15 +1024,6 @@ struct SourceMap: UIViewRepresentable {
         // the sources came back over the day page's dark sheet at full strength, seconds after it opened. So each
         // time anything is added to the map while the day page is up, the page's own pieces are put back on top.
         func mapView(_ mapView: MKMapView, didAdd renderers: [MKOverlayRenderer]) { raiseDay(on: mapView) }
-
-        // APPLE'S PICTURE (App 37). The sources are the app's and are always drawn. The picture behind them is
-        // Apple's: where Apple holds none and there is no signal, it does not load, and the screen says so.
-        func mapViewDidFailLoadingMap(_ mapView: MKMapView, withError error: Error) {
-            DispatchQueue.main.async { [owner] in owner.onPicture(true) }
-        }
-        func mapViewDidFinishLoadingMap(_ mapView: MKMapView) {
-            DispatchQueue.main.async { [owner] in owner.onPicture(false) }
-        }
 
         func raiseDay(on map: MKMapView) {
             guard let look = looked, look.day, !markOverlays.isEmpty else { return }
