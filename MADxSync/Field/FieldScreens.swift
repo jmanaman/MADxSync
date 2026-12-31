@@ -180,6 +180,7 @@ struct FieldMapScreen: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     @State private var dayFolded = false             // on a phone: the Day Page's panel is folded to one line and Save (Field/Phone.swift)
     @State private var signOutAsk = false            // on a phone: "Sign out of the Hub?" is being asked
+    @State private var pictureFailed = false         // Apple's picture did not load where the map is now (Field/NoMap.swift)
 
     /// Is this screen laid out as a phone's (Field/Phone.swift)? An iPad at its full width is not.
     private var phone: Bool { Phone.isPhone(idiom: UIDevice.current.userInterfaceIdiom, compact: widthClass == .compact) }
@@ -206,8 +207,10 @@ struct FieldMapScreen: View {
                    },
                    onMiddle: { at in store.middle = at },
                    held: mapHeld,
-                   onFollow: { now in if following != now { following = now } })
+                   onFollow: { now in if following != now { following = now } },
+                   onPicture: { failed in if pictureFailed != failed { pictureFailed = failed } })
                 .overlay { if placing || flagStep == .place || addStep == .place { placePin } }
+                .overlay(alignment: .top) { noMapNotice }
                 VStack(spacing: 8) {
                     if !store.trouble.isEmpty {
                         Text(store.trouble).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -359,6 +362,52 @@ struct FieldMapScreen: View {
     }
 
     // MARK: - Larvae and pupae marks, and a day's drains on the map (kept out of `body`, which is long enough)
+
+    /// WHEN THERE IS NO MAP (App 37; Field/NoMap.swift): what is missing, said in plain words over the top of the map.
+    /// (Not while he is placing something: the pin has the map then.)
+    @ViewBuilder private var noMapNotice: some View {
+        if !(placing || flagStep != nil || addStep != nil) {
+            switch NoMap.state(sources: store.picture?.sources.count, reach: store.reach, pictureFailed: pictureFailed) {
+            case .none:
+                EmptyView()
+            case .noSources(let hubDown):
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(NoMap.noSourcesTitle).font(.system(size: 19, weight: .bold)).foregroundColor(noMapAmber)
+                    Text(NoMap.noSourcesWhy(hubDown: hubDown)).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                    (Text(NoMap.noSourcesSafe).font(.system(size: 15, weight: .bold)) + Text(NoMap.noSourcesSafeMore).font(.system(size: 15)))
+                        .foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                    Text(NoMap.noSourcesThen).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                    Button(action: { Task { await store.refresh() } }) {
+                        Text(NoMap.againWords).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo)
+                            .frame(maxWidth: .infinity, minHeight: 48).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .accessibilityIdentifier("no-map-again")
+                }
+                .padding(16).frame(maxWidth: 520, alignment: .leading)
+                .background(FieldLook.back.opacity(0.97)).clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(noMapAmber, lineWidth: 2))
+                .padding(.horizontal, 12).padding(.top, 24)
+                .accessibilityIdentifier("no-map-sources")
+            case .noPicture:
+                noMapLine(Text(NoMap.noPictureLead).font(.system(size: 14, weight: .bold)).foregroundColor(noMapAmber)
+                          + Text(NoMap.noPictureRest).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.text))
+                    .accessibilityIdentifier("no-map-picture")
+            case .emptyDistrict:
+                noMapLine(Text(NoMap.emptyWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.text))
+                    .accessibilityIdentifier("no-map-empty")
+            }
+        }
+    }
+    private var noMapAmber: Color { Color(red: 0xf5 / 255, green: 0x9e / 255, blue: 0x0b / 255) }
+    /// One quiet line over the top of the map. It takes no taps: the map under it is still his.
+    private func noMapLine(_ words: Text) -> some View {
+        words.fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: 520, alignment: .leading)
+            .background(FieldLook.back.opacity(0.94)).clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(FieldLook.line, lineWidth: 1))
+            .padding(.horizontal, 10).padding(.top, 10)
+            .allowsHitTesting(false)
+    }
 
     /// What stands at the foot of the map: a strip, a card or a panel, one at a time. (A piece of its own, out of
     /// `body`: see dayOpen.)
@@ -1277,10 +1326,14 @@ struct HistoryPanel: View {
     static let treatment = Color(red: 0x4c / 255, green: 0xaf / 255, blue: 0x50 / 255)
 
     /// One row's parts, side by side with one space between them, each in its own look.
+    /// The same words with spaces that a line cannot break at.
+    static func unbroken(_ words: String) -> String { words.replacingOccurrences(of: " ", with: "\u{00A0}") }
+
     static func words(_ spans: [HistorySpan], kind: String) -> AttributedString {
         var out = AttributedString()
         for (i, span) in spans.enumerated() {
-            var part = AttributedString((i == 0 ? "" : " ") + span.t)
+            // (An amount is never broken across two lines: "7.82" at the end of one and "oz" at the start of the next.)
+            var part = AttributedString((i == 0 ? "" : " ") + (span.r == "amount" ? HistoryPanel.unbroken(span.t) : span.t))
             switch span.r {
             case "amount": part.font = .system(size: 18, weight: .bold); part.foregroundColor = amount
             case "warn": part.font = .system(size: 15, weight: .bold); part.foregroundColor = warn

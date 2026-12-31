@@ -91,7 +91,8 @@ final class HistoryTests: XCTestCase {
 
     func testAmountsAreBrightAndProblemsAreAmber() {
         let words = HistoryPanel.words([HistorySpan(t: "5.61 gal", r: "amount"), HistorySpan(t: "Chem 1 (not named)", r: "warn"), HistorySpan(t: "pump on", r: "quiet")], kind: "treatment")
-        XCTAssertEqual(String(words.characters), "5.61 gal Chem 1 (not named) pump on", "side by side, one space between")
+        XCTAssertEqual(String(words.characters), "5.61\u{00A0}gal Chem 1 (not named) pump on", "side by side, one space between; an amount is never broken across two lines")
+        XCTAssertEqual(HistoryPanel.unbroken("7.82 oz"), "7.82\u{00A0}oz")
         let color = { (run: AttributedString.Runs.Run) -> Color? in run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] }
         let colors = words.runs.map(color)
         XCTAssertEqual(colors, [HistoryPanel.amount, HistoryPanel.warn, FieldLook.quiet] as [Color?])
