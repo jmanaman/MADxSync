@@ -135,6 +135,48 @@ final class HubReviewTests: XCTestCase {
         XCTAssertEqual(plan.clean.first?.near, [])
     }
 
+    func testAMistakeGoesAsHisNosWithTheMarkOrAsTheMarkAlone() throws {
+        let book = try FieldBook()
+        // (App 45; Hub 459.) The Hub says which sprays it holds a mistake mark for: the moment each began.
+        var top = try XCTUnwrap(try JSONSerialization.jsonObject(with: try handedOver()) as? [String: Any])
+        top["mistakes"] = ["2026-12-23T18:20:00+00:00", "junk"]
+        var plan = try book.hubPlan(try JSONSerialization.data(withJSONObject: top))
+        XCTAssertEqual(plan.mistakes, [try XCTUnwrap(Answers.ms("2026-12-23T18:20:00Z"))])
+        plan = try book.hubPlan(try handedOver())
+        XCTAssertEqual(plan.mistakes, [], "a Hub that does not say: none")
+        func wrong(_ start: String, _ sources: [(String, String, Bool)], picks: [(String, String)]? = nil, end: String = "") -> SprayAnswer {
+            let one = said(start, sources, picks: picks)
+            return SprayAnswer(start: one.start, end: end, gallons: 0, said: one.said, at: 0, picks: one.picks, mistake: true)
+        }
+        // A spray that touched the south field: his No carries the mark.
+        var built = try book.hubAnswers([wrong("2026-12-23T18:05:00Z", [("S", "polygon", false)], picks: [])])
+        var one = try XCTUnwrap(built.groups.first)
+        XCTAssertEqual(one.map { ($0["source_id"] as? String ?? "") + ((($0["treated"] as? Bool) ?? true) ? " yes" : " no") + ((($0["mistake"] as? Bool) ?? false) ? " mistake" : "") }, ["S no mistake"])
+        // A spray that touched nothing, with sources close by: "Not at a source", and every No carries the mark.
+        built = try book.hubAnswers([wrong("2026-12-23T18:10:00Z", [], picks: [])])
+        one = try XCTUnwrap(built.groups.first)
+        XCTAssertEqual(one.count, 4)
+        XCTAssertTrue(one.allSatisfy { ($0["treated"] as? Bool) == false && ($0["mistake"] as? Bool) == true })
+        // A spray the Hub asks nothing about: THE MARK ALONE, naming no source, with when the spray began and ended.
+        built = try book.hubAnswers([wrong("2026-12-23T18:20:00Z", [], end: "2026-12-23T18:20:08Z")])
+        XCTAssertEqual(built.sent, ["2026-12-23T18:20:00Z"])
+        XCTAssertEqual(built.not, [])
+        one = try XCTUnwrap(built.groups.first)
+        XCTAssertEqual(one.count, 1)
+        XCTAssertEqual(Set(one[0].keys), ["spray_start", "spray_end", "mistake"])
+        XCTAssertEqual(one[0]["spray_end"] as? String, "2026-12-23T18:20:08Z")
+        XCTAssertEqual(one[0]["mistake"] as? Bool, true)
+        // The same with no mark says nothing to the Hub, as before.
+        built = try book.hubAnswers([said("2026-12-23T18:20:00Z", [])])
+        XCTAssertEqual(built.groups.count, 0)
+        XCTAssertEqual(built.not, ["2026-12-23T18:20:00Z"])
+        // A YES is never a mistake: the Yes goes, and no mark with it.
+        built = try book.hubAnswers([wrong("2026-12-23T18:05:00Z", [("S", "polygon", true)])])
+        one = try XCTUnwrap(built.groups.first)
+        XCTAssertEqual(one[0]["treated"] as? Bool, true)
+        XCTAssertNil(one[0]["mistake"])
+    }
+
     func testHisPicksAreBuiltAsTheHubsOwnReviewBuildsThem() throws {
         let book = try FieldBook()
         _ = try book.hubPlan(try handedOver())

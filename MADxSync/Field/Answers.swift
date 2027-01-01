@@ -58,6 +58,9 @@ struct SprayAnswer: Codable, Equatable, Identifiable {
     let at: Double           // when he said it, seconds since 1970
     /// "What was it at?": the sources close by he put the spray on. Empty: "Not at a source". nil: not asked (yet).
     var picks: [SaidSource]? = nil
+    /// (App 45) He marked the spray a MISTAKE: No to everything it touched, none of the ones close by. For a spray
+    /// that touched nothing with nothing close by, this is the only thing ever said of it. nil: not a mistake.
+    var mistake: Bool? = nil
     var id: String { start }
 }
 
@@ -138,6 +141,9 @@ enum Answers {
                 // (A spray that touched nothing is answered only by "What was it at?".)
                 if !fits(answer, spray) || (spray.sources.isEmpty && answer.picks == nil) { stale.append(answer.start); continue }
                 if waitsOnAt(answer, spray) { held.insert(its) }
+            } else if answer.mistake == true {
+                // A MISTAKE FOR A SPRAY NOBODY ASKS ABOUT (it touched nothing, with nothing close by): it stands, and
+                // goes to the Hub as the mark alone. The Hub checks the spray is real, as for any answer.
             } else if hubs(answer.start) || drawn.contains(its) {
                 // The Hub holds this spray and is not asking about it; or the iPad holds its rows and it is in
                 // neither list now (it touched a source when he answered, and touches none any more).
@@ -153,6 +159,10 @@ enum Answers {
         // (A spray that touched nothing and is not asked about, among those the Hub does not hold yet. Its swath
         // says which: "none". One that IS asked about here is "at", and is counted in `none` above.)
         if hub != nil { open.noSource = tally.swaths.filter { $0.kind == "none" && !hubs($0.start) }.count }
+        // (App 45) A grey spray he marked a mistake has been said: it is not on the page again, neither while his
+        // mark waits on this iPad nor once the Hub holds it (HubView.mistakes).
+        let marked = Set((hub?.mistakes ?? []).map { String(Int64($0)) })
+        open.plain = tally.plain.filter { !answered.contains(moment($0.start)) && !marked.contains(moment($0.start)) }
         return (open, stand, stale, held)
     }
 

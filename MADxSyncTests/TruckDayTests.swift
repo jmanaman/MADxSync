@@ -53,6 +53,104 @@ final class TruckDayTests: XCTestCase {
         XCTAssertEqual(DotWork.dayTitle(made.page), "Monday Dec 28 \u{00B7} 3 sprays")
     }
 
+    // MARK: - A truck's spray marked a mistake (App 45)
+
+    func testATrucksSprayCanBeMarkedAMistakeAndIsThenOnNoSource() throws {
+        let made = try XCTUnwrap(page(day)), items = made.page.items
+        let wrong = DayPlaced(mistake: true)
+        // Green, amber or grey: any of them may be marked, and is then a mistake whatever the Hub worked out.
+        for item in items {
+            XCTAssertTrue(DotWork.dayMayMistake(item, [:]))
+            XCTAssertEqual(DotWork.dayNow(item, [item.id: wrong]).state, .mistake)
+            XCTAssertEqual(DotWork.daySources(item, [item.id: wrong]), [])
+            XCTAssertEqual(DotWork.dayNeeds(item, [item.id: wrong]), [])
+            XCTAssertFalse(DotWork.dayMayMistake(item, [item.id: wrong]), "it is one already: its card offers Not a mistake")
+            XCTAssertEqual(DotWork.dayLead(item, [item.id: wrong]), ["day-not-mistake"])
+            XCTAssertEqual(DotWork.daySays(item, [item.id: wrong]), "Marked a mistake. It will not be counted.")
+            XCTAssertEqual(DotWork.dayRing(item, [item.id: wrong]), DotWork.mistakeRing)
+            XCTAssertEqual(DotWork.dayBar(item, [item.id: wrong], adding: false).state, "mistake")
+        }
+        // Taken back (nothing kept for it): it stands as the Hub worked it out again.
+        XCTAssertEqual(items.map { DotWork.dayNow($0, [:]).state }, [.on, .pick, .none])
+        // A page kept by an older app has no such mark: not a mistake.
+        let old = try JSONDecoder().decode(DayPlaced.self, from: Data(#"{"source":"A","more":[],"none":false}"#.utf8))
+        XCTAssertNil(old.mistake)
+        XCTAssertEqual(DotWork.dayNow(items[0], [items[0].id: old]).state, .on)
+        // The pile's one line takes a truck's sprays too.
+        XCTAssertEqual(DotWork.dayPileMistake(items, [:]), DotWork.PileMistake(wrong: true, ids: items.map { $0.id }, words: "All 3 here were a mistake"))
+        XCTAssertEqual(DotWork.dayPileMistake(items, Dictionary(uniqueKeysWithValues: items.map { ($0.id, wrong) }))?.words, "None of these 3 were a mistake")
+    }
+
+    func testAMistakeIsSavedAsNoToEverythingWithTheMarkAndAloneForAGreySpray() throws {
+        let made = try XCTUnwrap(page(day)), items = made.page.items, now = Date(timeIntervalSince1970: 100)
+        let wrong = DayPlaced(mistake: true)
+        // THE GREEN ONE: No to A, B and C, and the mark.
+        var said = TruckDay.answers(made.page, placed: [items[0].id: wrong], sprays: made.sprays, now: now)
+        var one = try XCTUnwrap(said.first { $0.start == "2026-12-28T18:00:00Z" })
+        XCTAssertEqual(one.said.map { $0.id + ($0.treated ? " yes" : " no") }, ["A no", "B no", "C no"])
+        XCTAssertEqual(one.mistake, true)
+        XCTAssertNil(one.picks, "nothing is close by: he is not asked what it was at")
+        XCTAssertNil(said.first { $0.start == "2026-12-28T18:10:00Z" }?.mistake, "the others go as before, with no mark")
+        // THE AMBER ONE: "Not at a source" (no picks), and the mark. It does not wait on "What was it at?".
+        said = TruckDay.answers(made.page, placed: [items[1].id: wrong], sprays: made.sprays, now: now)
+        one = try XCTUnwrap(said.first { $0.start == "2026-12-28T18:10:00Z" })
+        XCTAssertEqual(one.picks, [])
+        XCTAssertEqual(one.mistake, true)
+        XCTAssertFalse(Answers.waitsOnAt(one, try XCTUnwrap(made.sprays[items[1].id])))
+        // THE GREY ONE: nothing is asked about it, so unmarked nothing is written; marked, the mark is all there is.
+        XCTAssertNil(TruckDay.answers(made.page, placed: [:], sprays: made.sprays, now: now).first { $0.start == "2026-12-28T18:20:00Z" })
+        said = TruckDay.answers(made.page, placed: [items[2].id: wrong], sprays: made.sprays, now: now)
+        one = try XCTUnwrap(said.first { $0.start == "2026-12-28T18:20:00Z" })
+        XCTAssertEqual(one.said, [])
+        XCTAssertNil(one.picks)
+        XCTAssertEqual(one.mistake, true)
+        XCTAssertEqual(one.gallons, 0.5)
+        // An answer kept by an older app has no mark, and still reads.
+        let old = try JSONDecoder().decode(SprayAnswer.self, from: Data(#"{"start":"2026-12-28T18:00:00Z","end":"","gallons":1,"said":[],"at":0}"#.utf8))
+        XCTAssertNil(old.mistake)
+    }
+
+    func testTheSaveScreenSaysMistakesApartAsWhatMayHaveGoneOut() throws {
+        let made = try XCTUnwrap(page(day)), items = made.page.items, wrong = DayPlaced(mistake: true)
+        // The green one (6 gal) and the grey one (0.5 gal) are mistakes; the amber one (1.5 gal) is left as it is.
+        let save = TruckDay.save(made.page, placed: [items[0].id: wrong, items[2].id: wrong], sprays: made.sprays)
+        XCTAssertEqual([save.on, save.off], [0, 1], "a mistake is neither on a source nor off one")
+        XCTAssertEqual(save.products, [DaySaveLine(name: "Sprayed", amount: "1.5 gal")], "its gallons are not in Sprayed")
+        XCTAssertEqual(save.also, ["2 mistakes \u{00B7} up to 6.5 gal may have gone out. Kept, and not counted as work."])
+        XCTAssertEqual(save.missing.map { $0.n }, [2], "a mistake is nothing to look at")
+        XCTAssertEqual(TruckDay.mistakeLine(1, 0), "1 mistake. Kept, and not counted as work.")
+        XCTAssertEqual(TruckDay.save(made.page, placed: [:], sprays: made.sprays).also, [], "none: no such line")
+        XCTAssertEqual(DotWork.dayCounts(made.page, [items[0].id: wrong]), DotDayCounts(on: 0, pick: 1, none: 1, route: 0, mistake: 1))
+    }
+
+    func testAGreySprayMarkedAMistakeStandsUntilItIsSentAndIsNotOnThePageAgain() throws {
+        var tally = SprayTally()
+        tally.plain = [spray("2026-12-28T18:20:00Z", gallons: 0.5), spray("2026-12-28T18:30:00Z", gallons: 0.5)]
+        tally.swaths = [MapSwath(start: "2026-12-28T18:20:00Z", kind: "none", pieces: []), MapSwath(start: "2026-12-28T18:30:00Z", kind: "none", pieces: [])]
+        let mark = SprayAnswer(start: "2026-12-28T18:20:00Z", end: "2026-12-28T18:20:00Z", gallons: 0.5, said: [], at: 0, mistake: true)
+        // While his mark waits on this iPad: it stands (it is not thrown out as an answer nobody asked for) ...
+        var sorted = Answers.sort(tally, [mark])
+        XCTAssertEqual(sorted.stand, [mark])
+        XCTAssertEqual(sorted.stale, [])
+        // ... and that spray is not among the grey ones any more. The other one is.
+        XCTAssertEqual(sorted.open.plain.map { $0.start }, ["2026-12-28T18:30:00Z"])
+        // The same "answer" with no mark, for a spray nobody asks about, is dropped as before.
+        let stray = SprayAnswer(start: "2026-12-28T18:20:00Z", end: "", gallons: 0.5, said: [], at: 0)
+        sorted = Answers.sort(tally, [stray])
+        XCTAssertEqual(sorted.stand, [])
+        XCTAssertEqual(sorted.stale, ["2026-12-28T18:20:00Z"])
+        XCTAssertEqual(sorted.open.plain.count, 2)
+        // Once the Hub holds the mark (its view says so), the iPad lets go of his answer, and the spray stays off the page.
+        let hub = HubView(upload: "u1", toMs: try XCTUnwrap(Answers.ms("2026-12-28T18:40:00Z")), clean: [], mixed: [], more: false, at: 0,
+                          mistakes: [try XCTUnwrap(Answers.ms("2026-12-28T18:20:00Z"))])
+        sorted = Answers.sort(tally, [], hub: hub)
+        XCTAssertEqual(sorted.open.plain.map { $0.start }, ["2026-12-28T18:30:00Z"])
+        // A view kept by an older app has no such list: every grey spray is on the page, as before.
+        let older = try JSONDecoder().decode(HubView.self, from: Data(#"{"upload":"u1","toMs":0,"clean":[],"mixed":[],"more":false,"at":0}"#.utf8))
+        XCTAssertNil(older.mistakes)
+        XCTAssertEqual(Answers.sort(tally, [], hub: older).open.plain.count, 2)
+    }
+
     func testASprayKeepsItsNumberWhenAnEarlierOneIsAlreadyAnswered() throws {
         // The iPad holds a spray from 17:50 that he has answered for: it is not on the page, and it is still number 1.
         let made = try XCTUnwrap(page(day, starts: ["2026-12-28T17:50:00Z"]))

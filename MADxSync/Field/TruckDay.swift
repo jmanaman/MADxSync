@@ -187,9 +187,13 @@ enum TruckDay {
     /// not chosen: saved as it is, it is not put on a source), and every spray that barely touched another source and
     /// whose card he has not been to.
     static func save(_ page: DotDayPage, placed: [String: DayPlaced], sprays: [String: TallySpray]) -> DaySave {
-        var on = 0, off = 0, gallons = 0.0, gaps: [DaySaveGap] = []
+        var on = 0, off = 0, gallons = 0.0, gaps: [DaySaveGap] = [], wrong = 0, maybe = 0.0
         for item in page.items {
             let now = DotWork.dayNow(item, placed)
+            // (App 45) A MISTAKE IS NEITHER ON A SOURCE NOR OFF ONE, and its gallons are not in "Sprayed": they are
+            // what MAY have gone out. His words: "It's essentially 'potential' waste not actual waste. A tech might
+            // have the mixrite off. In that case it would be just water."
+            if now.state == .mistake { wrong += 1; maybe += sprays[item.id]?.gallons ?? 0; continue }
             if now.state == .on { on += 1 } else { off += 1 }
             gallons += sprays[item.id]?.gallons ?? 0
             let time = item.line.components(separatedBy: " \u{00B7} ").dropFirst().first ?? ""
@@ -201,7 +205,8 @@ enum TruckDay {
         }
         let amount = Answers.gallonsWords(gallons)
         var out = DaySave(key: page.key, label: page.label, work: page.items.count, on: on, off: off,
-                          products: amount.isEmpty ? [] : [DaySaveLine(name: sprayedWords, amount: amount)], also: [], missing: gaps, unnamed: [])
+                          products: amount.isEmpty ? [] : [DaySaveLine(name: sprayedWords, amount: amount)],
+                          also: wrong > 0 ? [mistakeLine(wrong, maybe)] : [], missing: gaps, unnamed: [])
         out.workWords = countWords(page.items.count)
         if !gaps.isEmpty {
             out.warnTitle = gaps.count == 1 ? "1 spray to look at" : "\(gaps.count) sprays to look at"
@@ -209,6 +214,12 @@ enum TruckDay {
             out.fixWords = gaps.count == 1 ? "Look at 1 spray" : "Look at \(gaps.count) sprays"
         }
         return out
+    }
+
+    /// The save screen's line for the day's mistakes: how many, and what MAY have gone out in them.
+    static func mistakeLine(_ n: Int, _ gallons: Double) -> String {
+        let amount = Answers.gallonsWords(gallons)
+        return (n == 1 ? "1 mistake" : "\(n) mistakes") + (amount.isEmpty ? "" : " \u{00B7} up to " + amount + " may have gone out") + ". Kept, and not counted as work."
     }
 
     /// SAVE THE DAY: what he signs, as the answers the list review writes. One for every spray the Hub asks about
@@ -221,13 +232,20 @@ enum TruckDay {
         for item in page.items {
             guard let spray = sprays[item.id] else { continue }
             let near = spray.near ?? []
-            if spray.sources.isEmpty && near.isEmpty { continue }
+            // (App 45) A MISTAKE: on no source. No to everything it touched, none of the ones close by. A spray that
+            // touched nothing with nothing close by is answered for ONLY then.
+            let wrong = DotWork.dayNow(item, placed).state == .mistake
+            if spray.sources.isEmpty && near.isEmpty {
+                if wrong { out.append(SprayAnswer(start: spray.start, end: spray.end, gallons: spray.gallons, said: [], at: now.timeIntervalSince1970, mistake: true)) }
+                continue
+            }
             let on = Set(DotWork.daySources(item, placed))
             let said = spray.sources.map { SaidSource(id: $0.id, type: $0.type, name: $0.name, treated: on.contains($0.id)) }
             var answer = SprayAnswer(start: spray.start, end: spray.end, gallons: spray.gallons, said: said, at: now.timeIntervalSince1970)
             if !said.contains(where: { $0.treated }) && !near.isEmpty {
                 answer.picks = near.filter { on.contains($0.id) }.map { SaidSource(id: $0.id, type: $0.type, name: $0.name, treated: true) }
             }
+            if wrong { answer.mistake = true }
             out.append(answer)
         }
         return out

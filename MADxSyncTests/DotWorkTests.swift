@@ -271,6 +271,31 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(page.counts, DotDayCounts(on: 3, pick: 4, none: 1, route: 1, mistake: 1))
         XCTAssertEqual(DotWork.dayCounts(page, [:]), page.counts, "the app counts a mistake as the bridge does")
         XCTAssertEqual(DotWork.daySaidWords(page.counts), "3 on a source. 5 not on a source.", "a mistake is neither")
+        // (App 44) A MISTAKE ON THE CARD'S OWN ROW, AND A WHOLE PILE AT ONCE. p1 is the mistake; p0 and p9 are not.
+        let wrong = try XCTUnwrap(page.items.first { $0.id == "p1" }), fine = try XCTUnwrap(page.items.first { $0.id == "p0" }), other = try XCTUnwrap(page.items.first { $0.id == "p9" })
+        XCTAssertTrue(DotWork.dayMayMistake(fine, [:]))
+        XCTAssertFalse(DotWork.dayMayMistake(wrong, [:]), "it is one already: its card offers Not a mistake")
+        XCTAssertEqual(DotWork.dayRing(wrong, [:]), DotWork.mistakeRing, "ringed red on the map")
+        XCTAssertTrue(DotWork.dayCrossed(color: DotWork.dayNow(wrong, [:]).state.color), "and crossed out")
+        XCTAssertFalse(DotWork.dayCrossed(color: DotWork.dayNow(fine, [:]).state.color))
+        let bar = DotWork.dayBar(wrong, [:], adding: false)
+        XCTAssertEqual(bar.state, "mistake")
+        XCTAssertEqual(bar.title, "#\(wrong.n) \u{00B7} \u{2715} MISTAKE", "never DONE")
+        XCTAssertEqual(DotWork.dayBarColor("mistake"), DotWork.DayState.mistake.color)
+        // The pile's one line: while any may still be marked it marks them (and counts the whole pile in its words) ...
+        let part = try XCTUnwrap(DotWork.dayPileMistake([fine, wrong, other], [:]))
+        XCTAssertEqual(part, DotWork.PileMistake(wrong: true, ids: ["p0", "p9"], words: "All 3 here were a mistake"))
+        // ... and when every one of them is a mistake, it takes them all back.
+        let all = try XCTUnwrap(DotWork.dayPileMistake([wrong, wrong], [:]))
+        XCTAssertEqual(all.wrong, false)
+        XCTAssertEqual(all.words, "None of these 2 were a mistake")
+        XCTAssertNil(DotWork.dayPileMistake([fine], [:]), "a number alone has its own Mistake")
+        XCTAssertNil(DotWork.dayPileMistake([], [:]))
+        // (App 45) A route is never a mistake from the card, and is left out of a pile's line.
+        let route = try XCTUnwrap(page.items.first { $0.state == "route" })
+        XCTAssertFalse(DotWork.dayMayMistake(route, [:]))
+        XCTAssertEqual(DotWork.dayPileMistake([fine, other, route], [:])?.words, "All 2 here were a mistake")
+        XCTAssertNil(DotWork.dayPileMistake([fine, route], [:]))
         // What is saved: only what he really changed, as the review sends a fix.
         let made = try XCTUnwrap(try book.dotDaySends(day, placed: [:], fixes: fixes))
         XCTAssertEqual(made.on, 3)

@@ -131,6 +131,7 @@ struct HubPlan: Equatable {
     var more = false                  // only the oldest part of a long history was handed over
     var settled = ""                  // handed back to the Hub with "review_settled", as the upload page does
     var map = ""
+    var mistakes: [Double] = []       // (App 45) the sprays the Hub holds a mistake mark for, by the moment each began
 }
 
 /// The answers to send, built by the Hub's review file from what he said on the iPad.
@@ -371,7 +372,8 @@ final class FieldBook {
         }
         return HubPlan(clean: FieldBook.sprays(top["clean"]), mixed: FieldBook.sprays(top["mixed"]), none: FieldBook.sprays(top["none"]),
                        toMs: (top["to"] as? NSNumber)?.doubleValue, more: (top["more"] as? Bool) ?? false,
-                       settled: (top["settled"] as? String) ?? "", map: (top["map"] as? String) ?? "")
+                       settled: (top["settled"] as? String) ?? "", map: (top["map"] as? String) ?? "",
+                       mistakes: ((top["mistakes"] as? [NSNumber]) ?? []).map { $0.doubleValue })
     }
 
     /// What the DOT review would offer for the work the Hub handed over ("dot_review_data", exactly as it came),
@@ -418,6 +420,8 @@ final class FieldBook {
                 for p in picks { put.append(["id": p.id, "type": p.type] as [String: Any]) }
                 one["picks"] = put
             }
+            // (App 45) A mistake: the bridge marks his No's, or sends the mark alone for a spray nobody asks about.
+            if answer.mistake == true { one["mistake"] = true; one["end"] = answer.end }
             said.append(one)
         }
         let list = String(data: try JSONSerialization.data(withJSONObject: said), encoding: .utf8) ?? "[]"

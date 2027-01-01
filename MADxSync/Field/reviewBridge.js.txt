@@ -301,8 +301,12 @@ var MADxReview = (function () {
             plan.none.forEach(function (i) { keep(i, out.none); });
             var covers = !!(data && data.new_from && data.new_to);
             var settled = data && data.map ? SprayReview.settledTo(plan, data) : null;
+            // (App 45) The sprays the Hub holds a MISTAKE mark for (Hub 459), by the moment each began. A Hub that
+            // does not say: none.
+            var marked = [];
+            ((data && Array.isArray(data.mistakes)) ? data.mistakes : []).forEach(function (start) { var t = Date.parse(start); if (isFinite(t)) marked.push(t); });
             return JSON.stringify({ clean: out.clean, mixed: out.mixed, none: out.none, to: covers ? Date.parse(data.new_to) : null,
-                more: !!(data && data.more === true), settled: settled || '', map: (data && typeof data.map === 'string') ? data.map : '' });
+                more: !!(data && data.more === true), settled: settled || '', map: (data && typeof data.map === 'string') ? data.map : '', mistakes: marked });
         },
 
         // saidText: what he said on the iPad: [{ start, said: [{ id, type, treated }], picks: null | [{ id, type }] }].
@@ -316,6 +320,14 @@ var MADxReview = (function () {
             var same = function (s, x) { return x && x.type === s.type && String(x.id).toLowerCase() === String(s.id).toLowerCase(); };
             JSON.parse(saidText).forEach(function (a) {
                 var held = hubItems[Date.parse(a.start)], said = Array.isArray(a.said) ? a.said : [], picks = Array.isArray(a.picks) ? a.picks : null;
+                // (App 45; the Hub's DayPage.truck.rows, Hub 459.) A MISTAKE FOR A SPRAY THE HUB ASKS NOTHING ABOUT (it
+                // touched nothing, with nothing close by): the mark alone, with no source named. The upload function
+                // checks the spray is real, as for any answer.
+                if (a.mistake === true && !held && said.length === 0 && !picks) {
+                    out.groups.push([{ spray_start: a.start, spray_end: a.end || a.start, mistake: true }]);
+                    out.sent.push(a.start);
+                    return;
+                }
                 var it = held ? held.item : null;
                 var fits = !!it && it.sources.length === said.length && it.sources.every(function (s) { return said.filter(function (x) { return same(s, x); }).length === 1; });
                 var yes = {};
@@ -335,6 +347,12 @@ var MADxReview = (function () {
                 // "Not at a source" for a spray that touched nothing: his No for each source he was shown, so the Hub
                 // knows the spray has been answered for (the review's own last screen sends the same).
                 if (it.sources.length === 0 && put.length === 0) held.near.forEach(function (s) { answers.push(SprayReview._answer(it, s, false, true)); });
+                // A MISTAKE: his No's carry the mark (a Yes never does: a spray on a source is no mistake). With no No
+                // to carry it, the mark goes alone.
+                if (a.mistake === true && !answers.some(function (r) { return r.treated === true; })) {
+                    if (answers.length) answers.forEach(function (r) { r.mistake = true; });
+                    else answers.push({ spray_start: it.start, spray_end: it.end, mistake: true });
+                }
                 out.groups.push(answers);
                 out.sent.push(a.start);
             });

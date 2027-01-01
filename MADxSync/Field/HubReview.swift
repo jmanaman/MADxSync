@@ -79,6 +79,9 @@ struct HubView: Codable, Equatable {
     var none: [TallySpray]? = nil    // touched nothing, with sources close by: "What was it at?"
     let more: Bool               // the Hub handed over only the oldest part of a long history
     let at: Double               // when the app asked
+    /// (App 45) The sprays the Hub holds a MISTAKE mark for, by the moment each began (thousandths of a second).
+    /// nil: a view kept by an older app, or a Hub older than 459.
+    var mistakes: [Double]? = nil
 }
 
 /// One small file for each unit, on the shelf of the Hub it belongs to.

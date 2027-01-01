@@ -624,7 +624,7 @@ final class FieldStore: ObservableObject {
         // 5. Keep the view, and let go of every answer the Hub was asked about: it holds it now, or it is
         //    asking about that spray in its own way and the spray is back in the count.
         //    (A Hub that holds no spray of this unit reaches back to nothing: every spray stays the iPad's to count.)
-        let view = HubView(upload: pass.upload, toMs: last.toMs ?? 0, clean: last.clean, mixed: last.mixed, none: last.none, more: last.more, at: Date().timeIntervalSince1970)
+        let view = HubView(upload: pass.upload, toMs: last.toMs ?? 0, clean: last.clean, mixed: last.mixed, none: last.none, more: last.more, at: Date().timeIntervalSince1970, mistakes: last.mistakes)
         guard views.save(serial, view) else { return gave }
         let gone = Set(asked.map { $0.start })
         if !gone.isEmpty { _ = answerBook.save(serial, answerBook.load(serial).filter { !gone.contains($0.start) }) }
@@ -871,6 +871,7 @@ final class FieldStore: ObservableObject {
                 var did = dayPlaced[item.id] ?? DayPlaced(source: DotWork.dayNow(item, dayPlaced).source, more: item.onMore ?? [])
                 if did.source.isEmpty { did.source = source } else if did.source != source && !did.more.contains(source) { did.more.append(source) }
                 did.none = false
+                did.mistake = nil           // (put on a source: it is no mistake)
                 dayPlaced[item.id] = did
             } else {
                 dayPlaced[item.id] = DayPlaced(source: source)
@@ -909,10 +910,28 @@ final class FieldStore: ObservableObject {
         dayDraw()
     }
     func dayChange(_ work: String, to fix: DotFix) { dayFixes.fix[work] = fix; dayAgain() }
-    func dayMistake(_ work: String, _ wrong: Bool) {
-        var fix = dayFixes.fix[work] ?? DotFix()
-        fix.mistake = wrong
-        dayFixes.fix[work] = fix
+    func dayMistake(_ work: String, _ wrong: Bool) { dayMistakeAll([work], wrong) }
+    /// (App 44) A WHOLE PILE AT ONCE: every one of these is a mistake, or none of them is. One pass over the day, and
+    /// nothing is left picked: he is back at the pile's list, which shows what he did.
+    func dayMistakeAll(_ works: [String], _ wrong: Bool) {
+        guard !works.isEmpty, let page = dotDay else { return }
+        if page.truck == true {
+            // (App 45) A TRUCK'S SPRAY is marked in what he did on the page: on no source, and a mistake. Taken back:
+            // nothing is kept for it, and it stands as the Hub worked it out.
+            var placed = dayPlaced
+            for work in works where page.items.contains(where: { $0.id == work }) { placed[work] = wrong ? DayPlaced(mistake: true) : nil }
+            dayPlaced = placed
+        } else {
+            var fixes = dayFixes
+            for work in works {
+                var fix = fixes.fix[work] ?? DotFix()
+                fix.mistake = wrong
+                // (Taken back, with nothing else changed on its card: nothing is kept for it.)
+                fixes.fix[work] = fix == DotFix() ? nil : fix
+            }
+            dayFixes = fixes
+        }
+        dayAdding = false
         if wrong { dotDayPicked = "" }
         dayAgain()
     }

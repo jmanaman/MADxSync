@@ -814,6 +814,24 @@ struct SourceMap: UIViewRepresentable {
                 // picked, every number is at full strength again: the page is asking for the next tap.
                 // (App 39) Ringed red with no amount, violet while it asks "source or route?": it does not look finished.
                 view.layer.borderColor = (pin.ring.isEmpty ? UIColor.white : HubColor.ui(pin.ring)).cgColor
+                // (App 44) A MISTAKE IS CROSSED OUT in red: it cannot be taken for "done", and its number still reads.
+                let cross = view.layer.sublayers?.first { $0.name == "day-cross" }
+                if DotWork.dayCrossed(color: pin.color) {
+                    if cross == nil {
+                        let side = max(view.bounds.width, 34), inset = side * 0.26
+                        let path = UIBezierPath()
+                        path.move(to: CGPoint(x: inset, y: inset)); path.addLine(to: CGPoint(x: side - inset, y: side - inset))
+                        path.move(to: CGPoint(x: side - inset, y: inset)); path.addLine(to: CGPoint(x: inset, y: side - inset))
+                        let mark = CAShapeLayer()
+                        mark.name = "day-cross"
+                        mark.path = path.cgPath
+                        mark.strokeColor = HubColor.ui(DotWork.mistakeRing).cgColor
+                        mark.fillColor = UIColor.clear.cgColor
+                        mark.lineWidth = 3.5
+                        mark.lineCap = .round
+                        view.layer.addSublayer(mark)
+                    }
+                } else { cross?.removeFromSuperlayer() }
                 view.transform = on ? CGAffineTransform(scaleX: 1.4, y: 1.4) : .identity
                 view.alpha = DotWork.dayPinStrength(picked: on, anyPicked: !ticked.isEmpty)
             }

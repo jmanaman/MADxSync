@@ -589,7 +589,7 @@ struct FieldMapScreen: View {
     /// and the menu step aside until the number is let go. The map's status is a small dot at the bar's end, shown
     /// only when the map is NOT up to date.
     private func dayBarView(_ bar: DotWork.DayBar) -> some View {
-        let ink = bar.state == "ok" ? Color.white : DayGlow.ink
+        let ink = bar.state == "ok" || bar.state == "mistake" ? Color.white : DayGlow.ink
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(bar.title).font(.system(size: phone ? 17 : 24, weight: .black)).foregroundColor(ink).lineLimit(1).minimumScaleFactor(0.6)
@@ -651,6 +651,18 @@ struct FieldMapScreen: View {
             }
             .frame(maxHeight: UIScreen.main.bounds.height * 0.34)
             .fixedSize(horizontal: false, vertical: true)
+            // (App 44) THE WHOLE PILE AT ONCE: a dozen on-and-offs on the wash pad are one tap, and one tap takes it back.
+            if let all = DotWork.dayPileMistake(items, store.dayPlaced) {
+                Button(action: { store.dayMistakeAll(all.ids, all.wrong) }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: all.wrong ? "xmark.circle" : "arrow.uturn.backward.circle").font(.system(size: 16, weight: .bold))
+                        Text(all.words).font(.system(size: 14, weight: .bold)).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                    .foregroundColor(FieldLook.quiet).padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("day-pile-mistake")
+            }
         }
         .accessibilityIdentifier("day-pile")
     }
@@ -668,7 +680,11 @@ struct FieldMapScreen: View {
                 Text(item.line).font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.text).multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 3) {
-                    if needs.isEmpty {
+                    if state == .mistake {
+                        Text(DotWork.dayMistakeMark).font(.system(size: 11, weight: .black)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.mistakeRing)))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .overlay(Capsule().stroke(Color(uiColor: HubColor.ui(DotWork.mistakeRing)), lineWidth: 1))
+                    } else if needs.isEmpty {
                         Text(DotWork.dayDoneMark).font(.system(size: 11, weight: .black)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.on.color)))
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .overlay(Capsule().stroke(Color(uiColor: HubColor.ui(DotWork.DayState.on.color)), lineWidth: 1))
@@ -818,7 +834,9 @@ struct FieldMapScreen: View {
         let acts = dayActs(item, now.state, needs)
         let lead = DotWork.dayLead(item, store.dayPlaced)
         let first = acts.filter { lead.contains($0.id) }
-        let rest = acts.filter { !lead.contains($0.id) }
+        // ("Mistake" has its own small place on the card's row: never under "More", where it took three taps.)
+        let rest = acts.filter { !lead.contains($0.id) && $0.id != "day-mistake" }
+        let mayMistake = DotWork.dayMayMistake(item, store.dayPlaced)
         // (App 40) IN A PILE "Next" walks the whole pile, in the order of its numbers and round again, DONE OR NOT. A
         // number standing alone: the next of the day that needs something.
         let pile = store.dayInPile ? store.dayPileItems : []
@@ -844,6 +862,7 @@ struct FieldMapScreen: View {
                 if let next = next {
                     dayButton(DotWork.dayNextShort(next), id: "day-next", on: !asks) { store.dayShow(next.id) }
                 }
+                if mayMistake { dayMistakeChip(id: "day-mistake") { store.dayMistake(item.id, true) } }
             }
             dayDrainsRow(item)
             if dayMore { AnyView(dayDrawer(item, rest)) }
@@ -874,8 +893,6 @@ struct FieldMapScreen: View {
             // (No amount: "Type the amount", red and pulsing. It is what the work needs.)
             if needs.contains(.amount) { out.append(DayAct(id: "day-change", words: DotWork.dayTypeAmountWords, look: .amount) { dayEdit = item }) }
             else { out.append(DayAct(id: "day-change", words: DotWork.dayChangeWords) { dayEdit = item }) }
-        } else if item.truck != true {            // (a truck's spray is never a "mistake": it is on a source or it is not)
-            out.append(DayAct(id: "day-mistake", words: DotWork.mistakeWords) { store.dayMistake(item.id, true) })
         }
         // ONE PIECE OF WORK MAY BE ON MORE THAN ONE SOURCE: a path walked along three, and all three treated.
         let touched = DotWork.dayTouched(item)
@@ -916,6 +933,19 @@ struct FieldMapScreen: View {
         .modifier(DayGlow(color: fill ?? Color.clear, on: glows, other: act.look == .askOther))
         .accessibilityIdentifier(act.id)
     }
+    /// (App 44) "MISTAKE", SMALL AND OUT OF THE WAY: a quiet cross and one word, last on the card's row. One tap.
+    private func dayMistakeChip(id: String, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            HStack(spacing: 5) {
+                Image(systemName: "xmark.circle").font(.system(size: 15, weight: .bold))
+                Text(DotWork.dayMistakeShort).font(.system(size: 13, weight: .bold)).lineLimit(1)
+            }
+            .foregroundColor(FieldLook.quiet).padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(DotWork.mistakeWords).accessibilityIdentifier(id)
+    }
+
     private func dayButton(_ words: String, id: String, on: Bool = false, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) {
             Text(words).font(.system(size: 15, weight: .bold)).foregroundColor(on ? FieldLook.onGo : FieldLook.text).lineLimit(1).minimumScaleFactor(0.75)

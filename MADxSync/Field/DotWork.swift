@@ -206,6 +206,10 @@ struct DayPlaced: Codable, Equatable {
     var more: [String] = []   // ... and on these as well: one piece of work may be on more than one source (App 29b)
     var none = false          // he looked, and it is not on a source
     // (source "" and none false: he took it off its source, and has not said more)
+    /// (App 45) A TRUCK'S SPRAY he marked a mistake: on no source, and kept as a mistake. (A DOT's work is marked in
+    /// its fixes, and comes back from the review's own rules in the state "mistake".) Left out of a page kept by an
+    /// older app: not a mistake.
+    var mistake: Bool? = nil
 }
 
 /// THE SAVE SCREEN (App 29f): what he is about to sign for one day, said before it is saved. It never blocks a save.
@@ -387,6 +391,7 @@ extension DotWork {
         if hub == .route { return (.route, "") }
         if hub == .mistake { return (.mistake, "") }
         guard let did = placed[item.id] else { return (hub, hub == .on ? item.onId : "") }
+        if did.mistake == true { return (.mistake, "") }
         if !did.source.isEmpty, item.cands.contains(where: { $0.id == did.source }) { return (.on, did.source) }
         if did.none { return (.none, "") }
         return (item.cands.isEmpty ? .none : .pick, "")       // taken off its source: his to sort again
@@ -500,6 +505,7 @@ extension DotWork {
         let hub = DayState(rawValue: item.state) ?? .none
         guard let did = placed[item.id], hub != .route, hub != .mistake else { return item.says }
         let now = dayNow(item, placed)
+        if now.state == .mistake { return dayMistakeSays }
         if now.state == .on {
             let all = daySources(item, placed)
             let who = dayByTap(item, placed) ? dayTapWords : dayYouWords
@@ -697,6 +703,7 @@ extension DotWork {
         let n = "#\(item.n) \u{00B7} "
         if adding { return DayBar(state: "add", title: n + "ADD A SOURCE", help: dayAnotherHint) }
         let needs = dayNeeds(item, placed)
+        if dayNow(item, placed).state == .mistake { return DayBar(state: "mistake", title: n + dayMistakeMark, help: dayMistakeHelp) }
         if needs.isEmpty {
             let says = daySays(item, placed)
             return DayBar(state: "ok", title: n + dayDoneMark, help: says.isEmpty ? dayDoneHelp : says)
@@ -709,6 +716,7 @@ extension DotWork {
         case "amount": return amountColor
         case "kind": return askColor
         case "ok": return DayState.on.color
+        case "mistake": return DayState.mistake.color
         default: return DayState.pick.color
         }
     }
@@ -719,6 +727,7 @@ extension DotWork {
     /// The ring of its number on the map ("": white, as every number's). No amount is red, on a source or not, so a
     /// green number with no amount does not look finished; a breadcrumb not yet said is violet.
     static func dayRing(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> String {
+        if dayNow(item, placed).state == .mistake { return mistakeRing }       // (App 44) grey, ringed and crossed red
         let needs = dayNeeds(item, placed)
         return needs.contains(.amount) ? amountColor : needs.contains(.kind) ? askColor : ""
     }
@@ -742,6 +751,39 @@ extension DotWork {
     static func dayLetGo(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> Bool { dayNeeds(item, placed).isEmpty }
 
     static let dayTypeAmountWords = "Type the amount"
+
+    // ---- App 44: A MISTAKE IS ONE TAP, AND A WHOLE PILE OF THEM IS ONE TAP ----
+    // His words: "It's going to be common to have several false inputs during regular work. A tech may have a plug
+    // or an issue. And pull over and work the system a few times. And every single one of those is going to show up
+    // in these reviews." "It needs to be fast, easy to access, and wipe out full stacks and swaths." And: "I don't
+    // want a big intrusive pill to clutter what we spent half the day fixing."
+    // So: a small "Mistake" on the card's own row, and one line under a pile's list for all of them. A mistake is
+    // KEPT, never deleted: grey, ringed and crossed red on the map, and "Not a mistake" brings it back.
+    static let mistakeRing = "#e24b4a"
+    static let dayMistakeShort = "Mistake"
+    static let dayMistakeMark = "\u{2715} MISTAKE"
+    static let dayMistakeHelp = "Marked a mistake. It is kept, and not counted as work. \"Not a mistake\" brings it back."
+    /// Is the number drawn crossed out? (Its colour says so: only a mistake is that grey.)
+    static func dayCrossed(color: String) -> Bool { color == DayState.mistake.color }
+    /// MAY THIS PIECE OF WORK BE MARKED A MISTAKE FROM THE CARD? Any that is not one already, and not a route.
+    /// (App 45: a truck's spray too. The Hub takes one since Hub 459.)
+    static func dayMayMistake(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> Bool {
+        let state = dayNow(item, placed).state
+        return state != .mistake && state != .route
+    }
+    static let dayMistakeSays = "Marked a mistake. It will not be counted."
+    /// THE PILE'S ONE LINE FOR ALL OF IT. Which way it goes, and what it says: while any of the pile may still be
+    /// marked, "All 12 here were a mistake" (those already marked are counted in: it is the pile he is speaking of);
+    /// when every one of them is a mistake, "None of these 12 were a mistake" takes it back. nil: a number alone
+    /// (its card has its own).
+    struct PileMistake: Equatable { let wrong: Bool; let ids: [String]; let words: String }
+    static func dayPileMistake(_ pile: [DotDayItem], _ placed: [String: DayPlaced]) -> PileMistake? {
+        let mine = pile.filter { DayState(rawValue: $0.state) != .route }
+        guard mine.count > 1 else { return nil }
+        let may = mine.filter { dayMayMistake($0, placed) }
+        if may.isEmpty { return PileMistake(wrong: false, ids: mine.map { $0.id }, words: "None of these \(mine.count) were a mistake") }
+        return PileMistake(wrong: true, ids: may.map { $0.id }, words: "All \(mine.count) here were a mistake")
+    }
     static let dayMenuWords = "The rest of the day"
     static let dayCardCloseWords = "Close this card"
     static func dayMoreWords(_ open: Bool) -> String { open ? "More \u{25B4}" : "More \u{25BE}" }
