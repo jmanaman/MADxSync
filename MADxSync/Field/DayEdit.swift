@@ -13,10 +13,15 @@
 //  what he set back to the page.
 //
 //  (App 42, Dec 31 2026) FOUR TAPS, NOT SEVEN. His words: "I have at least 7 taps to select
-//  the 'no amount' card. It should be half that. It's clunky." So: with no amount yet, the
-//  number pad is up as the sheet opens; the units are buttons in plain sight, one tap each,
-//  and a tap on one does not put the number pad away; and the amount, the units and Done
-//  are at the top, above the product and the method he seldom changes.
+//  the 'no amount' card. It should be half that. It's clunky." So the units are buttons in
+//  plain sight, one tap each, and the amount, the units and Done are at the top, above the
+//  product and the method he seldom changes.
+//
+//  (App 43) THE iPad's OWN KEYBOARD IS NEVER ASKED FOR. His words: "It open the keyboard
+//  for no reason. There is no place that needs the keyboard. That's the issue." The iPad's
+//  small number pad shuts on the first tap outside it, eats that tap, and puts the big
+//  keyboard up in its place. So the amount is not a text box: the sheet has its own number
+//  buttons, which are always there and never take a tap meant for something else.
 //
 
 import SwiftUI
@@ -38,22 +43,25 @@ struct DayEditSheet: View {
 
     @State var fix: DotFix
     @State private var bad = ""
-    @FocusState private var typing: Bool
+    @Environment(\.horizontalSizeClass) private var wide
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text(DotWork.numbered(item.n, item.line)).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-                TextField(DotWork.amountHint, text: $fix.typed)
-                    .keyboardType(.decimalPad).focused($typing).font(.system(size: 22, weight: .bold)).foregroundColor(FieldLook.text)
-                    .padding(.horizontal, 12).frame(minHeight: 54)
+                // What he has typed so far, and its unit: "5 gal". Not a text box: nothing here asks for a keyboard.
+                Text(fix.typed.isEmpty ? DotWork.amountHint : fix.typed + (fix.unit.isEmpty ? "" : " " + fix.unit))
+                    .font(.system(size: 24, weight: .bold)).foregroundColor(fix.typed.isEmpty ? FieldLook.quiet : FieldLook.text).lineLimit(1).minimumScaleFactor(0.6)
+                    .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
                     .accessibilityIdentifier("day-e-amount")
-                // THE UNITS, IN PLAIN SIGHT: one tap each. (A list that had to be opened took two, and shut the number pad.)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)], alignment: .leading, spacing: 8) {
-                    ForEach(units) { unit in unitButton(unit) }
+                // The number buttons and the units, side by side where there is room (an iPad), one over the other on a phone.
+                if wide == .regular {
+                    HStack(alignment: .top, spacing: 14) { numberPad.frame(maxWidth: 240); unitGrid }
+                } else {
+                    numberPad
+                    unitGrid
                 }
-                .accessibilityIdentifier("day-e-unit")
                 if !bad.isEmpty { Text(bad).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad) }
                 Button(action: save) {
                     Text("Done").font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
@@ -81,12 +89,34 @@ struct DayEditSheet: View {
             .padding(20).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
         }
         .background(FieldLook.back.ignoresSafeArea())
-        // With no amount yet, the number pad is up as the sheet opens: he came here to type it.
-        // (A moment later, so the sheet is on the screen before the pad is asked for.)
-        .onAppear {
-            guard DayEdit.opensTyping(fix) else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { typing = true }
+    }
+
+    /// THE SHEET'S OWN NUMBER BUTTONS: 1 to 9, the point, 0 and "take one back".
+    private var numberPad: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+            ForEach(DayEdit.keys, id: \.self) { key in
+                Button(action: { fix.typed = DayEdit.press(fix.typed, key); if bad == DotWork.badAmountWords { bad = "" } }) {
+                    Group {
+                        if key == DayEdit.backKey { Image(systemName: "delete.left").font(.system(size: 20, weight: .bold)) }
+                        else { Text(key).font(.system(size: 22, weight: .bold)) }
+                    }
+                    .foregroundColor(FieldLook.text).frame(maxWidth: .infinity, minHeight: 48)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(key == DayEdit.backKey ? DayEdit.backWords : key)
+                .accessibilityIdentifier("day-e-key-" + (key == DayEdit.backKey ? "back" : key == "." ? "point" : key))
+            }
         }
+    }
+
+    /// THE UNITS, IN PLAIN SIGHT: one tap each.
+    private var unitGrid: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)], alignment: .leading, spacing: 8) {
+            ForEach(units) { unit in unitButton(unit) }
+        }
+        .accessibilityIdentifier("day-e-unit")
     }
 
     /// One unit: a button. The one picked is filled.
@@ -206,9 +236,19 @@ struct DayAddSheet: View {
 enum DayEdit {
     enum Check: Equatable { case good, badAmount, noUnit, noProduct }
 
-    /// (App 42) Does the sheet open with the number pad up? Only when there is no amount yet: he came to type it.
-    /// With an amount already there he may have come for the product or the method, and the pad would be in his way.
-    static func opensTyping(_ fix: DotFix) -> Bool { fix.typed.trimmingCharacters(in: .whitespaces).isEmpty }
+    /// (App 43) THE SHEET'S OWN NUMBER BUTTONS, in the order they are drawn, three to a row.
+    static let backKey = "<"
+    static let backWords = "Take one back"
+    static let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", backKey]
+    static let typedMost = 8
+    /// What is typed after one more button. One point at most ("." first gives "0."), "take one back" drops the
+    /// last, and it never grows past typedMost. Anything that is not one of the buttons changes nothing.
+    static func press(_ typed: String, _ key: String) -> String {
+        if key == backKey { return String(typed.dropLast()) }
+        guard keys.contains(key), typed.count < typedMost else { return typed }
+        if key == "." { return typed.contains(".") ? typed : (typed.isEmpty ? "0." : typed + ".") }
+        return typed == "0" ? key : typed + key
+    }
 
     /// An added product needs all three: which product, how much in all, and the unit.
     static func checkAdd(_ add: DotAdded, amount: (String) -> String) -> Check {

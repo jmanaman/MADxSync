@@ -668,10 +668,20 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(DayEdit.check(typed: "abc", unit: "oz", amount: amount), .badAmount)
         XCTAssertEqual(DayEdit.check(typed: "1.5", unit: "", amount: amount), .noUnit)
         XCTAssertEqual(DayEdit.check(typed: "1.5", unit: "oz", amount: amount), .good)
-        // (App 42) The number pad is up as the sheet opens only when there is no amount yet.
-        XCTAssertTrue(DayEdit.opensTyping(DotFix()))
-        XCTAssertTrue(DayEdit.opensTyping(DotFix(typed: "  ")))
-        XCTAssertFalse(DayEdit.opensTyping(DotFix(typed: "5")))
+        // (App 43) The sheet's own number buttons: no keyboard is ever asked for.
+        XCTAssertEqual(DayEdit.keys.count, 12)
+        XCTAssertEqual(DayEdit.press("", "5"), "5")
+        XCTAssertEqual(DayEdit.press("1", "."), "1.")
+        XCTAssertEqual(DayEdit.press("1.", "5"), "1.5")
+        XCTAssertEqual(DayEdit.press("1.5", "."), "1.5", "one point at most")
+        XCTAssertEqual(DayEdit.press("", "."), "0.")
+        XCTAssertEqual(DayEdit.press("0", "7"), "7", "no 07")
+        XCTAssertEqual(DayEdit.press("0.", "2"), "0.2")
+        XCTAssertEqual(DayEdit.press("12", DayEdit.backKey), "1")
+        XCTAssertEqual(DayEdit.press("", DayEdit.backKey), "")
+        XCTAssertEqual(DayEdit.press("12345678", "9"), "12345678", "it never grows past what fits")
+        XCTAssertEqual(DayEdit.press("12", "x"), "12")
+        XCTAssertEqual(amount(DayEdit.press(DayEdit.press("1", "."), "5")), "1.5", "what the buttons make is an amount the review takes")
     }
 
     func testOnlyTheNumberHePickedIsBrightAndAllAreWhenNoneIs() {
