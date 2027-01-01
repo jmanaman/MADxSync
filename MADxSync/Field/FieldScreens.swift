@@ -178,7 +178,9 @@ struct FieldMapScreen: View {
     @State private var addDraft = AddDraft()         // ... what he has put on the map of it so far
     @State private var pendingOpen: String?          // the waiting source whose card is open
     @Environment(\.horizontalSizeClass) private var widthClass
-    @State private var dayFolded = false             // on a phone: the Day Page's panel is folded to one line and Save (Field/Phone.swift)
+    @State private var dayTucked = false             // the Day Page: he moved the map, so the card of the number he is on is put away (App 39)
+    @State private var dayMenu = false               // ... its menu is open
+    @State private var dayMore = false               // ... "More" is open on its card
     @State private var signOutAsk = false            // on a phone: "Sign out of the Hub?" is being asked
     @State private var pictureNoteGone = false       // he put away the line about the background picture; it is back the next time signal is lost (Field/NoMap.swift)
 
@@ -207,7 +209,9 @@ struct FieldMapScreen: View {
                    },
                    onMiddle: { at in store.middle = at },
                    held: mapHeld,
-                   onFollow: { now in if following != now { following = now } })
+                   onFollow: { now in if following != now { following = now } },
+                   onMoved: { dayMoved() },
+                   onPile: { pile in store.dayPileIs(pile) })
                 .overlay { if placing || flagStep == .place || addStep == .place { placePin } }
                 .overlay(alignment: .top) { noMapNotice }
                 VStack(spacing: 8) {
@@ -263,9 +267,9 @@ struct FieldMapScreen: View {
                       openPage: { units.pageOpen = true },
                       phone: phone, dayOpen: store.dotDay != nil || store.dayResult != nil)
         }
-        // A phone: the Day Page's panel opens when he taps a number, and a day opened afresh is not folded.
-        .onChange(of: store.dotDayPicked) { _, now in if !now.isEmpty { dayFolded = false } }
-        .onChange(of: store.dotDay == nil) { _, closed in if closed { dayFolded = false } }
+        // The Day Page: another number (or none) is the one he is on: its card is wanted, with "More" and the menu shut.
+        .onChange(of: store.dotDayPicked) { _, _ in dayTucked = false; dayMore = false; dayMenu = false }
+        .onChange(of: store.dotDay == nil) { _, _ in dayTucked = false; dayMore = false; dayMenu = false }
         // A phone: his name and his units are a screen of their own (it scrolls, and the keyboard cannot shut him out).
         // The first time, before he has said who he is, it cannot be put away unanswered.
         .sheet(isPresented: Binding(get: { phone && store.showUnits }, set: { if !$0 { store.showUnits = false } })) {
@@ -536,117 +540,77 @@ struct FieldMapScreen: View {
         store.dayResult != nil || store.dotLook != nil || addStep != nil || flagStep != nil || store.pendingSource(pendingOpen) != nil || store.flag(flagOpen) != nil
     }
 
-    /// THE DAY PAGE's panel (Apps 26 and 27): the day and its counts in one line, and the card of the piece of work
-    /// he tapped: what it was, where it stands, and what he can do with it. Kept short: the map is the page.
-    /// ON A PHONE (App 34) the panel has a handle: a tap or a pull folds it to one line and Save, so the map is nearly
-    /// the whole screen, and opens it again. It never folds by itself; it opens when he taps a number.
-    @ViewBuilder private func dayPanel(_ page: DotDayPage) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if phone { dayHandle }
-            if phone && dayFolded { dayFoldedRow(page) } else { dayOpen(page) }
+    /// THE DAY PAGE's panel. THE MAP IS THE TOOL (App 39; the web Day Page's own layout for a phone and a tablet, Hub
+    /// 452 to 458). Justin, Dec 31 2026: "The UX of this page is the ability to tap the number and tap the source. That
+    /// needs to be opened up ... When we tap a number the card can come up. But as soon as we are scrolling to the next
+    /// number the card collapses ... lose everything else under a menu or hamburger."
+    /// So the day is ONE THIN STRIP: the day, how many still need something, Save, and a menu. Over it, only when
+    /// wanted: the small card of the number he tapped, or the menu. Both are put away the moment he moves the map
+    /// (dayMoved); the number stays picked, so a tap on a lit source still places it, and the top bar goes on saying
+    /// what it needs (dayBarNow).
+    /// EACH PART IS A PIECE OF ITS OWN (App 34c), and the card and the menu are handed over with their kind put away
+    /// (AnyView): as one piece, the kind of this screen was nested so deep that working it out ran the phone out of
+    /// room and the app stopped dead when the Day Page opened. Keep the pieces small: do not join them again.
+    private func dayPanel(_ page: DotDayPage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            daySlots(page)
+            dayMiddle(page)
+            dayStrip(page)
         }
-        .padding(.horizontal, 12).padding(.bottom, 12).padding(.top, phone ? 4 : 12).frame(maxWidth: 860, alignment: .leading)
+        .padding(6).frame(maxWidth: 560, alignment: .leading)
         .background(FieldLook.back).clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(FieldLook.line, lineWidth: 1))
         .padding(.horizontal, phone ? 6 : 12)
     }
 
-    private var dayHandle: some View {
-        Button(action: { dayFolded.toggle() }) {
-            HStack(spacing: 8) {
-                Capsule().fill(FieldLook.quiet).frame(width: 44, height: 5)
-                Image(systemName: dayFolded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .bold)).foregroundColor(FieldLook.quiet)
-            }
-            .frame(maxWidth: .infinity, minHeight: 26).contentShape(Rectangle())
-        }
-        .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { pull in
-            if pull.translation.height > 12 { dayFolded = true } else if pull.translation.height < -12 { dayFolded = false }
-        })
-        .accessibilityLabel(dayFolded ? Phone.openWords : Phone.foldWords)
-        .accessibilityIdentifier("day-handle")
+    /// HE MOVED THE MAP (a drag, or a pinch): the card and the menu are put away, so the map is his. The number he is
+    /// on stays picked. (Only his own moves: the map's own moves never come here. SourceMap.onMoved.)
+    private func dayMoved() {
+        guard store.dotDay != nil else { return }
+        if dayMenu { dayMenu = false }
+        if dayMore { dayMore = false }
+        if store.dayItem != nil && !dayTucked { dayTucked = true }
+        // (The list of numbers on top of each other is put away too. A pile's CARD is only tucked: he is still in it.)
+        if store.dayItem == nil { store.dayPileClose() }
     }
 
-    /// The panel folded: the day, what is still his to sort, Save and Close.
-    private func dayFoldedRow(_ page: DotDayPage) -> some View {
-        let counts = store.dayCounts ?? page.counts
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(DotWork.dayTitle(page)).font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
-                if !Phone.sortWords(counts).isEmpty {
-                    Text(Phone.sortWords(counts)).font(.system(size: 14, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(1)
-                }
+    /// What the top bar says while he is on a piece of the day's work (nil: the bar is the app's own).
+    private var dayBarNow: DotWork.DayBar? {
+        guard store.dotDay != nil, store.dayResult == nil, let item = store.dayItem else { return nil }
+        let bar = DotWork.dayBar(item, store.dayPlaced, adding: store.dayAdding)
+        // (In a pile of numbers on top of each other it says where he is in it: "3 of 6".)
+        let pile = store.dayInPile ? store.dayPileItems : []
+        guard pile.count > 1, let at = pile.firstIndex(where: { $0.id == item.id }) else { return bar }
+        return DotWork.DayBar(state: bar.state, title: bar.title + " \u{00B7} " + DotWork.dayPileWords(at + 1, pile.count), help: bar.help)
+    }
+
+    /// THE TOP BAR IS THE DAY PAGE'S while he is on a piece of work: the whole bar takes the colour of what the work
+    /// needs (red no amount, amber to sort, violet "source or route?", green done) and says it. The district's name
+    /// and the menu step aside until the number is let go. The map's status is a small dot at the bar's end, shown
+    /// only when the map is NOT up to date.
+    private func dayBarView(_ bar: DotWork.DayBar) -> some View {
+        let ink = bar.state == "ok" ? Color.white : DayGlow.ink
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(bar.title).font(.system(size: phone ? 17 : 24, weight: .black)).foregroundColor(ink).lineLimit(1).minimumScaleFactor(0.6)
+                    .accessibilityIdentifier("day-bar-title")
+                Text(bar.help).font(.system(size: phone ? 14 : 18, weight: .bold)).foregroundColor(ink).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("day-bar-help")
             }
             Spacer(minLength: 4)
-            Button(action: { store.daySaveOpen() }) {
-                Text(store.dotSaving ? DotWork.savingWords : Phone.saveWords).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo)
-                    .padding(.horizontal, 18).frame(minHeight: 50).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-            .disabled(store.dotSaving)
-            .accessibilityIdentifier("day-save")
-            Button(action: { store.dotHideMap() }) {
-                Text(DotWork.dayCloseWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
-                    .padding(.horizontal, 14).frame(minHeight: 50).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
-            }
-            .accessibilityIdentifier("day-close")
-        }
-        .accessibilityIdentifier("day-folded")
-    }
-
-    /// The panel, open. EACH PART IS A PIECE OF ITS OWN (App 34c), and the card is handed over with its kind put away
-    /// (AnyView). As one piece, the kind of this screen was nested so deep that working it out ran the phone out
-    /// of room and the app stopped dead when the Day Page opened. Keep the pieces small: do not join them again.
-    private func dayOpen(_ page: DotDayPage) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // (App 29h) THE PANEL IS WIDE AND LOW, so the map keeps its room: the title and the counts share a row, the days
-            // share a row, and a card's buttons sit side by side.
-            // (App 29i) Every row here WRAPS (FlowRow): side by side on an iPad, and on a phone what does not fit goes
-            // to the next line at its full size.
-            dayHead(page)
-            dayDays(page)
-            daySlots(page)
-            dayMiddle
-            daySaveRow(page)
-            dayOverRow(page)
-        }
-    }
-
-    /// The day and its counts.
-    private func dayHead(_ page: DotDayPage) -> some View {
-        FlowRow(spacing: 14, lineSpacing: 4) {
-            Text(DotWork.dayTitle(page)).font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
-            ForEach(DotWork.dayCounts(store.dayCounts ?? page.counts)) { count in
-                HStack(spacing: 6) {
-                    Circle().fill(Color(uiColor: HubColor.ui(count.state.color))).frame(width: 14, height: 14)
-                    Text(count.words).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
-                }
+            if store.reach != .ok && store.reach != .loading {
+                Circle().fill(DayGlow.ink).frame(width: 12, height: 12).overlay(Circle().stroke(Color.white, lineWidth: 2))
+                    .accessibilityIdentifier("day-bar-no-signal")
             }
         }
-        .accessibilityIdentifier("day-counts")
+        .padding(.horizontal, 14).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: phone ? 44 : 64, alignment: .leading)
+        .background(Color(uiColor: HubColor.ui(DotWork.dayBarColor(bar.state))))
+        .accessibilityIdentifier("day-bar")
     }
 
-    /// The days he can open, when there is more than one.
-    @ViewBuilder private func dayDays(_ page: DotDayPage) -> some View {
-        if page.days.count > 1 {
-            if phone {
-                // (A phone: the days are ONE row he slides sideways, however many there are.)
-                Text(DotWork.dayManyWords(page)).font(.system(size: 14, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
-                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("day-many")
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) { ForEach(page.days) { day in dayTab(day, on: day.key == page.key) } }
-                }
-            } else {
-                FlowRow(spacing: 8, lineSpacing: 6) {
-                    Text(DotWork.dayManyWords(page)).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(2).minimumScaleFactor(0.8)
-                        .frame(minHeight: 40).accessibilityIdentifier("day-many")
-                    ForEach(page.days) { day in dayTab(day, on: day.key == page.key) }
-                }
-            }
-        }
-    }
-
-    /// What is missing before the day can be saved: a slot with no product named, and what the page says of it.
+    /// A slot the DOT used that day with no product yet: he names it here, once, for all the work in it. (The day
+    /// needs it, so it stays in sight.)
     @ViewBuilder private func daySlots(_ page: DotDayPage) -> some View {
-        // A slot the DOT used that day with no product yet: he names it here, once, for all the work in it.
         ForEach(page.unnamed ?? []) { slot in
             Menu {
                 ForEach(page.products ?? []) { product in Button(product.name) { store.dayName(slot: slot.key, product: product.id) } }
@@ -657,108 +621,300 @@ struct FieldMapScreen: View {
             }
             .accessibilityIdentifier("day-slot-" + slot.key)
         }
-        if !DotWork.dayMissing(page).isEmpty {
-            Text(DotWork.dayMissing(page)).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("day-missing")
-        }
     }
 
-    /// The card of the piece of work he tapped, or what to do to get one.
-    @ViewBuilder private var dayMiddle: some View {
+    /// Over the strip, only when wanted: why a tap changed nothing, the menu, or the card of the number he tapped.
+    @ViewBuilder private func dayMiddle(_ page: DotDayPage) -> some View {
         if !store.dotAllSaid.isEmpty {
             Text(store.dotAllSaid).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad).fixedSize(horizontal: false, vertical: true)
-        } else if let item = store.dayItem {
-            AnyView(dayCard(item))
-        } else {
-            Text(DotWork.dayHint).font(.system(size: 15)).foregroundColor(FieldLook.quiet)
+                .padding(.horizontal, 4)
+        }
+        if dayMenu {
+            AnyView(dayMenuBox(page))
+        } else if let item = store.dayItem, !dayTucked {
+            AnyView(dayCard(item, page))
+        } else if store.dayItem == nil && store.dayPile.count > 1 {
+            AnyView(dayPileList())
         }
     }
 
-    /// Save and Close.
-    private func daySaveRow(_ page: DotDayPage) -> some View {
-        HStack(spacing: 10) {
-            // THE SAVE BUTTON SAYS WHAT HE IS SIGNING: "Save: 20 on a source, 9 not on a source".
-            // (App 29f) It opens the save screen: the day's totals, and a loud warning for a treatment with no amount.
+    /// NUMBERS ON TOP OF EACH OTHER (App 40): he is never told to zoom in. They are listed, each by its own number, in
+    /// its state's colour, with its line and WHAT IT STILL NEEDS (or DONE). A tap on a line opens its card; in the
+    /// pile the card stays, and "Next" walks the pile.
+    private func dayPileList() -> some View {
+        let items = store.dayPileItems
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(DotWork.dayPileTitle(items.count)).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4).accessibilityIdentifier("day-pile-title")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) { ForEach(items) { item in dayPileLine(item) } }
+            }
+            .frame(maxHeight: UIScreen.main.bounds.height * 0.34)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("day-pile")
+    }
+
+    /// One line of the pile's list.
+    private func dayPileLine(_ item: DotDayItem) -> some View {
+        let state = DotWork.dayNow(item, store.dayPlaced).state
+        let needs = DotWork.dayNeeds(item, store.dayPlaced)
+        let ring = DotWork.dayRing(item, store.dayPlaced)
+        return Button(action: { store.dayTap(String(item.n)) }) {
+            HStack(alignment: .center, spacing: 10) {
+                Text(String(item.n)).font(.system(size: 14, weight: .black)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(width: 30, height: 30).background(Color(uiColor: HubColor.ui(state.color))).clipShape(Circle())
+                    .overlay(Circle().stroke(ring.isEmpty ? Color.white : Color(uiColor: HubColor.ui(ring)), lineWidth: 2))
+                Text(item.line).font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.text).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 3) {
+                    if needs.isEmpty {
+                        Text(DotWork.dayDoneMark).font(.system(size: 11, weight: .black)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.on.color)))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .overlay(Capsule().stroke(Color(uiColor: HubColor.ui(DotWork.DayState.on.color)), lineWidth: 1))
+                    }
+                    ForEach(needs, id: \.self) { need in
+                        Text(need.words).font(.system(size: 11, weight: .black)).foregroundColor(DayGlow.ink).lineLimit(1)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color(uiColor: HubColor.ui(DotWork.dayEdgeColor([need])))).clipShape(Capsule())
+                    }
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+            .opacity(needs.isEmpty ? 0.6 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("day-pile-line-\(item.n)")
+    }
+
+    /// THE STRIP: the day, how many still need something, Save, and the menu. (A tap on its words brings back the
+    /// card of the number he is on.)
+    private func dayStrip(_ page: DotDayPage) -> some View {
+        let left = DotWork.dayNeeding(page, store.dayPlaced).count
+        return HStack(spacing: 6) {
+            Button(action: { if store.dayItem != nil { dayTucked = false; dayMenu = false } }) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(DotWork.dayTitle(page)).font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(DotWork.dayNeedWords(left)).font(.system(size: 13, weight: .heavy))
+                        .foregroundColor(left > 0 ? Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)) : FieldLook.on).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("day-strip-words")
             Button(action: { store.daySaveOpen() }) {
-                Text(store.dotSaving ? DotWork.savingWords : DotWork.daySaveWords(store.dayCounts ?? page.counts))
-                    .font(.system(size: 17, weight: .bold)).foregroundColor(FieldLook.onGo).lineLimit(2).minimumScaleFactor(0.75).multilineTextAlignment(.center)
-                    .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
+                Text(store.dotSaving ? DotWork.savingWords : Phone.saveWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.onGo).lineLimit(1)
+                    .padding(.horizontal, 18).frame(minHeight: 44).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
             }
             .disabled(store.dotSaving)
             .accessibilityIdentifier("day-save")
-            Button(action: { store.dotHideMap() }) {
-                Text(DotWork.dayCloseWords).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text)
-                    .padding(.horizontal, 20).frame(minHeight: 52).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+            Button(action: { dayMenu.toggle() }) {
+                Image(systemName: "line.3.horizontal").font(.system(size: 18, weight: .bold)).foregroundColor(dayMenu ? FieldLook.go : FieldLook.text)
+                    .frame(width: 46, height: 44).overlay(RoundedRectangle(cornerRadius: 10).stroke(dayMenu ? FieldLook.go : FieldLook.line, lineWidth: 1))
             }
-            .accessibilityIdentifier("day-close")
+            .accessibilityLabel(DotWork.dayMenuWords)
+            .accessibilityIdentifier("day-menu")
         }
+        .accessibilityIdentifier("day-strip")
     }
 
-    private func dayOverRow(_ page: DotDayPage) -> some View {
-        FlowRow(spacing: 24, lineSpacing: 0) {
-            // "START THIS DAY OVER" (App 29g): only when something of his is on this day. It asks first.
-            if store.dayHasMine {
-                Button(action: { dayOverAsk = true }) {
-                    Text(DotWork.dayOverWords).font(.system(size: 14, weight: .semibold)).foregroundColor(FieldLook.bad).underline().frame(minHeight: 32)
+    /// THE MENU: everything of the day that is not wanted on the screen all the time. The counts, the other days, the
+    /// way to the first piece that needs something, "Start this day over", and "Close the day".
+    private func dayMenuBox(_ page: DotDayPage) -> some View {
+        let needing = DotWork.dayNeeding(page, store.dayPlaced)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                dayHead(page)
+                dayDays(page)
+                if let first = needing.first {
+                    dayWide(DotWork.dayGoWords(first), id: "day-start") { dayMenu = false; store.dayShow(first.id) }
                 }
-                .accessibilityIdentifier("day-over")
-                .alert(DotWork.dayOverTitle(page), isPresented: $dayOverAsk) {
-                    Button(DotWork.dayOverYes, role: .destructive) { store.dayStartOver() }
-                    Button(DotWork.dayOverNo, role: .cancel) { }
-                } message: { Text(DotWork.dayOverText) }
+                dayOverRow(page)
+                dayWide(DotWork.dayCloseDayWords, id: "day-close") { store.dotHideMap() }
             }
+            .padding(4)
+        }
+        .frame(maxHeight: UIScreen.main.bounds.height * Phone.cardShare)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("day-menu-box")
+    }
+
+    /// The counts of the day, and how many treatments have no amount.
+    private func dayHead(_ page: DotDayPage) -> some View {
+        let noAmount = page.items.filter { DotWork.dayNeeds($0, store.dayPlaced).contains(.amount) }.count
+        return FlowRow(spacing: 14, lineSpacing: 4) {
+            ForEach(DotWork.dayCounts(store.dayCounts ?? page.counts)) { count in
+                HStack(spacing: 6) {
+                    Circle().fill(Color(uiColor: HubColor.ui(count.state.color))).frame(width: 14, height: 14)
+                    Text(count.words).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
+                }
+            }
+            if noAmount > 0 {
+                HStack(spacing: 6) {
+                    Circle().fill(Color(uiColor: HubColor.ui(DotWork.amountColor))).frame(width: 14, height: 14)
+                    Text(DotWork.dayAmountCountWords(noAmount)).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1)
+                }
+                .accessibilityIdentifier("day-count-amount")
+            }
+        }
+        .accessibilityIdentifier("day-counts")
+    }
+
+    /// The days he can open, when there is more than one: one under the other, the one open bright.
+    @ViewBuilder private func dayDays(_ page: DotDayPage) -> some View {
+        if page.days.count > 1 {
+            Text(DotWork.dayManyWords(page)).font(.system(size: 13, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("day-many")
+            ForEach(page.days) { day in dayTab(day, on: day.key == page.key) }
         }
     }
 
-    /// One day of the page's days: the one open is bright.
+    /// "START THIS DAY OVER" (App 29g): only when something of his is on this day. It asks first.
+    @ViewBuilder private func dayOverRow(_ page: DotDayPage) -> some View {
+        if store.dayHasMine {
+            Button(action: { dayOverAsk = true }) {
+                Text(DotWork.dayOverWords).font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.bad)
+                    .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+            }
+            .accessibilityIdentifier("day-over")
+            .alert(DotWork.dayOverTitle(page), isPresented: $dayOverAsk) {
+                Button(DotWork.dayOverYes, role: .destructive) { dayMenu = false; store.dayStartOver() }
+                Button(DotWork.dayOverNo, role: .cancel) { }
+            } message: { Text(DotWork.dayOverText) }
+        }
+    }
+
+    /// One day of the page's days, a line of the menu: the one open is bright.
     private func dayTab(_ day: DotDayTab, on: Bool) -> some View {
-        Button(action: { store.openDayTab(day.key) }) {
+        Button(action: { dayMenu = false; store.openDayTab(day.key) }) {
             Text(day.label + " \u{00B7} \(day.count)").font(.system(size: 15, weight: .bold))
                 .foregroundColor(on ? FieldLook.onGo : FieldLook.text).lineLimit(1)
-                .padding(.horizontal, 12).frame(minHeight: 40)
-                .background(on ? FieldLook.go : Color.clear).clipShape(Capsule())
-                .overlay(Capsule().stroke(FieldLook.line, lineWidth: on ? 0 : 1))
+                .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(on ? FieldLook.go : Color.clear).clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: on ? 0 : 1))
         }
         .accessibilityIdentifier("day-tab-" + day.key)
     }
 
-    /// The piece of work he tapped: what it was, where it stands, and what he can do with it.
-    @ViewBuilder private func dayCard(_ item: DotDayItem) -> some View {
+    /// A line of the menu that does something.
+    private func dayWide(_ words: String, id: String, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            Text(words).font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.text).lineLimit(1)
+                .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+        }
+        .accessibilityIdentifier(id)
+    }
+
+    /// THE CARD OF THE NUMBER HE TAPPED. SMALL, AND IT KEEPS ITS SIZE: what the work was, then ONE button for the
+    /// state it is in (DotWork.dayLead), "More", and "Next". What it needs is said in the top bar, not here. Everything
+    /// else it can do is a short list under "More" that scrolls inside the card.
+    private func dayCard(_ item: DotDayItem, _ page: DotDayPage) -> some View {
         let now = DotWork.dayNow(item, store.dayPlaced)
-        let did = store.dayPlaced[item.id]
-        VStack(alignment: .leading, spacing: 6) {
-            Text(DotWork.numbered(item.n, item.line)).font(.system(size: 16, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-            // What it says, and on the same line what to do next. (The hint only when there IS a source to tap. A breadcrumb
-            //  the DOT was not told the kind of has none yet: its card asks which it was, and nothing else, until he says.)
-            (Text(DotWork.daySays(item, store.dayPlaced)).font(.system(size: 15)).foregroundColor(FieldLook.text)
-             + Text(now.state == .pick && DotWork.dayCanPlace(item) ? "  " + DotWork.dayTapSourceWords : "").font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))))
-                .fixedSize(horizontal: false, vertical: true)
-            if DotWork.dayUnsaid(item) {
-                Text(DotWork.dayWhichWords).font(.system(size: 16, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color)))
-                FlowRow {
-                    dayButton(DotWork.daySourceWords, id: "day-kind-source", on: true) { store.dayKind(item.id, "source") }
-                    dayButton(DotWork.dayRouteWords, id: "day-kind-route", on: true) { store.dayKind(item.id, "route") }
+        let needs = DotWork.dayNeeds(item, store.dayPlaced)
+        let acts = dayActs(item, now.state, needs)
+        let lead = DotWork.dayLead(item, store.dayPlaced)
+        let first = acts.filter { lead.contains($0.id) }
+        let rest = acts.filter { !lead.contains($0.id) }
+        // (App 40) IN A PILE "Next" walks the whole pile, in the order of its numbers and round again, DONE OR NOT. A
+        // number standing alone: the next of the day that needs something.
+        let pile = store.dayInPile ? store.dayPileItems : []
+        let next = pile.count > 1 ? DotWork.dayPileNext(pile, after: item.id) : DotWork.dayNextNeeding(page, store.dayPlaced, after: item.id)
+        // (While it has no amount, or asks "source or route?", the button that ANSWERS is the one bright button: "Next",
+        //  which skips the work, is plain beside it.)
+        let asks = needs.contains(.amount) || needs.contains(.kind)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(DotWork.numbered(item.n, item.line)).font(.system(size: 14, weight: .bold)).foregroundColor(FieldLook.text)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                // (In a pile its X goes back to the pile's list, whose lines say which of them are done.)
+                Button(action: { if pile.count > 1 { store.dayBackToPile() } else { store.dayTap("") } }) {
+                    Image(systemName: "xmark").font(.system(size: 15, weight: .bold)).foregroundColor(FieldLook.text)
+                        .frame(width: 38, height: 38).overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
                 }
+                .accessibilityLabel(pile.count > 1 ? DotWork.dayPileBackWords(pile.count - 1) : DotWork.dayCardCloseWords)
+                .accessibilityIdentifier("day-card-x")
             }
             FlowRow {
-                if now.state == .pick && !DotWork.dayUnsaid(item) { dayButton(DotWork.dayNotOnWords, id: "day-not-on") { store.dayNotOnSource() } }
-                if now.state == .on { dayButton(DotWork.dayTakeOffWords, id: "day-take-off") { store.dayTakeOff() } }
-                if did != nil && now.state != .mistake { dayButton(DotWork.dayUndoWords, id: "day-undo") { store.dayUndo() } }
-                // Its product, amount and method, or a mistake (App 29). An observed press has none of the three.
-                if now.state == .mistake {
-                    dayButton(DotWork.dayNotMistakeWords, id: "day-not-mistake") { store.dayMistake(item.id, false) }
-                } else if item.usesProduct == true {
-                    dayButton(DotWork.dayChangeWords, id: "day-change") { dayEdit = item }
-                } else if item.truck != true {            // (a truck's spray is never a "mistake": it is on a source or it is not)
-                    dayButton(DotWork.mistakeWords, id: "day-mistake") { store.dayMistake(item.id, true) }
+                ForEach(first) { act in dayActButton(act) }
+                dayButton(DotWork.dayMoreWords(dayMore), id: "day-more") { dayMore.toggle() }
+                if let next = next {
+                    dayButton(DotWork.dayNextShort(next), id: "day-next", on: !asks) { store.dayShow(next.id) }
                 }
-                if now.state != .mistake { dayMoreButtons(item, now.state) }
             }
-            if now.state != .mistake { dayMore(item, now.state) }
+            dayDrainsRow(item)
+            if dayMore { AnyView(dayDrawer(item, rest)) }
         }
-        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(uiColor: HubColor.ui(now.state.color)), lineWidth: 2))
+        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(uiColor: HubColor.ui(DotWork.dayEdgeColor(needs))), lineWidth: 2))
         .accessibilityIdentifier("day-picked")
+    }
+
+    /// EVERYTHING THE CARD CAN DO with the piece of work, as it stands: each with its id, its words and how it looks.
+    /// The card shows the one for its state (DotWork.dayLead); the rest are under "More".
+    private func dayActs(_ item: DotDayItem, _ state: DotWork.DayState, _ needs: [DotWork.DayNeed]) -> [DayAct] {
+        var out: [DayAct] = []
+        let unsaid = DotWork.dayUnsaid(item)
+        // A breadcrumb the DOT was not told the kind of: its two answers, which glow in turn until he says.
+        if unsaid {
+            out.append(DayAct(id: "day-kind-source", words: DotWork.daySourceWords, look: .ask) { store.dayKind(item.id, "source") })
+            out.append(DayAct(id: "day-kind-route", words: DotWork.dayRouteWords, look: .askOther) { store.dayKind(item.id, "route") })
+        }
+        if state == .pick && !unsaid { out.append(DayAct(id: "day-not-on", words: DotWork.dayNotOnWords) { store.dayNotOnSource() }) }
+        if state == .on { out.append(DayAct(id: "day-take-off", words: DotWork.dayTakeOffWords) { store.dayTakeOff() }) }
+        if store.dayPlaced[item.id] != nil && state != .mistake { out.append(DayAct(id: "day-undo", words: DotWork.dayUndoWords) { store.dayUndo() }) }
+        // Its product, amount and method, or a mistake (App 29). An observed press has none of the three.
+        if state == .mistake {
+            out.append(DayAct(id: "day-not-mistake", words: DotWork.dayNotMistakeWords) { store.dayMistake(item.id, false) })
+            return out
+        } else if item.usesProduct == true {
+            // (No amount: "Type the amount", red and pulsing. It is what the work needs.)
+            if needs.contains(.amount) { out.append(DayAct(id: "day-change", words: DotWork.dayTypeAmountWords, look: .amount) { dayEdit = item }) }
+            else { out.append(DayAct(id: "day-change", words: DotWork.dayChangeWords) { dayEdit = item }) }
+        } else if item.truck != true {            // (a truck's spray is never a "mistake": it is on a source or it is not)
+            out.append(DayAct(id: "day-mistake", words: DotWork.mistakeWords) { store.dayMistake(item.id, true) })
+        }
+        // ONE PIECE OF WORK MAY BE ON MORE THAN ONE SOURCE: a path walked along three, and all three treated.
+        let touched = DotWork.dayTouched(item)
+        let onNow = DotWork.daySources(item, store.dayPlaced)
+        if state == .pick && touched.count > 1 { out.append(DayAct(id: "day-all", words: DotWork.dayAllWords(touched.count)) { store.dayAllTouched() }) }
+        // (Only while a source that is LIT for it is still free: for a truck's spray, the ones it touched. App 31a4.)
+        if state == .on && !store.dayAdding && DotWork.dayOffered(item, store.dayPlaced).contains(where: { !onNow.contains($0.id) }) {
+            out.append(DayAct(id: "day-another", words: DotWork.dayAnotherWords) { store.dayAddAnother() })
+        }
+        if item.usesProduct == true && item.full != true && !(item.left ?? []).isEmpty {
+            out.append(DayAct(id: "day-add-product", words: "+ " + DotWork.dayAddProductWords) { dayAddFor = item })
+        }
+        // A breadcrumb that has been said: a source or a route, the one it is bright.
+        if item.crumb == true && !unsaid {
+            out.append(DayAct(id: "day-kind-source", words: DotWork.daySourceWords, look: item.kindNow == "source" ? .on : .plain) { store.dayKind(item.id, "source") })
+            out.append(DayAct(id: "day-kind-route", words: DotWork.dayRouteWords, look: item.kindNow == "route" ? .on : .plain) { store.dayKind(item.id, "route") })
+        }
+        return out
+    }
+
+    /// One of the card's buttons, as it is to look: plain, bright, red and pulsing, or violet and glowing in turn.
+    private func dayActButton(_ act: DayAct) -> some View {
+        let fill: Color?
+        switch act.look {
+        case .plain: fill = nil
+        case .on: fill = FieldLook.go
+        case .amount: fill = Color(uiColor: HubColor.ui(DotWork.amountColor))
+        case .ask, .askOther: fill = Color(uiColor: HubColor.ui(DotWork.askColor))
+        }
+        let ink: Color = fill == nil ? FieldLook.text : (act.look == .on ? FieldLook.onGo : DayGlow.ink)
+        let glows = act.look == .amount || act.look == .ask || act.look == .askOther
+        return Button(action: act.tap) {
+            Text(act.words).font(.system(size: 15, weight: .bold)).foregroundColor(ink)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .padding(.horizontal, 12).frame(minHeight: 44).background(fill ?? Color.clear).clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: fill == nil ? 1 : 0))
+        }
+        .modifier(DayGlow(color: fill ?? Color.clear, on: glows, other: act.look == .askOther))
+        .accessibilityIdentifier(act.id)
     }
     private func dayButton(_ words: String, id: String, on: Bool = false, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) {
@@ -769,48 +925,38 @@ struct FieldMapScreen: View {
         .accessibilityIdentifier(id)
     }
 
-    /// More of the card's buttons, on the same row as the first ones (App 29b, 29h): more than one source, and a product to add.
-    @ViewBuilder private func dayMoreButtons(_ item: DotDayItem, _ state: DotWork.DayState) -> some View {
-        let touched = DotWork.dayTouched(item)
-        let onNow = DotWork.daySources(item, store.dayPlaced)
-        // ONE PIECE OF WORK MAY BE ON MORE THAN ONE SOURCE: a path walked along three, and all three treated.
-        if state == .pick && touched.count > 1 {
-            dayButton(DotWork.dayAllWords(touched.count), id: "day-all") { store.dayAllTouched() }
-        }
-        // (Only while a source that is LIT for it is still free: for a truck's spray, the ones it touched. App 31a4.)
-        if state == .on && DotWork.dayOffered(item, store.dayPlaced).contains(where: { !onNow.contains($0.id) }) {
-            if store.dayAdding {
-                Text(DotWork.dayAnotherHint).font(.system(size: 15, weight: .bold)).foregroundColor(Color(uiColor: HubColor.ui(DotWork.DayState.pick.color))).lineLimit(1).frame(minHeight: 44)
-            } else {
-                dayButton(DotWork.dayAnotherWords, id: "day-another") { store.dayAddAnother() }
+    /// A breadcrumb that is a source: his one answer for the storm drains on its path. It is a question of the day,
+    /// so it stays in sight on the card, not under "More".
+    @ViewBuilder private func dayDrainsRow(_ item: DotDayItem) -> some View {
+        if item.crumb == true && !DotWork.dayUnsaid(item), item.kindNow == "source", let drains = item.drains, drains > 0 {
+            FlowRow {
+                Text(DotWork.dayDrainWords(drains)).font(.system(size: 15)).foregroundColor(FieldLook.text).lineLimit(1).frame(minHeight: 44)
+                dayButton(DotWork.dayDrainsYes, id: "day-drains-yes", on: item.drainsSaid == true) { store.dayDrains(item.id, item.drainsSaid == true ? nil : true) }
+                dayButton(DotWork.dayDrainsNo, id: "day-drains-no", on: item.drainsSaid == false) { store.dayDrains(item.id, item.drainsSaid == false ? nil : false) }
             }
-        }
-        if item.usesProduct == true && item.full != true && !(item.left ?? []).isEmpty {
-            dayButton("+ " + DotWork.dayAddProductWords, id: "day-add-product") { dayAddFor = item }
         }
     }
 
-    /// The rest of the card, on rows of its own (App 29b): a breadcrumb's kind and its storm drains, and the products he added.
-    @ViewBuilder private func dayMore(_ item: DotDayItem, _ state: DotWork.DayState) -> some View {
-        // A breadcrumb: a source or a route, and his one answer for the storm drains on its path, on one row.
-        if item.crumb == true && !DotWork.dayUnsaid(item) {       // (not said yet: the card's top asks, with both buttons bright)
-            FlowRow {
-                dayButton(DotWork.daySourceWords, id: "day-kind-source", on: item.kindNow == "source") { store.dayKind(item.id, "source") }
-                dayButton(DotWork.dayRouteWords, id: "day-kind-route", on: item.kindNow == "route") { store.dayKind(item.id, "route") }
-                if item.kindNow == "source", let drains = item.drains, drains > 0 {
-                    Text(DotWork.dayDrainWords(drains)).font(.system(size: 15)).foregroundColor(FieldLook.text).lineLimit(1).frame(minHeight: 44).padding(.leading, 8)
-                    dayButton(DotWork.dayDrainsYes, id: "day-drains-yes", on: item.drainsSaid == true) { store.dayDrains(item.id, item.drainsSaid == true ? nil : true) }
-                    dayButton(DotWork.dayDrainsNo, id: "day-drains-no", on: item.drainsSaid == false) { store.dayDrains(item.id, item.drainsSaid == false ? nil : false) }
+    /// UNDER "MORE": where it stands in words, everything else the card can do, and the products he added to it. A
+    /// short list that scrolls inside the card, so the card does not push the map away.
+    private func dayDrawer(_ item: DotDayItem, _ rest: [DayAct]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(DotWork.daySays(item, store.dayPlaced)).font(.system(size: 15)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
+                FlowRow { ForEach(rest) { act in dayActButton(act) } }
+                // The products he added to it, beside its own.
+                ForEach(item.added ?? [], id: \.product) { one in
+                    FlowRow {
+                        Text("+ " + one.name + " " + one.amount).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1).frame(minHeight: 44)
+                        dayButton(DotWork.takeOffWords, id: "day-product-off-" + one.product) { store.dayTakeOffProduct(item.id, one.product) }
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // The products he added to it, beside its own.
-        ForEach(item.added ?? [], id: \.product) { one in
-            FlowRow {
-                Text("+ " + one.name + " " + one.amount).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.text).lineLimit(1).frame(minHeight: 44)
-                dayButton(DotWork.takeOffWords, id: "day-product-off-" + one.product) { store.dayTakeOffProduct(item.id, one.product) }
-            }
-        }
+        .frame(maxHeight: 170)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("day-drawer")
     }
 
     /// How saving a day went, until he taps Done.
@@ -1012,7 +1158,12 @@ struct FieldMapScreen: View {
 
     /// He tapped a letter on the map while "What was it at?" is open: the same as tapping its row.
     private func tapMark(_ letter: String) {
-        if store.dotDay != nil { store.dayTap(letter) }                              // the day page: a number, to see what it was
+        guard store.dotDay != nil else { return }
+        // The day page: a number, to see what it was. (The number he is on, tapped again while its card is put away:
+        // its card comes back. Any tap on the map shuts the menu.)
+        dayMenu = false
+        if !letter.isEmpty && letter == store.dotDayPicked { dayTucked = false }
+        store.dayTap(letter)
     }
 
     /// The letters ticked for the spray on the screen, for the map to ring.
@@ -1020,7 +1171,9 @@ struct FieldMapScreen: View {
         store.dotDay != nil && !store.dotDayPicked.isEmpty ? [store.dotDayPicked] : []
     }
 
-    @ViewBuilder private var top: some View { if phone { phoneTop } else { wideTop } }
+    @ViewBuilder private var top: some View {
+        if let bar = dayBarNow { dayBarView(bar) } else if phone { phoneTop } else { wideTop }
+    }
 
     /// A phone's top bar: one line. His units and Sign out are in the menu at its end; signing out asks first.
     private var phoneTop: some View {
@@ -1418,5 +1571,41 @@ struct HistoryPanel: View {
             }
         }
         .padding(.vertical, 3)
+    }
+}
+
+// MARK: - The day page's card: its buttons (App 39)
+
+/// One thing the day page's card can do with a piece of work: its id, its words, how it looks, and what a tap does.
+struct DayAct: Identifiable {
+    enum Look { case plain, on, amount, ask, askOther }
+    let id: String
+    let words: String
+    var look: Look = .plain
+    let tap: () -> Void
+}
+
+/// A BUTTON THAT ASKS TO BE TAPPED: a slow glow. "Type the amount" glows red; the two answers of "source or route?"
+/// glow violet IN TURN, one then the other (`other` is half a beat behind). Where the phone is set to reduce motion it
+/// is still: the colour says it alone.
+struct DayGlow: ViewModifier {
+    /// The dark ink on a bright bar or button.
+    static let ink = Color(red: 0.10, green: 0.10, blue: 0.18)
+    let color: Color
+    let on: Bool
+    let other: Bool
+    @State private var up = false
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        let moving = on && !still
+        let lit = up != other
+        return content
+            .brightness(moving ? (lit ? 0.06 : -0.2) : 0)
+            .shadow(color: moving && lit ? color.opacity(0.8) : Color.clear, radius: 7)
+            .onAppear {
+                guard moving else { return }
+                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { up = true }
+            }
     }
 }

@@ -230,9 +230,10 @@ struct MapMark: Equatable {
     var pinned = true               // false: only its outline is drawn (a source on the day page)
     var style = ""                  // how its outline is drawn. "": heavy, as in a question. The day page: "day", "lit", "near", "fade"
     var edge = ""                   // "lit" and "near": the colour of its edge ("": as `color`)
+    var ring = ""                   // a number on the day page: the colour of its ring ("": white). Red: no amount. Violet: "source or route?" (App 39)
 
     static func == (a: MapMark, b: MapMark) -> Bool {
-        a.edge == b.edge && a.style == b.style && a.pinned == b.pinned && a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
+        a.ring == b.ring && a.edge == b.edge && a.style == b.style && a.pinned == b.pinned && a.letter == b.letter && a.color == b.color && a.closed == b.closed && a.at.latitude == b.at.latitude && a.at.longitude == b.at.longitude && a.outline.count == b.outline.count
     }
 }
 
@@ -262,6 +263,11 @@ struct MapLook: Equatable {
     var swathsOver = false
     // (App 31g) Fit these places, not everything on the look: he asked to be taken to one piece of work.
     var focus: [[Double]] = []
+    // (App 39) "Next" and "Go to": this place is brought into sight, WITHOUT zooming, and only if it is out of sight.
+    // A new key each time he asks.
+    var show: [Double] = []
+    var showKey = ""
+    var showLetter = ""             // (App 40) ... and its number, so the screen can be told which numbers it sits on top of
 }
 
 /// A letter standing on the map (or, with no letter, the spray itself).
@@ -368,6 +374,7 @@ final class DraftPin: MKPointAnnotation {}
 final class MarkPin: MKPointAnnotation {
     var letter = ""
     var color = ""
+    var ring = ""       // the day page: the colour of its ring ("": white)
 }
 
 // MARK: - The map itself
@@ -393,6 +400,8 @@ struct SourceMap: UIViewRepresentable {
     var onMiddle: (CLLocationCoordinate2D) -> Void = { _ in }      // tells the screen what place is in the middle of the map
     var held = false                // he is placing or being shown something: the map does not follow the truck meanwhile (Follow.swift)
     var onFollow: (Bool) -> Void = { _ in }                        // tells the screen whether the map is following the truck
+    var onMoved: () -> Void = { }                                  // HE moved the map, with a drag or a pinch (never the app's own moves): the day page puts its card away (App 39)
+    var onPile: ([String]) -> Void = { _ in }                      // the day page: the numbers that sit on top of each other with the one he tapped or was taken to (App 40; DotWork.crowd)
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -410,6 +419,10 @@ struct SourceMap: UIViewRepresentable {
         let drag = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.dragged(_:)))
         drag.delegate = context.coordinator
         map.addGestureRecognizer(drag)
+        // (App 39) Two fingers, to zoom: the day page is told of that too. Beside the map's own pinch, never in place of it.
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinched(_:)))
+        pinch.delegate = context.coordinator
+        map.addGestureRecognizer(pinch)
         context.coordinator.askWhereIAm()
         return map
     }
@@ -468,6 +481,7 @@ struct SourceMap: UIViewRepresentable {
         var drawn = -1
         var toMe = 0
         var looked: MapLook?
+        private var lastShow = ""                         // the place the map was last asked to bring into sight (MapLook.showKey)
         private var lastFit = ""                          // the look the map last moved to show (MapLook.fitKey)
         var ticked: Set<String> = []
         var ringed: Int?
@@ -722,7 +736,7 @@ struct SourceMap: UIViewRepresentable {
                 guard one.pinned else { continue }
                 let pin = MarkPin()
                 pin.coordinate = one.at
-                pin.letter = one.letter; pin.color = one.color
+                pin.letter = one.letter; pin.color = one.color; pin.ring = one.ring
                 markPins.append(pin)
             }
             for tie in look.ties {
@@ -745,6 +759,25 @@ struct SourceMap: UIViewRepresentable {
             }
             map.addOverlays(markOverlays)
             map.addAnnotations(markPins)
+            // (App 39) "Next" and "Go to" on the day page: the number he asked for is brought into sight if it is out of
+            // sight (off the map, or under the day's card and the strips at the foot). The map is moved, never zoomed.
+            if !look.showKey.isEmpty, look.showKey != lastShow, look.show.count >= 2 {
+                lastShow = look.showKey
+                let at = CLLocationCoordinate2D(latitude: look.show[0], longitude: look.show[1])
+                if CLLocationCoordinate2DIsValid(at) {
+                    let p = map.convert(at, toPointTo: map)
+                    let seen = CGRect(x: 30, y: 60, width: max(1, map.bounds.width - 60), height: max(1, map.bounds.height - 60 - 220))
+                    if !seen.contains(p) { map.setCenter(at, animated: true) }
+                }
+                // (App 40) The screen is told which numbers that one sits on top of: arrived at by "Next" or "Go to", it
+                // is in its pile as much as one he tapped. (Told after this pass, as tellFollow is.)
+                if !look.showLetter.isEmpty {
+                    let numberSpots = look.marks.filter { $0.pinned }.map { (map.convert($0.at, toPointTo: map), $0.letter) }
+                    let pile = DotWork.crowd(of: [look.showLetter], spots: numberSpots)
+                    let owner = self.owner
+                    DispatchQueue.main.async { owner.onPile(pile) }
+                }
+            }
             // Everything in the question in view: the spray and every letter, and never closer in than about 100 yards across.
             let least = 90 * MKMapPointsPerMeterAtLatitude(look.lat)
             var all = MKMapRect(origin: MKMapPoint(middle), size: MKMapSize(width: 0, height: 0))
@@ -778,7 +811,8 @@ struct SourceMap: UIViewRepresentable {
                 // THE DAY PAGE, WITH ONE NUMBER PICKED (App 27b): that number is the only bright one, bigger and ringed
                 // white (green would say "on a source"); every other number fades back, as the sources do. With none
                 // picked, every number is at full strength again: the page is asking for the next tap.
-                view.layer.borderColor = UIColor.white.cgColor
+                // (App 39) Ringed red with no amount, violet while it asks "source or route?": it does not look finished.
+                view.layer.borderColor = (pin.ring.isEmpty ? UIColor.white : HubColor.ui(pin.ring)).cgColor
                 view.transform = on ? CGAffineTransform(scaleX: 1.4, y: 1.4) : .identity
                 view.alpha = DotWork.dayPinStrength(picked: on, anyPicked: !ticked.isEmpty)
             }
@@ -961,7 +995,15 @@ struct SourceMap: UIViewRepresentable {
         }
 
         @objc func dragged(_ drag: UIPanGestureRecognizer) {
-            if drag.state == .began { away() }
+            if drag.state == .began { away(); tellMoved() }
+        }
+        @objc func pinched(_ pinch: UIPinchGestureRecognizer) {
+            if pinch.state == .began { tellMoved() }
+        }
+        /// (Told after this pass, as tellFollow is: never in the middle of the map being brought up to date.)
+        private func tellMoved() {
+            let owner = self.owner
+            DispatchQueue.main.async { owner.onMoved() }
         }
 
         func gestureRecognizer(_ one: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -992,9 +1034,12 @@ struct SourceMap: UIViewRepresentable {
             if let spot = map.hitTest(tap.location(in: map), with: nil) as? SpotView { spot.tapped?(); return }
             // While a spray is asked about, a tap on the map is about that question: a letter, or nothing.
             if let look = looked, look.day {
-                // The day page: a tap on ONE number picks that piece of work. On two at once: nothing, and he is told.
+                // The day page: a tap on ONE number picks that piece of work. On two at once none is picked: he is shown
+                // them as a list and picks one by its own line. EITHER WAY the screen is first told the pile the tap was in
+                // (App 40): a tap on the rim of one number of a pile is still a tap in the pile.
                 let pins = look.marks.filter { $0.pinned }
-                switch DotWork.numberTap(at: tap.location(in: map), spots: pins.map { (map.convert($0.at, toPointTo: map), $0.letter) }) {
+                let numberSpots = pins.map { (map.convert($0.at, toPointTo: map), $0.letter) }
+                switch DotWork.numberTap(at: tap.location(in: map), spots: numberSpots) {
                 case .none:
                     // The day page: not on a number. On one of the lit sources, it is where he puts the work he picked.
                     let point = tap.location(in: map)
@@ -1002,8 +1047,12 @@ struct SourceMap: UIViewRepresentable {
                     if let source = Coordinator.source(at: point, place: map.convert(point, toCoordinateFrom: map), lit: lit,
                                                        rings: lit.map { $0.outline.map { map.convert($0, toPointTo: map) } }) { owner.onMark(source) }
                     else if look.day { owner.onMark("") }       // on nothing: he is done with that number, and the page is whole again
-                case .one(let number): owner.onMark(number)
-                case .tooClose: owner.onMark(DotWork.allTooClose)
+                case .one(let number):
+                    owner.onPile(DotWork.crowd(of: [number], spots: numberSpots))
+                    owner.onMark(number)
+                case .tooClose:
+                    owner.onPile(DotWork.crowd(of: DotWork.numberHits(at: tap.location(in: map), spots: numberSpots), spots: numberSpots))
+                    owner.onMark(DotWork.allTooClose)
                 }
                 return
             }

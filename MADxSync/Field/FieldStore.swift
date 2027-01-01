@@ -206,6 +206,24 @@ final class FieldStore: ObservableObject {
     // A TRUCK'S DAY PAGE (App 31a, Field/TruckDay.swift): the same page, laid out from the count of the truck's sprays.
     private var dayGoTo = ""                                       // the piece of work the map was last asked to go to
     private var dayGoCount = 0
+    /// (App 40) THE PILE he is in: the numbers (as the map names them) that sit on top of each other with the one he
+    /// tapped or was taken to, in the order of their numbers. None: that number stands alone. The map says it
+    /// (SourceMap.onPile), because only the map knows where the numbers are on the screen.
+    @Published private(set) var dayPile: [String] = []
+    func dayPileIs(_ letters: [String]) { let now = DotWork.dayPile(letters); if now != dayPile { dayPile = now } }
+    /// The pile is put away (he moved the map, or tapped away from it).
+    func dayPileClose() { if !dayPile.isEmpty { dayPile = [] } }
+    /// Is the piece of work he is on one of a pile?
+    var dayInPile: Bool { dayPile.count > 1 && dayPile.contains(dotDayPicked) }
+    /// The pile's pieces of work, in the order of their numbers.
+    var dayPileItems: [DotDayItem] {
+        guard let page = dotDay else { return [] }
+        return dayPile.compactMap { n in page.items.first { String($0.n) == n } }
+    }
+    /// The card's X in a pile: back to the pile's list, with nothing picked.
+    func dayBackToPile() { dayAdding = false; dotAllSaid = ""; dotDayPicked = ""; dayDraw() }
+    private var dayShowTo = ""                                     // ... and the one it was last asked to bring into sight, without zooming (App 39)
+    private var dayShowCount = 0
     private var dayTruck = ""                                      // the truck whose day is open ("": a DOT's, or none)
     private var truckSprays: [String: TallySpray] = [:]            // that page's sprays, by id: what Save writes answers from
     @Published private(set) var dayName = ""                       // whose day is open, for the save screen ("": the DOT's)
@@ -687,7 +705,7 @@ final class FieldStore: ObservableObject {
     }
 
 
-    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = ""; daySave = nil; dayAdding = false; dayGoTo = "" }
+    func dotHideMap() { dotLook = nil; dotAllSaid = ""; dotDay = nil; dotDayPicked = ""; daySave = nil; dayAdding = false; dayGoTo = ""; dayShowTo = ""; dayPile = [] }
     /// Whose work the open page's changes are kept under on this iPad: the truck's serial, or the DOT's.
     private var daySerial: String? { dayTruck.isEmpty ? dotPass?.serial : dayTruck }
 
@@ -731,7 +749,7 @@ final class FieldStore: ObservableObject {
         return true
     }
     /// A day tab was tapped: the truck's page or the DOT's, whichever is open.
-    func openDayTab(_ key: String) { dayGoTo = ""; _ = dotDay?.truck == true ? openTruckDay(key) : openDay(key) }
+    func openDayTab(_ key: String) { dayGoTo = ""; dayShowTo = ""; dayPile = []; _ = dotDay?.truck == true ? openTruckDay(key) : openDay(key) }
 
     // THE DAY PAGE (App 26; the only way to check a DOT's work since App 30): one day of the DOT's work on one map.
     /// Opens the day page ("": the day he was last on, else the oldest still to check). False: there is no work to lay out.
@@ -790,7 +808,7 @@ final class FieldStore: ObservableObject {
         dayTapsUsed = Set(left.tapsUsed)
         dayFixes = left.fixes
         dayPlaced = left.placed
-        dotDayPicked = ""; dotAllSaid = ""; dayAdding = false
+        dotDayPicked = ""; dotAllSaid = ""; dayAdding = false; dayPile = []
         dayAgain()
     }
     /// The save screen: what the day adds up to, and anything he is warned of. He saves from there, or goes back.
@@ -802,7 +820,7 @@ final class FieldStore: ObservableObject {
     func daySaveClose() { daySave = nil }
     /// The page is drawn again as it stands (the map does not move: MapLook.fitKey).
     private func dayDraw() {
-        guard let page = dotDay, let look = FieldBook.dayLook(page, placed: dayPlaced, picked: dotDayPicked, go: dayGoTo, goCount: dayGoCount) else { return }
+        guard let page = dotDay, let look = FieldBook.dayLook(page, placed: dayPlaced, picked: dotDayPicked, go: dayGoTo, goCount: dayGoCount, show: dayShowTo, showCount: dayShowCount) else { return }
         dotLook = look
     }
     /// GO TO ONE NUMBER (App 31g). He tapped a piece of work in the save screen's amber box: it is the one he is
@@ -815,12 +833,31 @@ final class FieldStore: ObservableObject {
         dayTap(String(item.n))
         if dotDayPicked != String(item.n) { dayDraw() }       // (the tap did not pick it: still take him there)
     }
+    /// "NEXT" AND "GO TO" (App 39). That piece of work is the one he is on. Its number is brought into sight if it is
+    /// out of sight; the map is never zoomed for it (he keeps the view he chose).
+    func dayShow(_ id: String) {
+        guard let item = dotDay?.items.first(where: { $0.id == id }) else { return }
+        dayShowTo = id
+        dayShowCount += 1
+        dayTap(String(item.n))
+    }
+    /// AN ANSWER LETS THE PIECE OF WORK GO (App 39): nothing is picked, and every number is bright again, asking for
+    /// the next tap. One that still needs something (no amount) stays the one he is on (DotWork.dayLetGo).
+    private func dayLetGo() {
+        // (App 40) NOT in a pile: there the next one cannot be tapped on the map, so its card stays and "Next" walks the pile.
+        if dayInPile { return }
+        if let item = dayItem, !DotWork.dayLetGo(item, dayPlaced) { return }
+        dotDayPicked = ""
+    }
     /// He tapped the day page: a number (it is the one he is working on), two numbers at once (nothing, and he is
     /// told why), or a lit source (the piece of work he is working on goes on it).
     func dayTap(_ what: String) {
         guard dotDay != nil else { return }
-        if what == DotWork.allTooClose { dotAllSaid = DotWork.allCloseWords; return }
+        // On more than one number: none is picked. He is shown them as a list (the pile the map has just named) and
+        // picks one by its own line. He is never told to zoom in (App 40).
+        if what == DotWork.allTooClose { dotAllSaid = ""; dayAdding = false; dotDayPicked = ""; dayDraw(); return }
         dotAllSaid = ""
+        if what.isEmpty { dayPileClose() }          // (a tap on nothing, or a lone card's X: he is done with it, and with any pile)
         if what.hasPrefix(DotWork.daySourcePrefix) {
             let source = String(what.dropFirst(DotWork.daySourcePrefix.count))
             guard let item = dayItem, item.cands.contains(where: { $0.id == source }) else { return }
@@ -839,7 +876,7 @@ final class FieldStore: ObservableObject {
                 dayPlaced[item.id] = DayPlaced(source: source)
             }
             dayAdding = false
-            dotDayPicked = ""           // it is placed: every number is bright again, asking for the next tap (App 27b)
+            dayLetGo()                  // it is placed: every number is bright again, asking for the next tap (App 27b), unless it still needs something
         } else {
             dayAdding = false
             dotDayPicked = what
@@ -849,7 +886,7 @@ final class FieldStore: ObservableObject {
         dayDraw()
     }
     /// The card's three buttons, for the piece of work he is working on.
-    func dayNotOnSource() { guard let item = dayItem else { return }; dayPlaced[item.id] = DayPlaced(none: true); dotDayPicked = ""; dayDraw() }
+    func dayNotOnSource() { guard let item = dayItem else { return }; dayPlaced[item.id] = DayPlaced(none: true); dayLetGo(); dayDraw() }
     func dayTakeOff() { guard let item = dayItem else { return }; dayPlaced[item.id] = DayPlaced(); dayDraw() }
     func dayUndo() { guard let item = dayItem else { return }; dayPlaced[item.id] = nil; dayDraw() }
     /// The counts as they stand.
@@ -890,7 +927,7 @@ final class FieldStore: ObservableObject {
         guard let first = all.first else { return }
         dayPlaced[item.id] = DayPlaced(source: first, more: Array(all.dropFirst()))
         dayAdding = false
-        dotDayPicked = ""
+        dayLetGo()
         dayDraw()
     }
     func dayAddAnother() { guard dayItem != nil else { return }; dayAdding = true }

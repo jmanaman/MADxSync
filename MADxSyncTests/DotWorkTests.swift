@@ -194,7 +194,7 @@ final class DotWorkTests: XCTestCase {
         let counts = DotWork.dayCounts(page, placed)
         XCTAssertEqual(made.on, counts.on)
         XCTAssertEqual(made.off, counts.pick + counts.none)
-        XCTAssertEqual(DotWork.daySaveWords(counts), "Save: 3 on a source, 6 not on a source")
+        XCTAssertEqual(DotWork.daySaidWords(counts), "3 on a source. 6 not on a source.")
         XCTAssertEqual(made.sends.count, 1)
         XCTAssertEqual(made.sends[0].work, 10, "every piece of work of the day has been gone through")
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: made.sends[0].body) as? [String: Any])
@@ -218,11 +218,7 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(plain.off, page.counts.pick + page.counts.none)
     }
 
-    func testTheSaveButtonSaysWhatHeIsSigning() {
-        XCTAssertEqual(DotWork.daySaveWords(DotDayCounts(on: 20, pick: 5, none: 4, route: 1)), "Save: 20 on a source, 9 not on a source")
-        XCTAssertEqual(DotWork.daySaveWords(DotDayCounts(on: 20, pick: 0, none: 0, route: 0)), "Save: 20 on a source")
-        XCTAssertEqual(DotWork.daySaveWords(DotDayCounts(on: 0, pick: 2, none: 0, route: 0)), "Save: 2 not on a source")
-        XCTAssertEqual(DotWork.daySaveWords(DotDayCounts(on: 0, pick: 0, none: 0, route: 3)), "Save")
+    func testTheResultSaysWhatHeSigned() {
         XCTAssertEqual(DotWork.daySaidWords(DotDayCounts(on: 20, pick: 5, none: 4, route: 1)), "20 on a source. 9 not on a source.")
     }
 
@@ -255,7 +251,7 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual([one.amount, one.unit, one.method], ["2", "oz", "hand_can"])
         XCTAssertEqual(one.usesProduct, true)
         XCTAssertEqual(plain.items.first { $0.id == "pM" }?.missing, true)
-        XCTAssertEqual(DotWork.dayMissing(plain), "No amount on #8. Tap it, then Change.")
+        XCTAssertEqual(DotWork.dayNeeds(try XCTUnwrap(plain.items.first { $0.id == "pM" }), [:]).contains(.amount), true, "it is counted as needing an amount")
         XCTAssertEqual(plain.unnamed?.map { $0.label }, ["Slot 1", "Slot 2"])
         XCTAssertEqual(plain.methods?.map { $0.name }, ["truck", "hand can", "backpack", "granular spreader", "foot", "other"])
         XCTAssertEqual(plain.products?.count, 1)
@@ -269,12 +265,12 @@ final class DotWorkTests: XCTestCase {
         let page = try XCTUnwrap(try book.dotDay("", fixes: fixes))
         XCTAssertEqual(page.items.first { $0.id == "p0" }?.line, "Spot treatment \u{00B7} 9:00 AM \u{00B7} Made-up product \u{00B7} 3 oz \u{00B7} backpack")
         XCTAssertEqual(page.items.first { $0.id == "pM" }?.missing, false)
-        XCTAssertEqual(DotWork.dayMissing(page), "")
+        XCTAssertEqual(DotWork.dayNeeds(try XCTUnwrap(page.items.first { $0.id == "pM" }), [:]).contains(.amount), false)
         XCTAssertEqual(page.unnamed?.map { $0.label }, ["Slot 1"], "slot 2 has its product now")
         XCTAssertEqual(page.items.first { $0.id == "p1" }?.state, "mistake")
         XCTAssertEqual(page.counts, DotDayCounts(on: 3, pick: 4, none: 1, route: 1, mistake: 1))
         XCTAssertEqual(DotWork.dayCounts(page, [:]), page.counts, "the app counts a mistake as the bridge does")
-        XCTAssertEqual(DotWork.daySaveWords(page.counts), "Save: 3 on a source, 5 not on a source", "a mistake is neither")
+        XCTAssertEqual(DotWork.daySaidWords(page.counts), "3 on a source. 5 not on a source.", "a mistake is neither")
         // What is saved: only what he really changed, as the review sends a fix.
         let made = try XCTUnwrap(try book.dotDaySends(day, placed: [:], fixes: fixes))
         XCTAssertEqual(made.on, 3)
@@ -738,4 +734,160 @@ final class DotWorkTests: XCTestCase {
         XCTAssertNil(DotWork.last(shelf: "real", in: keep), "practice and real never mix")
         keep.removePersistentDomain(forName: "madx.test.dotwork")
     }
+
+    // ---- App 39: the day page, the map is the tool ----
+
+    func testWhatAPieceOfWorkStillNeedsAndWhatTheTopBarSaysOfIt() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        func item(_ id: String) throws -> DotDayItem { try XCTUnwrap(page.items.first { $0.id == id }) }
+        // Number 1 is on F0 with its amount: it needs nothing. The top bar is green and says where it is.
+        XCTAssertEqual(DotWork.dayNeeds(try item("p0"), [:]), [])
+        let done = DotWork.dayBar(try item("p0"), [:], adding: false)
+        XCTAssertEqual(done.state, "ok")
+        XCTAssertEqual(done.title, "#1 \u{00B7} \u{2713} DONE")
+        XCTAssertEqual(done.help, "On F0.")
+        XCTAssertEqual(DotWork.dayBarColor("ok"), DotWork.DayState.on.color)
+        // Number 4 touched no source and two are close by: TO SORT, in amber, and what to do.
+        XCTAssertEqual(DotWork.dayNeeds(try item("p9"), [:]), [.sort])
+        let sort = DotWork.dayBar(try item("p9"), [:], adding: false)
+        XCTAssertEqual([sort.state, sort.title, sort.help], ["sort", "#4 \u{00B7} TO SORT", "Tap a lit source on the map."])
+        XCTAssertEqual(DotWork.dayBarColor("sort"), DotWork.DayState.pick.color)
+        // Put on a source, it needs nothing; said not to be on one, neither; taken off, it is to sort again.
+        XCTAssertEqual(DotWork.dayNeeds(try item("p9"), ["p9": DayPlaced(source: "L9")]), [])
+        XCTAssertEqual(DotWork.dayBar(try item("p9"), ["p9": DayPlaced(source: "L9")], adding: false).help, "On L9. You put it there.")
+        XCTAssertEqual(DotWork.dayNeeds(try item("p9"), ["p9": DayPlaced(none: true)]), [])
+        XCTAssertEqual(DotWork.dayNeeds(try item("p0"), ["p0": DayPlaced()]), [.sort])
+        // Number 8 has no amount: red, whatever else it needs, and it says both.
+        let missing = DotWork.dayNeeds(try item("pM"), [:])
+        XCTAssertTrue(missing.contains(.amount))
+        let red = DotWork.dayBar(try item("pM"), [:], adding: false)
+        XCTAssertEqual(red.state, "amount")
+        XCTAssertTrue(red.title.hasPrefix("#8 \u{00B7} "))
+        XCTAssertTrue(red.title.hasSuffix("NO AMOUNT"))
+        XCTAssertTrue(red.help.hasSuffix("Tap \u{201C}Type the amount\u{201D}."))
+        XCTAssertEqual(DotWork.dayBarColor("amount"), DotWork.amountColor)
+        XCTAssertEqual(DotWork.dayEdgeColor(missing), DotWork.amountColor)
+        XCTAssertEqual(DotWork.dayEdgeColor([.sort]), DotWork.DayState.pick.color)
+        XCTAssertEqual(DotWork.dayEdgeColor([]), DotWork.DayState.on.color)
+        // "Source or route?" has a colour of its own, not the amber of "to sort".
+        XCTAssertEqual(DotWork.dayBarColor("kind"), DotWork.askColor)
+        XCTAssertEqual(DotWork.dayEdgeColor([.kind]), DotWork.askColor)
+        XCTAssertNotEqual(DotWork.askColor, DotWork.DayState.pick.color)
+        XCTAssertEqual(DotWork.DayNeed.kind.words, "SOURCE OR ROUTE?")
+        // "Add another source": amber, and says to tap the other one.
+        let add = DotWork.dayBar(try item("p0"), [:], adding: true)
+        XCTAssertEqual([add.state, add.title, add.help], ["add", "#1 \u{00B7} ADD A SOURCE", DotWork.dayAnotherHint])
+    }
+
+    func testTheOnesThatNeedSomethingAndTheNextOfThem() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        let needing = DotWork.dayNeeding(page, [:])
+        XCTAssertEqual(needing.map { $0.n }, needing.map { $0.n }.sorted(), "in the order of their numbers")
+        XCTAssertTrue(needing.contains { $0.id == "p9" })
+        XCTAssertTrue(needing.contains { $0.id == "pM" })
+        XCTAssertFalse(needing.contains { $0.id == "p0" }, "number 1 needs nothing")
+        // The next after number 4 is the next number that needs something; after the last, round to the first.
+        let next = try XCTUnwrap(DotWork.dayNextNeeding(page, [:], after: "p9"))
+        XCTAssertEqual(next.id, try XCTUnwrap(needing.first { $0.n > 4 }).id)
+        let last = try XCTUnwrap(needing.last)
+        XCTAssertEqual(DotWork.dayNextNeeding(page, [:], after: last.id)?.id, needing.first?.id)
+        // Put on a source, number 4 is no longer one of them.
+        XCTAssertFalse(DotWork.dayNeeding(page, ["p9": DayPlaced(source: "L9")]).contains { $0.id == "p9" })
+        XCTAssertEqual(DotWork.dayNeedWords(0), "Nothing left to fix. Save the day.")
+        XCTAssertEqual(DotWork.dayNeedWords(1), "1 still needs something")
+        XCTAssertEqual(DotWork.dayNeedWords(12), "12 still need something")
+        XCTAssertEqual(DotWork.dayNextShort(next), "Next #\(next.n) \u{203A}")
+        XCTAssertEqual(DotWork.dayGoWords(next), "Go to #\(next.n) \u{203A}")
+        XCTAssertEqual(DotWork.dayAmountCountWords(3), "3 no amount")
+    }
+
+    func testTheSmallCardsOneButtonAndWhenAPieceOfWorkIsLetGo() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        func item(_ id: String) throws -> DotDayItem { try XCTUnwrap(page.items.first { $0.id == id }) }
+        // To sort: "Not on a source" (the map is the tool). Put there by him: Undo. Put there by the Hub: "Take it off".
+        XCTAssertEqual(DotWork.dayLead(try item("p9"), [:]), ["day-not-on"])
+        XCTAssertEqual(DotWork.dayLead(try item("p9"), ["p9": DayPlaced(source: "L9")]), ["day-undo"])
+        XCTAssertEqual(DotWork.dayLead(try item("p9"), ["p9": DayPlaced(none: true)]), ["day-undo"])
+        XCTAssertEqual(DotWork.dayLead(try item("p0"), [:]), ["day-take-off"])
+        // No amount: "Type the amount" is the one button, whatever else it needs.
+        XCTAssertEqual(DotWork.dayLead(try item("pM"), [:]), ["day-change"])
+        // AN ANSWER THAT LEAVES NOTHING TO FIX LETS IT GO; one that leaves it with no amount does not.
+        XCTAssertTrue(DotWork.dayLetGo(try item("p9"), ["p9": DayPlaced(source: "L9")]))
+        XCTAssertTrue(DotWork.dayLetGo(try item("p9"), ["p9": DayPlaced(none: true)]))
+        XCTAssertFalse(DotWork.dayLetGo(try item("p9"), [:]))
+        XCTAssertFalse(DotWork.dayLetGo(try item("pM"), ["pM": DayPlaced(none: true)]), "it still has no amount: it stays the one he is on")
+        XCTAssertEqual(DotWork.dayMoreWords(false), "More \u{25BE}")
+        XCTAssertEqual(DotWork.dayMoreWords(true), "More \u{25B4}")
+    }
+
+    func testANumberWithNoAmountIsRingedRedOnTheMapAndNextBringsANumberIntoSightWithoutZooming() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        let look = try XCTUnwrap(FieldBook.dayLook(page))
+        XCTAssertEqual(look.marks.first { $0.letter == "8" }?.ring, DotWork.amountColor, "no amount: it does not look finished")
+        XCTAssertEqual(look.marks.first { $0.letter == "1" }?.ring, "", "the others keep their white ring")
+        XCTAssertEqual(look.marks.first { $0.letter == "4" }?.ring, "")
+        XCTAssertEqual(DotWork.dayRing(try XCTUnwrap(page.items.first { $0.id == "pM" }), [:]), DotWork.amountColor)
+        // Nothing asked: the map is told to bring nothing into sight.
+        XCTAssertEqual(look.showKey, "")
+        XCTAssertEqual(look.show, [])
+        // "Next" to number 4: its place, and a key that is new each time he asks. The map's fit is NOT asked to change.
+        let four = try XCTUnwrap(page.items.first { $0.id == "p9" })
+        let shown = try XCTUnwrap(FieldBook.dayLook(page, picked: "4", show: "p9", showCount: 2))
+        XCTAssertEqual(shown.show, four.at)
+        XCTAssertEqual(shown.showKey, "day:" + page.key + ":show:p9:2")
+        XCTAssertEqual(shown.fitKey, look.fitKey, "the map is not fitted again: he keeps the view he chose")
+        XCTAssertNotEqual(try XCTUnwrap(FieldBook.dayLook(page, picked: "4", show: "p9", showCount: 3)).showKey, shown.showKey)
+    }
+
+
+    // ---- App 40: numbers on top of each other ----
+
+    func testThePileANumberSitsInIsAskedOfTheMapNotOfWhereTheFingerLanded() {
+        // a, b and c are in a row 25 apart; d is under c; "far" is by itself.
+        let spots: [(CGPoint, String)] = [(CGPoint(x: 100, y: 100), "1"), (CGPoint(x: 125, y: 100), "2"), (CGPoint(x: 150, y: 100), "3"),
+                                          (CGPoint(x: 300, y: 100), "9"), (CGPoint(x: 150, y: 128), "4")]
+        // Every number linked within a tap's reach, one to the next: 1 is 50 from 3, and still with it through 2.
+        XCTAssertEqual(DotWork.crowd(of: ["1"], spots: spots), ["1", "2", "3", "4"])
+        XCTAssertEqual(DotWork.crowd(of: ["4"], spots: spots), ["1", "2", "3", "4"])
+        XCTAssertEqual(DotWork.crowd(of: ["9"], spots: spots), ["9"], "a number alone is a pile of one")
+        XCTAssertEqual(DotWork.crowd(of: ["77"], spots: spots), [], "a number that is not on the map: none")
+        XCTAssertEqual(DotWork.crowd(of: ["1"], spots: spots, reach: 10), ["1"])
+        XCTAssertEqual(DotWork.crowd(of: ["1"], spots: []), [])
+        // A TAP ON THE RIM OF ONE NUMBER OF A PILE picks that number alone, and it is still in its pile.
+        XCTAssertEqual(DotWork.numberTap(at: CGPoint(x: 80, y: 100), spots: spots), .one("1"))
+        XCTAssertEqual(DotWork.crowd(of: ["1"], spots: spots).count, 4)
+        // The numbers under the finger, nearest first.
+        XCTAssertEqual(DotWork.numberHits(at: CGPoint(x: 120, y: 100), spots: spots), ["2", "1", "3"])
+        XCTAssertEqual(DotWork.numberHits(at: CGPoint(x: 500, y: 500), spots: spots), [])
+        // As the day page keeps it: in the order of the numbers, and none at all for a number alone.
+        XCTAssertEqual(DotWork.dayPile(["10", "2", "9", "2"]), ["2", "9", "10"])
+        XCTAssertEqual(DotWork.dayPile(["9"]), [])
+        XCTAssertEqual(DotWork.dayPile([]), [])
+        XCTAssertEqual(DotWork.dayPileTitle(6), "6 numbers are on top of each other here. Pick one.")
+        XCTAssertEqual(DotWork.dayPileWords(3, 6), "3 of 6")
+        XCTAssertEqual(DotWork.dayPileBackWords(5), "The other 5 here")
+    }
+
+    func testNextWalksTheWholePileDoneOrNotAndRoundAgain() throws {
+        let book = try FieldBook()
+        _ = try XCTUnwrap(try book.dotOpen(Data(work5.utf8)))
+        let page = try XCTUnwrap(try book.dotDay())
+        func item(_ id: String) throws -> DotDayItem { try XCTUnwrap(page.items.first { $0.id == id }) }
+        // Number 1 needs nothing (done), number 4 is to sort, number 8 has no amount: a pile of the three.
+        let pile = [try item("p0"), try item("p9"), try item("pM")]
+        XCTAssertEqual(DotWork.dayPileNext(pile, after: "p9")?.id, "pM")
+        XCTAssertEqual(DotWork.dayPileNext(pile, after: "pM")?.id, "p0", "after the last, the first again, though it is done")
+        XCTAssertEqual(DotWork.dayPileNext(pile, after: "p0")?.id, "p9")
+        XCTAssertNil(DotWork.dayPileNext(pile, after: "nope"))
+        XCTAssertNil(DotWork.dayPileNext([try item("p0")], after: "p0"), "a number alone has no pile to walk")
+    }
+
 }

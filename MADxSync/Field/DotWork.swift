@@ -537,18 +537,8 @@ extension DotWork {
     static func dayTitle(_ page: DotDayPage) -> String {
         page.label + " \u{00B7} " + (page.truck == true ? TruckDay.countWords(page.items.count) : page.items.count == 1 ? "1 piece of work" : "\(page.items.count) pieces of work")
     }
-    static let dayHint = "Tap a number to see what it was."
     // ---- save the day (App 28) ----
 
-    /// THE SAVE BUTTON SAYS WHAT HE IS SIGNING: his tap on it is his word for the whole day.
-    /// "Save: 20 on a source, 9 not on a source". (A route is neither: it is saved as the route it is.)
-    static func daySaveWords(_ c: DotDayCounts) -> String {
-        let off = c.pick + c.none
-        var parts: [String] = []
-        if c.on > 0 { parts.append("\(c.on) on a source") }
-        if off > 0 { parts.append("\(off) not on a source") }
-        return parts.isEmpty ? "Save" : "Save: " + parts.joined(separator: ", ")
-    }
     /// What the result says under "Saved.", in the same words.
     static func daySaidWords(_ c: DotDayCounts) -> String {
         let off = c.pick + c.none
@@ -558,11 +548,6 @@ extension DotWork {
     static let dayChangeWords = "Change"
     static let dayNotMistakeWords = "Not a mistake"
     static func daySlotWords(_ slot: DotDaySlot) -> String { slot.label + " has no product. Tap to pick it." }
-    /// The numbers that should have an amount and have none: "No amount on #8, #12." ("" none).
-    static func dayMissing(_ page: DotDayPage) -> String {
-        let all = page.items.filter { $0.missing == true }.map { "#\($0.n)" }
-        return all.isEmpty ? "" : "No amount on " + all.joined(separator: ", ") + ". Tap it, then Change."
-    }
     // THE SAVE SCREEN'S WORDS (App 29f). A missing amount is warned of loudly and never blocks: the big button goes
     // to the fix, and "Save anyway" is the plain one beside it.
     static func daySheetTitle(_ s: DaySave) -> String { "Save " + s.label }
@@ -602,7 +587,7 @@ extension DotWork {
     static let dayUnsavedWords = "Your day page is not saved yet."
     static func line(_ line: String, unsaved: Bool) -> String { !unsaved ? line : line.isEmpty ? dayUnsavedWords : line + " " + dayUnsavedWords }
     static let dayDoneWords = "Done"
-    static let dayCloseWords = "Close"
+    static let dayCloseDayWords = "Close the day"
 
     // ---- a tap on a number ----
 
@@ -611,7 +596,6 @@ extension DotWork {
         guard let n = n, n > 0 else { return line }
         return "#\(n) \u{00B7} " + line
     }
-    static let allCloseWords = "Those numbers are too close together. Zoom in and tap one."
     /// What the map sends for a tap that landed on more than one number: nothing is changed.
     static let allTooClose = "!close"
     static let tieColor = "#ffffff"
@@ -644,4 +628,169 @@ extension DotWork {
     static let busyWords = "The Hub is busy. The sources could not be fetched. Try again in an hour."
 
 
+}
+
+// MARK: - The day page: the map is the tool (App 39)
+//
+// The web Day Page's rules for a phone and a tablet (the Hub's js/dayPage.js, Hub 451 to 458), in the app.
+// Justin, Dec 31 2026: "The UX of this page is the ability to tap the number and tap the source. That needs to be
+// opened up ... When we tap a number the card can come up. But as soon as we are scrolling to the next number the card
+// collapses ... lose everything else under a menu." These are the words and the small rules; the screen is in
+// FieldScreens.swift (dayPanel).
+
+extension DotWork {
+    /// WHAT A PIECE OF WORK STILL NEEDS, as it stands. None of these blocks a save: they are what is worth a look.
+    enum DayNeed: String, Equatable {
+        case kind       // a breadcrumb he has not said is a source or a route
+        case sort       // not on a source yet, and there is one it could be on
+        case amount     // a treatment with no amount
+        var words: String {
+            switch self {
+            case .kind: return "SOURCE OR ROUTE?"
+            case .sort: return "TO SORT"
+            case .amount: return "NO AMOUNT"
+            }
+        }
+        /// What to do about it, said in the top bar.
+        var help: String {
+            switch self {
+            case .kind: return "Say if it is a source or a route."
+            case .sort: return "Tap a lit source on the map."
+            case .amount: return "Tap \u{201C}Type the amount\u{201D}."
+            }
+        }
+    }
+    static func dayNeeds(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> [DayNeed] {
+        let state = dayNow(item, placed).state
+        if state == .mistake || state == .route { return [] }
+        var out: [DayNeed] = []
+        if dayUnsaid(item) { out.append(.kind) } else if state == .pick { out.append(.sort) }
+        if item.missing == true { out.append(.amount) }
+        return out
+    }
+    /// The pieces of work that still need something, in the order of their numbers.
+    static func dayNeeding(_ page: DotDayPage, _ placed: [String: DayPlaced]) -> [DotDayItem] {
+        page.items.filter { !dayNeeds($0, placed).isEmpty }.sorted { $0.n < $1.n }
+    }
+    /// The next one after this number that needs something (round to the first again). nil: none but this one.
+    static func dayNextNeeding(_ page: DotDayPage, _ placed: [String: DayPlaced], after id: String) -> DotDayItem? {
+        let all = dayNeeding(page, placed).filter { $0.id != id }
+        let me = page.items.first { $0.id == id }?.n ?? 0
+        return all.first { $0.n > me } ?? all.first
+    }
+    static func dayNeedWords(_ n: Int) -> String { n == 0 ? "Nothing left to fix. Save the day." : n == 1 ? "1 still needs something" : "\(n) still need something" }
+
+    // ---- the colours of a need ----
+    static let amountColor = "#ff6b6b"        // no amount: red
+    static let askColor = "#c084fc"           // "source or route?": a question to answer, in a colour of its own (not the amber of "to sort")
+
+    /// THE TOP BAR'S MESSAGE for the piece of work he is on: what it needs, in that need's colour.
+    /// state: "amount" red, "sort" and "add" amber, "kind" violet, "ok" green.
+    struct DayBar: Equatable {
+        let state: String
+        let title: String
+        let help: String
+    }
+    static let dayDoneMark = "\u{2713} DONE"
+    static let dayDoneHelp = "Nothing more is needed on this one."
+    static func dayBar(_ item: DotDayItem, _ placed: [String: DayPlaced], adding: Bool) -> DayBar {
+        let n = "#\(item.n) \u{00B7} "
+        if adding { return DayBar(state: "add", title: n + "ADD A SOURCE", help: dayAnotherHint) }
+        let needs = dayNeeds(item, placed)
+        if needs.isEmpty {
+            let says = daySays(item, placed)
+            return DayBar(state: "ok", title: n + dayDoneMark, help: says.isEmpty ? dayDoneHelp : says)
+        }
+        return DayBar(state: needs.contains(.amount) ? "amount" : needs[0].rawValue,
+                      title: n + needs.map { $0.words }.joined(separator: " \u{00B7} "), help: needs.map { $0.help }.joined(separator: " "))
+    }
+    static func dayBarColor(_ state: String) -> String {
+        switch state {
+        case "amount": return amountColor
+        case "kind": return askColor
+        case "ok": return DayState.on.color
+        default: return DayState.pick.color
+        }
+    }
+    /// The edge of its card, in the same colour.
+    static func dayEdgeColor(_ needs: [DayNeed]) -> String {
+        needs.contains(.amount) ? amountColor : needs.contains(.kind) ? askColor : needs.isEmpty ? DayState.on.color : DayState.pick.color
+    }
+    /// The ring of its number on the map ("": white, as every number's). No amount is red, on a source or not, so a
+    /// green number with no amount does not look finished; a breadcrumb not yet said is violet.
+    static func dayRing(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> String {
+        let needs = dayNeeds(item, placed)
+        return needs.contains(.amount) ? amountColor : needs.contains(.kind) ? askColor : ""
+    }
+
+    /// THE ONE BUTTON THE SMALL CARD SHOWS for the state the work is in (the ids of the card's buttons; the rest are
+    /// behind "More"). No amount: type it. To sort: the map is the tool, and "Not on a source" is the other answer.
+    /// Put there by him: Undo. Unsaid: the two answers.
+    static func dayLead(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> [String] {
+        let state = dayNow(item, placed).state, needs = dayNeeds(item, placed)
+        if needs.contains(.kind) { return ["day-kind-source", "day-kind-route"] }
+        if needs.contains(.amount) { return ["day-change"] }
+        if state == .mistake { return ["day-not-mistake"] }
+        if state == .pick { return ["day-not-on"] }
+        if placed[item.id] != nil { return ["day-undo"] }
+        if state == .on { return ["day-take-off"] }
+        return ["day-change"]
+    }
+    /// A PIECE OF WORK THAT NEEDS NOTHING MORE IS LET GO after his answer (a tap on a source, "Not on a source", "All
+    /// it touched"): nothing is picked, ready for the next number. One that still needs something (no amount) stays
+    /// the one he is on, and the top bar says what.
+    static func dayLetGo(_ item: DotDayItem, _ placed: [String: DayPlaced]) -> Bool { dayNeeds(item, placed).isEmpty }
+
+    static let dayTypeAmountWords = "Type the amount"
+    static let dayMenuWords = "The rest of the day"
+    static let dayCardCloseWords = "Close this card"
+    static func dayMoreWords(_ open: Bool) -> String { open ? "More \u{25B4}" : "More \u{25BE}" }
+    static func dayNextShort(_ item: DotDayItem) -> String { "Next #\(item.n) \u{203A}" }
+    static func dayGoWords(_ item: DotDayItem) -> String { "Go to #\(item.n) \u{203A}" }
+    static func dayAmountCountWords(_ n: Int) -> String { "\(n) no amount" }
+
+    // ---- NUMBERS ON TOP OF EACH OTHER: a pile (App 40; the web Day Page's Hub 444, 454, 456 and 457) ----
+    //
+    // A truck parked and spraying, or a DOT pressed many times in one yard, puts many numbers on one spot, and no zoom
+    // pulls them apart. He is never told to zoom in: he is shown the numbers as a list and picks one by its own line.
+    // IN A PILE THE CARD STAYS OPEN after his answer (the next one cannot be tapped on the map), and "Next" walks the
+    // whole pile, done or not, round and round. Justin: "it moves along from one to the next even if the HUB thinks
+    // it's done. I need a way to navigate lists like this."
+    // A NUMBER IS IN A PILE BECAUSE OF WHERE IT IS, not because of how its card was opened: a tap that lands on the
+    // rim of one number of a pile, and "Next" or "Go to" arriving at one, are in the pile too.
+
+    /// The numbers within a tap's reach of the point, nearest first.
+    static func numberHits(at point: CGPoint, spots: [(CGPoint, String)], reach: CGFloat = 30) -> [String] {
+        spots.filter { hypot($0.0.x - point.x, $0.0.y - point.y) <= reach }
+            .sorted { hypot($0.0.x - point.x, $0.0.y - point.y) < hypot($1.0.x - point.x, $1.0.y - point.y) }.map { $0.1 }
+    }
+    /// THE PILE THESE NUMBERS SIT IN, on the screen as it is: every number that cannot be tapped apart from them. Two
+    /// numbers are together when they are within a tap's reach of each other, and a pile is every number linked that
+    /// way, one to the next. In the order of `spots`. A number alone gives just itself.
+    static func crowd(of ids: [String], spots: [(CGPoint, String)], reach: CGFloat = 30) -> [String] {
+        var inIt = Set(ids.filter { id in spots.contains { $0.1 == id } })
+        var edge = spots.filter { inIt.contains($0.1) }
+        while !edge.isEmpty {
+            let from = edge
+            edge = []
+            for spot in spots where !inIt.contains(spot.1) {
+                if from.contains(where: { hypot($0.0.x - spot.0.x, $0.0.y - spot.0.y) <= reach }) { inIt.insert(spot.1); edge.append(spot) }
+            }
+        }
+        return spots.filter { inIt.contains($0.1) }.map { $0.1 }
+    }
+    /// A pile as the day page keeps it: the numbers in the order of their numbers, and none at all for a number alone.
+    static func dayPile(_ letters: [String]) -> [String] {
+        let all = Array(Set(letters)).sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
+        return all.count > 1 ? all : []
+    }
+    /// "Next" in a pile: the next number of the pile, done or not; after the last, the first again.
+    static func dayPileNext(_ pile: [DotDayItem], after id: String) -> DotDayItem? {
+        guard pile.count > 1, let at = pile.firstIndex(where: { $0.id == id }) else { return nil }
+        return pile[(at + 1) % pile.count]
+    }
+    static func dayPileTitle(_ n: Int) -> String { "\(n) numbers are on top of each other here. Pick one." }
+    /// Where he is in the pile, said in the top bar: "3 of 6".
+    static func dayPileWords(_ i: Int, _ n: Int) -> String { "\(i) of \(n)" }
+    static func dayPileBackWords(_ others: Int) -> String { "The other \(others) here" }
 }

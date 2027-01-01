@@ -18,12 +18,6 @@ final class PhoneTests: XCTestCase {
         XCTAssertFalse(Phone.isPhone(idiom: .pad, compact: false), "AN iPAD AT ITS FULL WIDTH IS UNCHANGED")
     }
 
-    func testTheFoldedDayPanelSaysWhatIsStillHisToSort() {
-        XCTAssertEqual(Phone.sortWords(DotDayCounts(on: 3, pick: 2, none: 1, route: 0)), "2 to sort")
-        XCTAssertEqual(Phone.sortWords(DotDayCounts(on: 3, pick: 2, none: 1, route: 0)), DotWork.DayState.pick.words(2), "the Day Page's own words for it")
-        XCTAssertEqual(Phone.sortWords(DotDayCounts(on: 3, pick: 0, none: 1, route: 0)), "", "nothing to sort: nothing said")
-    }
-
     func testTheFoldedStripNamesTheUnitAndItsFlowEstimateOnOneLine() {
         let totals = UnitTotals(gallons: 12.44, products: [UnitProduct(line: 1, name: "", ounces: 38.04)])
         XCTAssertEqual(Phone.stripLine(name: "HEN alpha", totals: totals), "HEN alpha \u{00B7} 12.44 gal \u{00B7} Chem 1 38.04 oz")

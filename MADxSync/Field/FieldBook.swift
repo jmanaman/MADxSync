@@ -497,7 +497,7 @@ final class FieldBook {
     /// as its number in its state's colour, a line from a number to the source it is on, and each path he walked.
     /// placed: what he did on the page. picked: the number he tapped ("" none): only the sources it may be put on
     /// stay lit, each of them a thing he can tap, and every other source fades.
-    static func dayLook(_ page: DotDayPage, placed: [String: DayPlaced] = [:], picked: String = "", go: String = "", goCount: Int = 0) -> MapLook? {
+    static func dayLook(_ page: DotDayPage, placed: [String: DayPlaced] = [:], picked: String = "", go: String = "", goCount: Int = 0, show: String = "", showCount: Int = 0) -> MapLook? {
         func place(_ p: [Double]) -> CLLocationCoordinate2D? {
             guard p.count >= 2 else { return nil }
             let at = CLLocationCoordinate2D(latitude: p[0], longitude: p[1])
@@ -538,7 +538,7 @@ final class FieldBook {
         for item in page.items {
             guard let at = place(item.at) else { continue }
             let now = DotWork.dayNow(item, placed)
-            marks.append(MapMark(letter: String(item.n), color: now.state.color, at: at, outline: [], closed: false))
+            marks.append(MapMark(letter: String(item.n), color: now.state.color, at: at, outline: [], closed: false, ring: DotWork.dayRing(item, placed)))
             lat += at.latitude; lon += at.longitude; pins += 1
             // A line from the number to the source it is on.
             for source in DotWork.daySources(item, placed) {
@@ -553,6 +553,12 @@ final class FieldBook {
         if let item = page.items.first(where: { $0.id == go }), place(item.at) != nil {
             look.focus = [item.at] + item.path + DotWork.dayOffered(item, placed).map { $0.at }.filter { $0.count >= 2 }
             look.fitKey = "day:" + page.key + ":go:" + go + ":\(goCount)"
+        }
+        // (App 39) "Next" and "Go to": that number is brought into sight, without zooming.
+        if let item = page.items.first(where: { $0.id == show }), place(item.at) != nil {
+            look.show = item.at
+            look.showLetter = String(item.n)
+            look.showKey = "day:" + page.key + ":show:" + show + ":\(showCount)"
         }
         return look
     }

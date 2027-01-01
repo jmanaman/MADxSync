@@ -13,9 +13,9 @@
 //    - The unit strip is folded to what he has to know and the one thing to do
 //      next. A tap on its line opens all of it. While the Day Page is open it
 //      shows only if something is wrong.
-//    - The Day Page's panel can be folded to one line and Save. It never folds
-//      by itself, and it opens when he taps a number. Its day tabs are one row
-//      he slides sideways.
+//    - The Day Page is one thin strip, on a phone and on an iPad alike (App 39):
+//      the card of a number comes up only when he taps it, and the rest of the
+//      day is in the strip's menu.
 //    - A source's card never grows past half the screen: it scrolls.
 //    - His name and his units are a screen of their own that scrolls, so the
 //      keyboard can never shut him out of the list or of Done (App 34b).
@@ -57,12 +57,8 @@ enum Phone {
     // ---- his name and his units ----
     static let unitsKeptWords = "Kept on " + here + " until you change it."
 
-    // ---- the Day Page's panel, folded ----
+    // ---- the Day Page's strip ----
     static let saveWords = "Save"
-    static let foldWords = "Fold the day's panel"
-    static let openWords = "Open the day's panel"
-    /// What is still his to sort, said on the folded panel: "2 to sort". Nothing to sort: nothing said.
-    static func sortWords(_ counts: DotDayCounts) -> String { counts.pick > 0 ? DotWork.DayState.pick.words(counts.pick) : "" }
 
     // ---- the unit strip, folded ----
     static let stripOpenWords = "Show all of the unit strip"
