@@ -759,6 +759,10 @@ extension DotWork {
     // A NUMBER IS IN A PILE BECAUSE OF WHERE IT IS, not because of how its card was opened: a tap that lands on the
     // rim of one number of a pile, and "Next" or "Go to" arriving at one, are in the pile too.
 
+    /// (App 41) HOW CLOSE TWO NUMBERS ARE TO BE ONE PILE: a fingertip (44 points). Wider than a tap's own reach (30):
+    /// numbers that touch or overlap on the screen look like one stack to him, so they ARE one, and he is never shown
+    /// a part of a stack as if it were all of it.
+    static let pileReach: CGFloat = 44
     /// The numbers within a tap's reach of the point, nearest first.
     static func numberHits(at point: CGPoint, spots: [(CGPoint, String)], reach: CGFloat = 30) -> [String] {
         spots.filter { hypot($0.0.x - point.x, $0.0.y - point.y) <= reach }
@@ -767,7 +771,7 @@ extension DotWork {
     /// THE PILE THESE NUMBERS SIT IN, on the screen as it is: every number that cannot be tapped apart from them. Two
     /// numbers are together when they are within a tap's reach of each other, and a pile is every number linked that
     /// way, one to the next. In the order of `spots`. A number alone gives just itself.
-    static func crowd(of ids: [String], spots: [(CGPoint, String)], reach: CGFloat = 30) -> [String] {
+    static func crowd(of ids: [String], spots: [(CGPoint, String)], reach: CGFloat = pileReach) -> [String] {
         var inIt = Set(ids.filter { id in spots.contains { $0.1 == id } })
         var edge = spots.filter { inIt.contains($0.1) }
         while !edge.isEmpty {

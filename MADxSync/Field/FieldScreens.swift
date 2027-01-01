@@ -353,7 +353,7 @@ struct FieldMapScreen: View {
                          mistake: { store.dayMistake(item.id, true); dayEdit = nil },
                          cancel: { dayEdit = nil },
                          fix: store.dayFix(item))
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])          // (App 42) tall, so Done is above the number pad on a phone
         }
         // And every ten seconds while the map is up, in case there is something to send or a try failed.
         // (Nothing is asked of the Hub unless there is a reason: HubRound.due.)

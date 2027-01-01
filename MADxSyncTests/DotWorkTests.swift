@@ -668,6 +668,10 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(DayEdit.check(typed: "abc", unit: "oz", amount: amount), .badAmount)
         XCTAssertEqual(DayEdit.check(typed: "1.5", unit: "", amount: amount), .noUnit)
         XCTAssertEqual(DayEdit.check(typed: "1.5", unit: "oz", amount: amount), .good)
+        // (App 42) The number pad is up as the sheet opens only when there is no amount yet.
+        XCTAssertTrue(DayEdit.opensTyping(DotFix()))
+        XCTAssertTrue(DayEdit.opensTyping(DotFix(typed: "  ")))
+        XCTAssertFalse(DayEdit.opensTyping(DotFix(typed: "5")))
     }
 
     func testOnlyTheNumberHePickedIsBrightAndAllAreWhenNoneIs() {
@@ -858,6 +862,13 @@ final class DotWorkTests: XCTestCase {
         XCTAssertEqual(DotWork.crowd(of: ["1"], spots: spots), ["1", "2", "3", "4"])
         XCTAssertEqual(DotWork.crowd(of: ["4"], spots: spots), ["1", "2", "3", "4"])
         XCTAssertEqual(DotWork.crowd(of: ["9"], spots: spots), ["9"], "a number alone is a pile of one")
+        // (App 41) Numbers that touch on the screen are ONE stack: a fingertip (44) links them, though a tap reaches 30.
+        let touching: [(CGPoint, String)] = [(CGPoint(x: 0, y: 0), "1"), (CGPoint(x: 40, y: 0), "2"), (CGPoint(x: 80, y: 0), "3"), (CGPoint(x: 130, y: 0), "4")]
+        XCTAssertEqual(DotWork.pileReach, 44)
+        XCTAssertEqual(DotWork.crowd(of: ["3"], spots: touching), ["1", "2", "3"], "from whichever of them he taps, the same whole stack")
+        XCTAssertEqual(DotWork.crowd(of: ["1"], spots: touching), ["1", "2", "3"])
+        XCTAssertEqual(DotWork.crowd(of: ["4"], spots: touching), ["4"])
+        XCTAssertEqual(DotWork.numberTap(at: CGPoint(x: 0, y: 0), spots: touching), .one("1"), "a tap still picks the one number under it")
         XCTAssertEqual(DotWork.crowd(of: ["77"], spots: spots), [], "a number that is not on the map: none")
         XCTAssertEqual(DotWork.crowd(of: ["1"], spots: spots, reach: 10), ["1"])
         XCTAssertEqual(DotWork.crowd(of: ["1"], spots: []), [])

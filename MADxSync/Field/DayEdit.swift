@@ -12,6 +12,12 @@
 //  A sheet, so the keyboard never covers what he is typing. It keeps nothing: Done hands
 //  what he set back to the page.
 //
+//  (App 42, Dec 31 2026) FOUR TAPS, NOT SEVEN. His words: "I have at least 7 taps to select
+//  the 'no amount' card. It should be half that. It's clunky." So: with no amount yet, the
+//  number pad is up as the sheet opens; the units are buttons in plain sight, one tap each,
+//  and a tap on one does not put the number pad away; and the amount, the units and Done
+//  are at the top, above the product and the method he seldom changes.
+//
 
 import SwiftUI
 
@@ -32,31 +38,34 @@ struct DayEditSheet: View {
 
     @State var fix: DotFix
     @State private var bad = ""
+    @FocusState private var typing: Bool
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text(DotWork.numbered(item.n, item.line)).font(.system(size: 19, weight: .bold)).foregroundColor(FieldLook.text).fixedSize(horizontal: false, vertical: true)
-                if !products.isEmpty {
-                    chooser(DotWork.productHint, shown: products.first { $0.id == fix.product }?.name ?? DotWork.pickProductWords,
-                            options: products.map { DotChoice(id: $0.id, name: $0.name) }, id: "day-e-product") { fix.product = $0 }
+                TextField(DotWork.amountHint, text: $fix.typed)
+                    .keyboardType(.decimalPad).focused($typing).font(.system(size: 22, weight: .bold)).foregroundColor(FieldLook.text)
+                    .padding(.horizontal, 12).frame(minHeight: 54)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
+                    .accessibilityIdentifier("day-e-amount")
+                // THE UNITS, IN PLAIN SIGHT: one tap each. (A list that had to be opened took two, and shut the number pad.)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(units) { unit in unitButton(unit) }
                 }
-                HStack(spacing: 10) {
-                    TextField(DotWork.amountHint, text: $fix.typed)
-                        .keyboardType(.decimalPad).font(.system(size: 18, weight: .semibold)).foregroundColor(FieldLook.text)
-                        .padding(.horizontal, 12).frame(minHeight: 50)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(FieldLook.line, lineWidth: 1))
-                        .accessibilityIdentifier("day-e-amount")
-                    chooser(DotWork.unitHint, shown: fix.unit.isEmpty ? DotWork.unitHint : fix.unit, options: units, id: "day-e-unit") { fix.unit = $0 }
-                }
-                chooser(DotWork.methodHint, shown: methods.first { $0.id == fix.method }?.name ?? fix.method.replacingOccurrences(of: "_", with: " "),
-                        options: methods.map { DotChoice(id: $0.id, name: $0.name) }, id: "day-e-method") { fix.method = $0 }
+                .accessibilityIdentifier("day-e-unit")
                 if !bad.isEmpty { Text(bad).font(.system(size: 15, weight: .semibold)).foregroundColor(FieldLook.bad) }
                 Button(action: save) {
                     Text("Done").font(.system(size: 18, weight: .bold)).foregroundColor(FieldLook.onGo)
                         .frame(maxWidth: .infinity, minHeight: 54).background(FieldLook.go).clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 .accessibilityIdentifier("day-e-done")
+                if !products.isEmpty {
+                    chooser(DotWork.productHint, shown: products.first { $0.id == fix.product }?.name ?? DotWork.pickProductWords,
+                            options: products.map { DotChoice(id: $0.id, name: $0.name) }, id: "day-e-product") { fix.product = $0 }
+                }
+                chooser(DotWork.methodHint, shown: methods.first { $0.id == fix.method }?.name ?? fix.method.replacingOccurrences(of: "_", with: " "),
+                        options: methods.map { DotChoice(id: $0.id, name: $0.name) }, id: "day-e-method") { fix.method = $0 }
                 HStack {
                     Button(action: mistake) {
                         Text(DotWork.mistakeWords).font(.system(size: 16, weight: .semibold)).foregroundColor(FieldLook.bad).frame(minHeight: 44)
@@ -72,6 +81,25 @@ struct DayEditSheet: View {
             .padding(20).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
         }
         .background(FieldLook.back.ignoresSafeArea())
+        // With no amount yet, the number pad is up as the sheet opens: he came here to type it.
+        // (A moment later, so the sheet is on the screen before the pad is asked for.)
+        .onAppear {
+            guard DayEdit.opensTyping(fix) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { typing = true }
+        }
+    }
+
+    /// One unit: a button. The one picked is filled.
+    private func unitButton(_ unit: DotChoice) -> some View {
+        let on = fix.unit == unit.id
+        return Button(action: { fix.unit = unit.id; if bad == DotWork.pickUnitWords { bad = "" } }) {
+            Text(unit.name).font(.system(size: 16, weight: .bold)).foregroundColor(on ? FieldLook.onGo : FieldLook.text).lineLimit(1).minimumScaleFactor(0.7)
+                .padding(.horizontal, 6).frame(maxWidth: .infinity, minHeight: 46)
+                .background(on ? FieldLook.go : Color.clear).clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(on ? FieldLook.go : FieldLook.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("day-e-unit-" + unit.id)
     }
 
     /// Done: an amount that is an amount, with its unit (or none of either: it had none and he gave none).
@@ -177,6 +205,10 @@ struct DayAddSheet: View {
 /// What Done may take, as plain code a test can read.
 enum DayEdit {
     enum Check: Equatable { case good, badAmount, noUnit, noProduct }
+
+    /// (App 42) Does the sheet open with the number pad up? Only when there is no amount yet: he came to type it.
+    /// With an amount already there he may have come for the product or the method, and the pad would be in his way.
+    static func opensTyping(_ fix: DotFix) -> Bool { fix.typed.trimmingCharacters(in: .whitespaces).isEmpty }
 
     /// An added product needs all three: which product, how much in all, and the unit.
     static func checkAdd(_ add: DotAdded, amount: (String) -> String) -> Check {

@@ -481,6 +481,7 @@ struct SourceMap: UIViewRepresentable {
         var drawn = -1
         var toMe = 0
         var looked: MapLook?
+        private var pileZoom: Double?                     // (App 41) how far in the map was when the screen was last told a pile
         private var lastShow = ""                         // the place the map was last asked to bring into sight (MapLook.showKey)
         private var lastFit = ""                          // the look the map last moved to show (MapLook.fitKey)
         var ticked: Set<String> = []
@@ -1039,6 +1040,7 @@ struct SourceMap: UIViewRepresentable {
                 // (App 40): a tap on the rim of one number of a pile is still a tap in the pile.
                 let pins = look.marks.filter { $0.pinned }
                 let numberSpots = pins.map { (map.convert($0.at, toPointTo: map), $0.letter) }
+                pileZoom = zoom
                 switch DotWork.numberTap(at: tap.location(in: map), spots: numberSpots) {
                 case .none:
                     // The day page: not on a number. On one of the lit sources, it is where he puts the work he picked.
@@ -1326,6 +1328,20 @@ struct SourceMap: UIViewRepresentable {
             case .first: goToMe(on: mapView)
             case .slide: putAt = at; mapView.setCenter(at.coordinate, animated: true)
             }
+        }
+
+        /// (App 41) THE MAP CAME TO REST CLOSER IN OR FURTHER OUT: which numbers sit on top of each other has changed, so
+        /// the pile is asked of the map again, as it is NOW. With a number picked: its pile at this zoom. With none
+        /// picked: the list is put away (its next tap makes it afresh). A move with no zoom changes no pile.
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            guard let look = looked, look.day, let zoom = realZoom(of: mapView) else { return }
+            if let was = pileZoom, abs(was - zoom) < 0.02 { return }
+            pileZoom = zoom
+            let numberSpots = look.marks.filter { $0.pinned }.map { (mapView.convert($0.at, toPointTo: mapView), $0.letter) }
+            let picked = numberSpots.map { $0.1 }.filter { ticked.contains($0) }
+            let pile = picked.isEmpty ? [] : DotWork.crowd(of: picked, spots: numberSpots)
+            let owner = self.owner
+            DispatchQueue.main.async { owner.onPile(pile) }
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
