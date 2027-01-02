@@ -61,7 +61,7 @@
 //         spray. No Yes: not tied, with the reason (not answered yet, No to every
 //         source, touched no source, a Fog / WALS route, or time not known).
 //       - a breadcrumb belongs to the period its END falls in, whole
-//       - work marked a mistake (on the DOT or in the review) is not work
+//       - work marked a mistake (on the DOT or in the review) is not work: it is counted apart (MISTAKES, below)
 //       - an OBSERVED press with a Yes is a visit with no product: counted with the
 //         app's observed visits, not as an application
 //       - larvae and pupae dips are inspections
@@ -69,6 +69,22 @@
 //     not in the report.
 //   * Truck rows with no GPS position (sprays made before the first fix) cannot
 //     be drawn or reviewed. Their amounts are counted and listed as not placed.
+//
+// MISTAKES   (Hub 460, Jan 1 2027)
+//   A truck's spray or a piece of DOT work that a person marked a mistake (a test, a plug cleared, a valve
+//   opened by accident) is NOT WORK: it is in none of the four sections, and no source is treated by it.
+//   It is counted apart, as its own list (.mistakes): for each unit, how many, and what the unit measured
+//   in them. That amount is what MAY have gone out, not what was applied and not a measured loss: the
+//   product may have been shut off at the injector and only water went out. Justin: "It's essentially
+//   'potential' waste not actual waste ... it should be measured as potential loss. not real loss."
+//   And: "It could tell you how much a district is losing from mistakes."
+//     * a truck's spray is a mistake when its line in spray_mistakes says so (handed in as piece.mistakes)
+//       and no source has a Yes for it (a Yes is work: the upload function takes the mark off with it)
+//     * a DOT's work is a mistake when the tech marked it on the DOT (a breadcrumb) or in the review
+//     * NOTHING IS GUESSED: nothing is called a mistake here by how short or how small it is
+//     * one habitat picked: a mistake is on no source, so none is in the report, as for a dip
+//   Each is also listed by itself (.mistakes.jobs), BIGGEST FIRST, so a two-second test and a
+//   twelve-gallon accident sort themselves.
 //
 // ONE HOME FOR PRODUCTS: THE HUB'S PRODUCT LIST   (Nov 20 2026)
 //   The app, a DOT and a truck unit each say what was applied in their own way:
@@ -431,6 +447,21 @@ const ReportNumbers = {
         };
         let leftOut = 0;
 
+        // ---- MISTAKES: counted apart, in none of the tables below (see the top of this file) ----
+        const wrongBy = new Map();      // unit -> { label, isDot, count, _amounts }
+        const wrongJobs = [];           // each one by itself: { when, label, isDot, what, seconds, amounts }
+        // label: whose it is.   what: 'Truck spray' / 'DOT spot treatment' / 'DOT breadcrumb'.   seconds: how long the valve was open (null: not known).
+        const postWrong = (when, key, label, isDot, what, seconds, prods) => {
+            if (habitat) return;
+            let line = wrongBy.get(key);
+            if (!line) { line = { label, isDot, count: 0, _amounts: new Map() }; wrongBy.set(key, line); }
+            line.count++;
+            this._addInto(line._amounts, prods, 1);
+            const mine = new Map();
+            this._addInto(mine, prods, 1);
+            wrongJobs.push({ when, label, isDot, what, seconds, amounts: this._list(mine) });
+        };
+
         // ---- the running tables ----
         const products = new Map();     // key -> section 1 line
         const workers = new Map();      // key -> section 2 line
@@ -579,6 +610,18 @@ const ReportNumbers = {
                 entry.any++;
                 if (a.treated === true) entry.yes.set(String(a.source_id).toLowerCase(), a);      // the same source answered twice counts once
             }
+            // THE SPRAYS MARKED A MISTAKE (piece.mistakes: this unit's lines of spray_mistakes), by unit and start time.
+            const wrongSprays = new Map();
+            for (const m of (piece.mistakes || [])) {
+                if (!m || m.mistake === false) continue;
+                const t = Date.parse(m.spray_start);
+                if (isFinite(t) && m.serial != null) wrongSprays.set(String(m.serial).toLowerCase() + '|' + t, { mark: m, used: false });
+            }
+            const truckLabel = (truckId, serial) => {
+                const p = this.idParts(truckId), truck = p.equipment ? (eqNames[p.equipment] || p.equipment) : 'No truck picked';
+                const unit = (typeof UnitLines !== 'undefined' && UnitLines._unitName && UnitLines._unitName[String(serial).toUpperCase()]) || ('Unit ' + serial);
+                return truck + ' (' + unit + ')';
+            };
             // Who gets a spray: each Yes an equal share. A Yes for a source no longer on the map keeps its share, not tied.
             const sharesFor = (entry) => {
                 const ties = [], loose = [], n = entry.yes.size;
@@ -613,6 +656,14 @@ const ReportNumbers = {
                     const entry = answersBySpray.get(key);
                     if (entry) entry.used = true;
                     const real = TruckBand.isRealSpray(spray);
+                    // MARKED A MISTAKE, and on no source: not work. Counted apart, with what the unit measured in it.
+                    const wrong = wrongSprays.get(key);
+                    if (wrong && !(entry && entry.yes.size > 0)) {
+                        wrong.used = true;
+                        const secs = (Date.parse(spray.endTime) - Date.parse(spray.startTime)) / 1000;
+                        postWrong(when, 'unit:' + serial.toUpperCase(), truckLabel(spray.truckId, serial), false, 'Truck spray', isFinite(secs) && secs >= 0 ? secs : null, prods);
+                        continue;
+                    }
                     if (prods.length === 0 && !(entry && entry.yes.size > 0)) continue;       // a dry click of the switch: not work
                     let ties = [], loose = [];
                     if (entry && entry.yes.size > 0) ({ ties, loose } = sharesFor(entry));
@@ -641,6 +692,15 @@ const ReportNumbers = {
                 const line = waitingBy.get(label);
                 line.sprays++;
                 if (String(w.end) < String(line.oldest)) line.oldest = w.end;
+            }
+
+            // A mistake whose spray rows are not among the rows handed in: it is still one, counted with no amount
+            // (what the unit measured cannot be read through the product list without its rows).
+            for (const [key, wrong] of wrongSprays) {
+                const m = wrong.mark, entry = answersBySpray.get(key), when = m.spray_end || m.spray_start;
+                if (wrong.used || (entry && entry.yes.size > 0) || !inRange(when) || !passes(m.truck_id)) continue;
+                const secs = (Date.parse(m.spray_end) - Date.parse(m.spray_start)) / 1000;
+                postWrong(when, 'unit:' + String(m.serial).toUpperCase(), truckLabel(m.truck_id, m.serial), false, 'Truck spray', isFinite(secs) && secs >= 0 ? secs : null, []);
             }
 
             // A Yes whose spray rows are not among the rows handed in. The source WAS treated
@@ -725,8 +785,17 @@ const ReportNumbers = {
                 }
                 // Breadcrumbs whose tech said "No, I treated no drains on it": one answer, with no line per drain.
                 const saidNoDrains = new Set((dot.drains || []).filter((d) => d && d.row_id != null && d.drains === false).map((d) => String(d.row_id).toLowerCase()));
-                // Work marked a mistake is not work, and neither is any answer given for it.
-                const notWork = (id) => { const entry = linesByWork.get(String(id).toLowerCase()); if (entry) entry.used = true; };
+                // Work marked a mistake is not work, and neither is any answer given for it. It is counted apart (MISTAKES):
+                // w: { id, serial, what, when, timeKnown, at, slot, amount, unit, techProduct, seconds }
+                const notWork = (w) => {
+                    const entry = linesByWork.get(String(w.id).toLowerCase());
+                    if (entry) entry.used = true;
+                    if (!inRange(w.when)) return;
+                    const named = DotBand.productOf({ serial: w.serial, slot: w.slot, techProduct: w.techProduct }, w.timeKnown ? w.at : null, slotIndex);
+                    const own = (w.amount !== null && w.amount > 0) ? [{ chemical: named || DotBand.unnamedProduct(w.slot), display: named || DotBand.unnamedProduct(w.slot), dose_value: w.amount, dose_unit: w.unit }] : [];
+                    const unit = (typeof UnitLines !== 'undefined' && UnitLines.unitName) ? UnitLines.unitName(w.serial) : '';
+                    postWrong(w.when, 'dot:' + String(w.serial).toUpperCase(), unit || ('DOT ' + w.serial), true, w.what, w.seconds, this._clean(own, canonical));
+                };
                 // One piece of work. w: { id, serial, kind, when, timeKnown, at, slot, amount, unit, method, techProduct, reviewed, added }
                 // added: the products the tech added to it in the review (DotBand.addedOf). Each is counted as its own product,
                 // tied to the same sources in the same shares as the DOT's own.
@@ -770,14 +839,24 @@ const ReportNumbers = {
                         continue;
                     }
                     if (p.kind !== 'SPOT' && p.kind !== 'OBSERVED') continue;
-                    if (p.tech_mistake === true) { notWork(p.id); continue; }
                     const fixed = number(p.tech_amount);
+                    if (p.tech_mistake === true) {
+                        if (p.kind === 'SPOT') notWork({ id: p.id, serial: p.serial, what: 'DOT spot treatment', when, timeKnown, at: p.event_time, slot: p.slot, amount: fixed !== null ? fixed : number(p.amount),
+                            unit: fixed !== null ? p.tech_unit : p.unit, techProduct: p.tech_product || null, seconds: null });
+                        else { const entry = linesByWork.get(String(p.id).toLowerCase()); if (entry) entry.used = true; }      // (an observed press used no product: a mistake there is nothing to count)
+                        continue;
+                    }
                     postDot({ id: p.id, serial: p.serial, kind: p.kind === 'SPOT' ? 'spot' : 'observed', when, timeKnown, at: p.event_time, slot: p.slot,
                         amount: fixed !== null ? fixed : number(p.amount), unit: fixed !== null ? p.tech_unit : p.unit, method: p.tech_method || p.method, techProduct: p.tech_product || null, reviewed: p.reviewed === true, added: DotBand.addedOf(p.added_products) });
                 }
                 for (const b of dotCrumbs) {
-                    if (b.mistake === true || b.tech_mistake === true) { notWork(b.id); continue; }
                     const timeKnown = !b._noTime, said = b.tech_kind || b.kind, fixed = number(b.tech_amount);
+                    if (b.mistake === true || b.tech_mistake === true) {
+                        const secs = (Date.parse(b.ended_at) - Date.parse(b.started_at)) / 1000;
+                        notWork({ id: b.id, serial: b.serial, what: 'DOT breadcrumb', when: timeKnown ? (b.ended_at || b.started_at) : b.created_at, timeKnown, at: b.started_at, slot: b.slot,
+                            amount: fixed !== null ? fixed : number(b.amount), unit: fixed !== null ? b.tech_unit : b.unit, techProduct: b.tech_product || null, seconds: timeKnown && isFinite(secs) && secs >= 0 ? secs : null });
+                        continue;
+                    }
                     postDot({ id: b.id, serial: b.serial, kind: said === 'route' ? 'route' : 'source', when: timeKnown ? (b.ended_at || b.started_at) : b.created_at, timeKnown, at: b.started_at, slot: b.slot,
                         amount: fixed !== null ? fixed : number(b.amount), unit: fixed !== null ? b.tech_unit : b.unit, method: b.tech_method || b.method, techProduct: b.tech_product || null, reviewed: b.reviewed === true, added: DotBand.addedOf(b.added_products) });
                 }
@@ -859,6 +938,17 @@ const ReportNumbers = {
                     ok: Math.abs(applied - tied - loose) <= tol && Math.abs(backPages - tied) <= tol && Math.abs(looseDetail - loose) <= tol };
             }).sort((a, b) => a.name.localeCompare(b.name) || a.unit.localeCompare(b.unit));
 
+            // ---- MISTAKES: by unit (most first), and each by itself, BIGGEST FIRST ----
+            // "Biggest": by the largest single amount in it, IN OUNCES where that is plain arithmetic (so 0.5 gal is bigger
+            // than 32 fl oz: Hub 461), an amount that cannot be turned into ounces (minutes of oil pump) counting for
+            // nothing here; then by how long it ran, then newest first. Amounts are still never ADDED across units.
+            const ounces = (a) => { const v = this.convert(a.amount, a.unit, 'oz'); return v === null || !isFinite(v) ? 0 : v; };
+            const most = (j) => j.amounts.reduce((m, a) => Math.max(m, ounces(a)), 0);
+            wrongJobs.sort((a, b) => most(b) - most(a) || (b.seconds || 0) - (a.seconds || 0) || Date.parse(b.when) - Date.parse(a.when) || a.label.localeCompare(b.label));
+            const wrongTotal = new Map();
+            const wrongLines = [...wrongBy.values()].map((l) => { const amounts = this._list(l._amounts); this._addInto(wrongTotal, amounts, 1); return { label: l.label, isDot: l.isDot, count: l.count, amounts }; })
+                .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
             notes.notOnProductList = [...offList].sort();
             const filterWords = [eqCode ? 'Equipment: ' + (eqNames[eqCode] || eqCode) : 'All equipment', opCode ? 'Operator: ' + (opNames[opCode] || opCode) : 'all operators'];
             if (habitat) filterWords.push('Habitat: ' + habitat);
@@ -880,6 +970,9 @@ const ReportNumbers = {
                     dotWaiting,                  // pieces of DOT work no tech has been through in a review yet, in these dates
                     dotWaitingBy: Array.from(dotWaitingBy.values()).sort((a, b) => b.work - a.work || a.label.localeCompare(b.label))
                 },
+                // Work a person marked a mistake: in NONE of the numbers above. count: how many. lines: by unit. total: what the
+                // units measured in them, all together (what MAY have gone out: never "applied", never "lost"). jobs: each one.
+                mistakes: { count: wrongJobs.length, lines: wrongLines, total: this._list(wrongTotal), jobs: wrongJobs },
                 phoneOnly,                      // sources a tech marked on the field map with no unit behind it: in none of the numbers above
                 check: { ok: checkLines.every((l) => l.ok), lines: checkLines },
                 notes

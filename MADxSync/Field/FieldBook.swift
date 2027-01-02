@@ -200,8 +200,10 @@ final class FieldBook {
         "sprayReview.js": "b70ce4d0092c3e0e9e97c13214e02000dbd1e72c373e86496f450bc4834d4f12",
         "dotReview.js": "94ed7e146500eaf9bfbb9da8c925cb97094abfbd12c27ec7ac69a8b95f70f0f9",
         // (App 32, as of Hub 437) The card of a source: the file that draws it, and the report's, for typed amounts.
+        // (App 46 and 47: reportNumbers.js as of Hub 461, which counts mistakes apart on the report. What the app uses of it,
+        // reading a typed amount through the product list, is unchanged.)
         "sourceHistory.js": "33ef25df806610edd222a86f21eb7b233a9d279acb7d43bed83ee500eeb215e7",
-        "reportNumbers.js": "1975506edc96d8e7d0811e37dd3d484a0b5ce3f19475663184402c8369168b4c"
+        "reportNumbers.js": "46f6c712f0c1e63c06ed6aa24c19af6dafd82499169a84c696b5e178a3b7da5d"
     ]
 
     private let context: JSContext
